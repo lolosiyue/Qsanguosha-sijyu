@@ -38,6 +38,7 @@
 #include "large-room-overview.h"
 #include "indicatoritem.h"
 #if !defined(QSAN_XP_LEGACY)
+#include "video-emotion.h"
 #include "video-indicator-line.h"
 #endif
 #include "generaloverview.h"
@@ -6371,11 +6372,22 @@ void RoomScene::setEmotion(const QString&who,const QString&emotion)
 	if(photo){
 		photo->setEmotion(emotion,emotion.contains("question"));
 	}else if(G_EFFECTS.animationsEnabled()){
-		PixmapAnimation*pma = PixmapAnimation::GetPixmapAnimation(dashboard,emotion);
-		if(pma){
-			pma->moveBy(0,-dashboard->boundingRect().height()/1.5);
-			pma->setZValue(20);
+		auto showArt = [this,emotion](){
+			PixmapAnimation*pma = PixmapAnimation::GetPixmapAnimation(dashboard,emotion);
+			if(pma){
+				pma->moveBy(0,-dashboard->boundingRect().height()/1.5);
+				pma->setZValue(20);
+			}
+		};
+#if !defined(QSAN_XP_LEGACY)
+		// FULL plays the emotion's clip when the theme has one; it falls back to the art if it fails.
+		if(EmotionVideoItem*video = EmotionVideoItem::play(dashboard,emotion,showArt)){
+			video->moveBy(0,-dashboard->boundingRect().height()/1.5);
+			video->setZValue(20);
+			return;
 		}
+#endif
+		showArt();
 	}else{
 		G_EFFECTS.note(VisualEffectsPolicy::AnimationsSkipped);
 	}

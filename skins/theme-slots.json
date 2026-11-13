@@ -29,7 +29,7 @@
      "note": "Full effects profile only. Played along the line like indicator-line and drawn additively (black is transparent). Without one, or if it cannot be decoded, the indicator-line art is used."},
     {"id": "emotion", "kind": "directory", "group": "effect", "label": "Emotion effects",
      "default": "image/system/emotion/", "redirect": true,
-     "note": "Mirror image/system/emotion/: <name>/0.png, 1.png, ... for animations, <name>.png for single images."},
+     "note": "Mirror image/system/emotion/: <name>/0.png, 1.png, ... for animations, <name>.png for single images. Full effects profile only: an optional <name>.mp4 or <name>.webm plays once instead, drawn additively (black is transparent); without one, or if it cannot be decoded, the frames or image are used."},
     {"id": "dashboard-equip", "kind": "image", "group": "dashboard", "label": "Dashboard equipment area",
      "default": "image/fullskin/system/dashboard-equip.png", "redirect": true,
      "skinKeys": ["dashboardLeftFrame"]},

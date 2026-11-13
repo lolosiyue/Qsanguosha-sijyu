@@ -67,8 +67,9 @@ QImage yuvToImage(const QVideoFrame &frame, bool nv12)
     return image;
 }
 
-// Null when the frame is in a format this cannot read without the GPU.
-QImage frameToImage(const QVideoFrame &source)
+}
+
+QImage videoFrameToImage(const QVideoFrame &source, int maxWidth)
 {
     QVideoFrame frame(source);
     if (!frame.map(QVideoFrame::ReadOnly))
@@ -87,11 +88,9 @@ QImage frameToImage(const QVideoFrame &source)
         }
     }
     frame.unmap();
-    if (!image.isNull() && image.width() > MaxFrameWidth)
-        image = image.scaledToWidth(MaxFrameWidth, Qt::SmoothTransformation);
+    if (!image.isNull() && image.width() > maxWidth)
+        image = image.scaledToWidth(maxWidth, Qt::SmoothTransformation);
     return image;
-}
-
 }
 
 // The newest frame, passed from the decoder thread to the GUI thread.
@@ -127,7 +126,7 @@ IndicatorVideoSource::IndicatorVideoSource(const QString &fileName, QObject *par
         [this, frames = m_frames](const QVideoFrame &frame) {
             if (!frame.isValid())
                 return;
-            QImage image = frameToImage(frame);
+            QImage image = videoFrameToImage(frame, MaxFrameWidth);
             if (image.isNull()) {
                 if (frames->rejected.exchange(true))
                     return;

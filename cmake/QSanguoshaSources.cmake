@@ -229,6 +229,7 @@ set(QSAN_SOURCES
     src/ui/ui-rng.cpp
     src/ui/ui-rng.h
     src/ui/ui-utils.cpp
+    src/ui/video-emotion.cpp
     src/ui/video-indicator-line.cpp
     src/ui/window.cpp
     src/util/detector.cpp
@@ -452,6 +453,7 @@ set(QSAN_MOC_HEADERS
     src/ui/table-decks.h
     src/ui/table-pile.h
     src/ui/timed-progressbar.h
+    src/ui/video-emotion.h
     src/ui/video-indicator-line.h
     src/ui/window.h
     src/util/detector.h

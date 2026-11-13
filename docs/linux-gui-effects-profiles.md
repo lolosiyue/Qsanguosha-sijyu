@@ -52,9 +52,11 @@ something the player switched off; `gifEnabled()` folds in
 `EnableAnimatedGenerals` the same way.
 
 `effectVideoEnabled()` is the profile gate alone. It covers video drawn as an
-in-game effect (the FULL indicator line, theme slot `indicator-line-video`), which
+in-game effect (the FULL indicator line, theme slot `indicator-line-video`, and
+seat emotion clips `<name>.mp4`/`<name>.webm` in the `emotion` slot), which
 `EnableBackgroundVideo` — the home background clip's checkbox — has never been
-about; `NoIndicator` still turns indicator lines off altogether.
+about; `NoIndicator` still turns indicator lines off altogether, and `NoEquipAnim`
+still drops weapon/armor emotions before any clip is looked up.
 
 ## Choosing a profile
 

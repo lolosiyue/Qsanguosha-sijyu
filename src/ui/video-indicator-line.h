@@ -10,6 +10,11 @@
 class QMediaPlayer;
 struct IndicatorVideoFrames;
 
+// A decoded frame as an image no wider than maxWidth, for the decoder thread: it reads
+// YUV420P/NV12 on the CPU and never calls QVideoFrame::toImage(). Null when the frame is
+// in a format this cannot read without the GPU.
+QImage videoFrameToImage(const QVideoFrame &frame, int maxWidth);
+
 // The clip that FULL draws along indicator lines (theme slot "indicator-line-video").
 // A room keeps one: an AOE card draws a line per target, and each still costs a single
 // decoder. The decoder thread turns frames into small images, so the GUI thread only
