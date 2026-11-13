@@ -42,7 +42,7 @@ animation->setDuration(G_EFFECTS.scaledDuration(600));
 ```
 
 Gates: `animationsEnabled()`, `spineEnabled()`, `gifEnabled()`,
-`gifPlaybackAllowed()`, `videoEnabled()`, `qmlEffectsEnabled()`,
+`gifPlaybackAllowed()`, `videoEnabled()`, `effectVideoEnabled()`, `qmlEffectsEnabled()`,
 `decorativeDelayAllowed()`, `immediate()`, `scaledDuration(ms)`,
 `scaledDelay(ms)`.
 
@@ -50,6 +50,11 @@ A gate may only ever **narrow**. `videoEnabled()` is
 `profileAllowsVideo && Config.EnableBackgroundVideo`, so FULL never re-enables
 something the player switched off; `gifEnabled()` folds in
 `EnableAnimatedGenerals` the same way.
+
+`effectVideoEnabled()` is the profile gate alone. It covers video drawn as an
+in-game effect (the FULL indicator line, theme slot `indicator-line-video`), which
+`EnableBackgroundVideo` — the home background clip's checkbox — has never been
+about; `NoIndicator` still turns indicator lines off altogether.
 
 ## Choosing a profile
 

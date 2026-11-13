@@ -388,6 +388,7 @@ void EffectsSmokeController::stagePolicy()
         {"spine", EffectsProfileContract::spineEnabled(profile), G_EFFECTS.spineEnabled()},
         {"gif", EffectsProfileContract::gifEnabled(profile), G_EFFECTS.gifEnabled()},
         {"video", EffectsProfileContract::videoEnabled(profile), G_EFFECTS.videoEnabled()},
+        {"effect_video", EffectsProfileContract::videoEnabled(profile), G_EFFECTS.effectVideoEnabled()},
         {"qml_effects", EffectsProfileContract::qmlEffectsEnabled(profile),
             G_EFFECTS.qmlEffectsEnabled()},
         {"decorative_delay", EffectsProfileContract::decorativeDelayAllowed(profile),

@@ -24,6 +24,7 @@ const QSize kIconSize(96, 54);
     QT_TRANSLATE_NOOP("ThemePackDialog", "Card back"),
     QT_TRANSLATE_NOOP("ThemePackDialog", "General card back"),
     QT_TRANSLATE_NOOP("ThemePackDialog", "Indicator line"),
+    QT_TRANSLATE_NOOP("ThemePackDialog", "Indicator line video"),
     QT_TRANSLATE_NOOP("ThemePackDialog", "Emotion effects"),
     QT_TRANSLATE_NOOP("ThemePackDialog", "Dashboard equipment area"),
     QT_TRANSLATE_NOOP("ThemePackDialog", "Dashboard hand area"),

@@ -37,6 +37,9 @@
 #include "room-overlay-host.h"
 #include "large-room-overview.h"
 #include "indicatoritem.h"
+#if !defined(QSAN_XP_LEGACY)
+#include "video-indicator-line.h"
+#endif
 #include "generaloverview.h"
 #include "pixmapanimation.h"
 #include "audio.h"
@@ -7007,7 +7010,14 @@ void RoomScene::showIndicator(const QString&from,const QString&to)
 	// REDUCED keeps shortened indicator lines so players can see the target; NONE skips these decorative effects.
 
 	if (G_EFFECTS.animationsEnabled()) {
-		IndicatorItem*indicator = new IndicatorItem(start,finish,ClientInstance->getPlayer(from));
+		IndicatorItem*indicator = nullptr;
+#if !defined(QSAN_XP_LEGACY)
+		// FULL draws the theme's clip along the line; without one it is the plain line.
+		if (IndicatorVideoSource *video = indicatorVideo())
+			indicator = new VideoIndicatorItem(start,finish,ClientInstance->getPlayer(from),video);
+#endif
+		if (!indicator)
+			indicator = new IndicatorItem(start,finish,ClientInstance->getPlayer(from));
 		indicator->setPos(qMin(start.x(),finish.x()),qMin(start.y(),finish.y()));
 		indicator->setZValue(INT_MAX);
 
@@ -7031,6 +7041,25 @@ void RoomScene::showIndicator(const QString&from,const QString&to)
 	}
 #endif
 }
+
+#if !defined(QSAN_XP_LEGACY)
+IndicatorVideoSource *RoomScene::indicatorVideo()
+{
+	const QString clip = G_EFFECTS.effectVideoEnabled() ? IndicatorVideoSource::clipFile() : QString();
+	if (m_indicatorVideo && m_indicatorVideo->fileName() != clip) {
+		// The profile dropped below FULL or the theme changed: the old decoder goes away;
+		// lines still drawing from it fall back to the plain line.
+		m_indicatorVideo->deleteLater();
+		m_indicatorVideo = nullptr;
+	}
+	if (clip.isEmpty())
+		return nullptr;
+	if (!m_indicatorVideo)
+		m_indicatorVideo = new IndicatorVideoSource(clip, this);
+	// A clip that failed stays failed: retrying it would reopen the file on every line.
+	return m_indicatorVideo->failed() ? nullptr : m_indicatorVideo.data();
+}
+#endif
 
 void RoomScene::doIndicate(const QString&,const QStringList&args)
 {

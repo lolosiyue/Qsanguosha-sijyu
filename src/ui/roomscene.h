@@ -29,6 +29,7 @@ struct PlayerRecordStruct;
 
 class Window;
 class Button;
+class IndicatorVideoSource;
 class CardContainer;
 class PileContainer;
 class GuanxingBox;
@@ -452,6 +453,13 @@ private:
 
     EffectAnimation *animations;
     bool pindian_success;
+
+#if !defined(QSAN_XP_LEGACY)
+    // FULL's indicator line clip, opened on first use and kept for the room.
+    QPointer<IndicatorVideoSource> m_indicatorVideo;
+    // The clip for a new line, or null when the profile, the theme or the clip rules it out.
+    IndicatorVideoSource *indicatorVideo();
+#endif
 
     // ─── Spine pop-out action controller ────────────────────────
 #if QSAN_ENABLE_SPINE

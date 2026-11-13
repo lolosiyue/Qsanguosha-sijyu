@@ -20,6 +20,13 @@ public:
 
     virtual QRectF boundingRect() const;
 
+protected:
+    // Thickness of art drawn along the line; 0 when the line is drawn in color.
+    virtual qreal artHeight() const;
+    // Turns the painter along the line and clips it to the part grown so far. Returns where
+    // full-length art of the given height goes, or an empty rect while the line has no length.
+    QRectF beginStrip(QPainter *painter, qreal height) const;
+
 private:
     QPointF start, finish, real_finish;
     QColor color;

@@ -89,6 +89,7 @@
 | `card-back` | 牌背 | `image/system/card-back.png` | 93×130 | 手牌背面、暗置牌、對手手牌 |
 | `general-card-back` | 武將牌背 | `image/system/unknown.png` | 同原圖 | 未翻開的武將卡 |
 | `indicator-line` | 指示線 | 無（程式繪製） | 256×16 | 圖片沿起點→目標方向拉伸，由起點逐步顯示；圖片高度即線的粗細。未提供時沿用勢力色漸層線 |
+| `indicator-line-video` | 指示線影片 | 無 | 512×64 | 只喺「高」特效檔（Full）播放：影片沿起點→目標拉伸，同 `indicator-line` 一樣逐步顯示，高度即線粗細（最多 64）。以**疊加**方式畫，黑色當透明，毋須 alpha；建議無聲、約 1 秒、可循環（mp4/H.264 或 webm）。未提供或解碼失敗時沿用 `indicator-line` |
 | `emotion` | emotion 播放特效 | `image/system/emotion/` | 同原圖 | **資料夾**槽位，見下文 |
 | `dashboard-equip` | Dashboard 裝備區 | `image/fullskin/system/dashboard-equip.png` | 164×170 | 左側裝備欄底圖 |
 | `dashboard-hand` | Dashboard 手牌區 | `image/fullskin/system/dashboard-hand.png` | 746×170 | 中間手牌區底圖，會依視窗寬度拉伸 |

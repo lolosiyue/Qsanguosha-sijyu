@@ -290,6 +290,7 @@ if(QSAN_BUILD_XP_LEGACY)
         src/ui/SpineEffectWidget.cpp
         src/ui/SpineGlItem.cpp
         src/ui/SpineIndicatorLine.cpp
+        src/ui/video-indicator-line.cpp
     )
     list(PREPEND QSAN_SOURCES legacy/xp/src/xp-main.cpp)
     list(APPEND QSAN_SOURCES legacy/xp/src/local-server-controller.cpp)
@@ -305,6 +306,7 @@ if(QSAN_BUILD_XP_LEGACY)
         src/ui/SpineEffectWidget.h
         src/ui/SpineGlItem.h
         src/ui/SpineIndicatorLine.h
+        src/ui/video-indicator-line.h
     )
 endif()
 

@@ -45,6 +45,9 @@ public:
     // Reduced uses only the first frame: the objects are still created (the character frame must not vanish for lack of a GIF) but never played.
     bool gifPlaybackAllowed() const;
     bool videoEnabled() const;
+    // Video drawn as an in-game effect (the indicator line). Follows the profile only:
+    // EnableBackgroundVideo is the home background clip's switch, not a veto on effects.
+    bool effectVideoEnabled() const;
     bool qmlEffectsEnabled() const;
     bool decorativeDelayAllowed() const;
     // Shortcut for profile == None: skip the animation, go straight to the final state + completeNow().
