@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Qsanguosha server health</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2em; color: #111; background: #fff; }
+  h1 { font-size: 1.3em; }
+  table { border-collapse: collapse; margin: 1em 0; }
+  th, td { border: 1px solid #999; padding: 0.4em 0.8em; text-align: left; }
+  th { font-weight: normal; }
+  td.ok { color: #060; font-weight: bold; }
+  td.bad { color: #a00; font-weight: bold; }
+  td.unknown { color: #555; }
+  #error { color: #a00; }
+  #meta { color: #555; font-size: 0.9em; }
+</style>
+</head>
+<body>
+<h1>Qsanguosha server health</h1>
+
+<table>
+  <tbody>
+    <tr><th scope="row">Live (process up, health port listening)</th><td id="live" class="unknown">unknown</td></tr>
+    <tr><th scope="row">Ready (accepting new players)</th><td id="ready" class="unknown">unknown</td></tr>
+    <tr><th scope="row">Maintenance (rejecting new players)</th><td id="maintenance" class="unknown">unknown</td></tr>
+  </tbody>
+</table>
+
+<p id="error" role="alert" hidden></p>
+<p id="meta">Not checked yet.</p>
+<p><button type="button" id="refresh">Refresh</button> Auto-refresh every 10 seconds.</p>
+
+<script>
+(function () {
+  'use strict';
+
+  // Same-origin, read-only. Credentials come from the browser's HTTP Basic
+  // login for this origin; the page never holds or sends a token itself.
+  var ENDPOINT = '/health';
+  var INTERVAL_MS = 10000;
+  var FIELDS = ['live', 'ready', 'maintenance'];
+
+  // Per field: [text when true, class when true, text when false, class when false]
+  var LABELS = {
+    live: ['yes', 'ok', 'no', 'bad'],
+    ready: ['yes', 'ok', 'no', 'bad'],
+    maintenance: ['on (new players rejected)', 'bad', 'off', 'ok']
+  };
+
+  var errorEl = document.getElementById('error');
+  var metaEl = document.getElementById('meta');
+  var refreshEl = document.getElementById('refresh');
+  var busy = false;
+
+  function setField(name, value) {
+    var cell = document.getElementById(name);
+    if (typeof value !== 'boolean') {
+      cell.textContent = 'unknown';
+      cell.className = 'unknown';
+      return;
+    }
+    var l = LABELS[name];
+    cell.textContent = value ? l[0] : l[2];
+    cell.className = value ? l[1] : l[3];
+  }
+
+  function clearFields() {
+    FIELDS.forEach(function (f) { setField(f, null); });
+  }
+
+  function showError(message) {
+    clearFields();
+    errorEl.textContent = message;
+    errorEl.hidden = false;
+  }
+
+  function stamp(status) {
+    metaEl.textContent = 'Last checked ' + new Date().toLocaleString()
+      + (status ? ' (HTTP ' + status + ' from GET ' + ENDPOINT + ')' : '');
+  }
+
+  function check() {
+    if (busy) return;
+    busy = true;
+    refreshEl.disabled = true;
+
+    // location.origin drops any user:pass@ from the page URL; fetch() rejects
+    // URLs that carry credentials.
+    fetch(location.origin + ENDPOINT, {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'Accept': 'application/json' }
+    }).then(function (res) {
+      stamp(res.status);
+      if (res.status === 401) {
+        showError('Not authorized (HTTP 401). Reload this page and sign in with the health token as the password.');
+        return;
+      }
+      // 200 = ready, 503 = not ready (including maintenance); both carry the status body.
+      if (res.status !== 200 && res.status !== 503) {
+        showError('Unexpected response: HTTP ' + res.status + '.');
+        return;
+      }
+      return res.text().then(function (text) {
+        var body;
+        try {
+          body = JSON.parse(text);
+        } catch (e) {
+          showError('Malformed response: body is not valid JSON.');
+          return;
+        }
+        if (body === null || typeof body !== 'object'
+            || !FIELDS.every(function (f) { return typeof body[f] === 'boolean'; })) {
+          showError('Malformed response: expected boolean live, ready and maintenance fields.');
+          return;
+        }
+        errorEl.hidden = true;
+        errorEl.textContent = '';
+        FIELDS.forEach(function (f) { setField(f, body[f]); });
+      });
+    }).catch(function () {
+      stamp(0);
+      showError('Network error: could not reach GET ' + ENDPOINT + '. The server or its health port may be down.');
+    }).then(function () {
+      busy = false;
+      refreshEl.disabled = false;
+    });
+  }
+
+  refreshEl.addEventListener('click', check);
+  check();
+  setInterval(check, INTERVAL_MS);
+})();
+</script>
+</body>
+</html>
