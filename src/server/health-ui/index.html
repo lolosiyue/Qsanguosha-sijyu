@@ -7,32 +7,180 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Qsanguosha server health</title>
 <style>
-  body { font-family: system-ui, sans-serif; margin: 2em; color: #111; background: #fff; }
-  h1 { font-size: 1.3em; }
-  table { border-collapse: collapse; margin: 1em 0; }
-  th, td { border: 1px solid #999; padding: 0.4em 0.8em; text-align: left; }
-  th { font-weight: normal; }
-  td.ok { color: #060; font-weight: bold; }
-  td.bad { color: #a00; font-weight: bold; }
-  td.unknown { color: #555; }
-  #error { color: #a00; }
-  #meta { color: #555; font-size: 0.9em; }
+  :root {
+    color-scheme: light;
+    --page: #f3f4f6;
+    --card: #fff;
+    --line: #e1e4e8;
+    --text: #16191d;
+    --muted: #5b626b;
+    --ok-bg: #e8f5ec;   --ok-fg: #14532d;   --ok-bd: #b5dcc2;   --ok-accent: #2f8a4f;
+    --bad-bg: #fcecec;  --bad-fg: #8a1c1c;  --bad-bd: #efc1c1;  --bad-accent: #c53030;
+    --mnt-bg: #fdf4e3;  --mnt-fg: #6f4500;  --mnt-bd: #ecd3a1;  --mnt-accent: #c27c0e;
+    --unk-bg: #f1f2f4;  --unk-fg: #48505a;  --unk-bd: #d7dbe0;  --unk-accent: #8a929c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    padding: 3rem 1rem;
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+    color: var(--text);
+    background: var(--page);
+    -webkit-font-smoothing: antialiased;
+  }
+  main {
+    max-width: 34rem;
+    margin: 0 auto;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 4px 12px rgba(16, 24, 40, 0.05);
+    overflow: hidden;
+  }
+  header { padding: 1.5rem 1.5rem 0; }
+  h1 { margin: 0; font-size: 1.25rem; font-weight: 650; letter-spacing: -0.01em; }
+  .sub { margin: 0.2rem 0 0; color: var(--muted); font-size: 0.875rem; }
+  code { font: 0.85em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+  /* Overall summary banner, derived from the three booleans only. */
+  .summary {
+    display: flex; align-items: center; gap: 0.75rem;
+    margin: 1.25rem 1.5rem 0;
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--bd);
+    border-left: 4px solid var(--accent);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--fg);
+  }
+  .summary .icon { width: 1.75rem; height: 1.75rem; font-size: 0.95rem; }
+  .summary strong { display: block; font-size: 1rem; font-weight: 650; }
+  .summary span.detail { display: block; font-size: 0.875rem; opacity: 0.9; }
+
+  .ok      { --bg: var(--ok-bg);  --fg: var(--ok-fg);  --bd: var(--ok-bd);  --accent: var(--ok-accent); }
+  .bad     { --bg: var(--bad-bg); --fg: var(--bad-fg); --bd: var(--bad-bd); --accent: var(--bad-accent); }
+  .maint   { --bg: var(--mnt-bg); --fg: var(--mnt-fg); --bd: var(--mnt-bd); --accent: var(--mnt-accent); }
+  .unknown { --bg: var(--unk-bg); --fg: var(--unk-fg); --bd: var(--unk-bd); --accent: var(--unk-accent); }
+
+  /* Shape + glyph per state so meaning never depends on colour alone. */
+  .icon {
+    flex: none;
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 1.1rem; height: 1.1rem;
+    border-radius: 50%;
+    background: var(--accent);
+    color: #fff;
+    font-size: 0.7rem; font-weight: 700; line-height: 1;
+  }
+  .ok .icon::before      { content: "\2713"; }
+  .bad .icon::before     { content: "\2715"; }
+  .maint .icon           { border-radius: 3px; }
+  .maint .icon::before   { content: "!"; }
+  .unknown .icon::before { content: "?"; }
+
+  ul.fields { list-style: none; margin: 1.25rem 0 0; padding: 0; border-top: 1px solid var(--line); }
+  ul.fields li {
+    display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+    padding: 0.9rem 1.5rem;
+    border-bottom: 1px solid var(--line);
+  }
+  .name { font-weight: 600; }
+  .hint { display: block; color: var(--muted); font-size: 0.8125rem; }
+
+  .pill {
+    flex: none;
+    display: inline-flex; align-items: center; gap: 0.4rem;
+    padding: 0.2rem 0.7rem 0.2rem 0.35rem;
+    border: 1px solid var(--bd);
+    border-radius: 999px;
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 0.875rem; font-weight: 600;
+    white-space: nowrap;
+  }
+
+  #error {
+    margin: 1rem 1.5rem 0;
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--bad-bd);
+    border-left: 4px solid var(--bad-accent);
+    border-radius: 8px;
+    background: var(--bad-bg);
+    color: var(--bad-fg);
+    font-size: 0.875rem;
+  }
+  #error[hidden] { display: none; }
+
+  footer {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem 1rem;
+    padding: 1rem 1.5rem 1.25rem;
+  }
+  dl.meta { margin: 0; display: grid; grid-template-columns: auto auto; gap: 0.1rem 0.75rem; font-size: 0.8125rem; }
+  dl.meta dt { color: var(--muted); }
+  dl.meta dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .actions { display: flex; flex-direction: column; align-items: flex-end; gap: 0.25rem; }
+  .auto { color: var(--muted); font-size: 0.75rem; }
+
+  button {
+    font: inherit; font-size: 0.875rem; font-weight: 600;
+    padding: 0.45rem 1.1rem;
+    border: 1px solid #c9ced4;
+    border-radius: 8px;
+    background: #fff;
+    color: var(--text);
+    cursor: pointer;
+    box-shadow: 0 1px 1px rgba(16, 24, 40, 0.05);
+    transition: background-color 0.12s, border-color 0.12s;
+  }
+  button:hover:not(:disabled) { background: #f6f7f9; border-color: #b4bac2; }
+  button:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+  button:disabled { color: var(--muted); cursor: progress; }
+
+  @media (max-width: 30rem) {
+    body { padding: 1rem 0.75rem; }
+    header, ul.fields li, footer { padding-left: 1rem; padding-right: 1rem; }
+    .summary, #error { margin-left: 1rem; margin-right: 1rem; }
+    .actions { width: 100%; align-items: stretch; }
+    .auto { text-align: center; }
+  }
+  @media (prefers-reduced-motion: reduce) { button { transition: none; } }
 </style>
 </head>
 <body>
-<h1>Qsanguosha server health</h1>
+<main>
+  <header>
+    <h1>Qsanguosha server health</h1>
+    <p class="sub">Read-only status from <code>GET /health</code></p>
+  </header>
 
-<table>
-  <tbody>
-    <tr><th scope="row">Live (process up, health port listening)</th><td id="live" class="unknown">unknown</td></tr>
-    <tr><th scope="row">Ready (accepting new players)</th><td id="ready" class="unknown">unknown</td></tr>
-    <tr><th scope="row">Maintenance (rejecting new players)</th><td id="maintenance" class="unknown">unknown</td></tr>
-  </tbody>
-</table>
+  <div id="summary" class="summary unknown" aria-live="polite">
+    <span class="icon" aria-hidden="true"></span>
+    <div><strong id="summary-title">Status unknown</strong><span class="detail" id="summary-detail">Not checked yet.</span></div>
+  </div>
 
-<p id="error" role="alert" hidden></p>
-<p id="meta">Not checked yet.</p>
-<p><button type="button" id="refresh">Refresh</button> Auto-refresh every 10 seconds.</p>
+  <p id="error" role="alert" hidden></p>
+
+  <ul class="fields">
+    <li><div><span class="name">Live</span><span class="hint">Process up, health port listening</span></div>
+      <span id="live" class="pill unknown"><span class="icon" aria-hidden="true"></span><span class="value">unknown</span></span></li>
+    <li><div><span class="name">Ready</span><span class="hint">Accepting new players</span></div>
+      <span id="ready" class="pill unknown"><span class="icon" aria-hidden="true"></span><span class="value">unknown</span></span></li>
+    <li><div><span class="name">Maintenance</span><span class="hint">Rejecting new players when on</span></div>
+      <span id="maintenance" class="pill unknown"><span class="icon" aria-hidden="true"></span><span class="value">unknown</span></span></li>
+  </ul>
+
+  <footer>
+    <dl class="meta">
+      <dt>Last checked</dt><dd id="checked">not yet</dd>
+      <dt>Response</dt><dd id="http">&mdash;</dd>
+    </dl>
+    <div class="actions">
+      <button type="button" id="refresh">Refresh</button>
+      <span class="auto">Auto-refresh every 10 seconds.</span>
+    </div>
+  </footer>
+</main>
 
 <script>
 (function () {
@@ -48,24 +196,51 @@
   var LABELS = {
     live: ['yes', 'ok', 'no', 'bad'],
     ready: ['yes', 'ok', 'no', 'bad'],
-    maintenance: ['on (new players rejected)', 'bad', 'off', 'ok']
+    maintenance: ['on', 'maint', 'off', 'ok']
   };
 
   var errorEl = document.getElementById('error');
-  var metaEl = document.getElementById('meta');
+  var checkedEl = document.getElementById('checked');
+  var httpEl = document.getElementById('http');
+  var summaryEl = document.getElementById('summary');
+  var summaryTitleEl = document.getElementById('summary-title');
+  var summaryDetailEl = document.getElementById('summary-detail');
   var refreshEl = document.getElementById('refresh');
+  var values = { live: null, ready: null, maintenance: null };
   var busy = false;
 
   function setField(name, value) {
-    var cell = document.getElementById(name);
+    var pill = document.getElementById(name);
+    var text = pill.querySelector('.value');
+    values[name] = typeof value === 'boolean' ? value : null;
     if (typeof value !== 'boolean') {
-      cell.textContent = 'unknown';
-      cell.className = 'unknown';
+      text.textContent = 'unknown';
+      pill.className = 'pill unknown';
       return;
     }
     var l = LABELS[name];
-    cell.textContent = value ? l[0] : l[2];
-    cell.className = value ? l[1] : l[3];
+    text.textContent = value ? l[0] : l[2];
+    pill.className = 'pill ' + (value ? l[1] : l[3]);
+  }
+
+  // Overall line derived only from the three booleans.
+  function updateSummary() {
+    var s;
+    if (!FIELDS.every(function (f) { return typeof values[f] === 'boolean'; })) {
+      s = ['unknown', 'Status unknown', errorEl.hidden ? 'Not checked yet.' : 'See the error below.'];
+    } else if (!values.live) {
+      s = ['bad', 'Not live', 'The server process is not reporting as up.'];
+    } else if (values.maintenance) {
+      s = ['maint', 'Maintenance', 'Server is up; new players are rejected.'];
+    } else if (!values.ready) {
+      s = ['bad', 'Not ready', 'Server is up but not accepting new players.'];
+    } else {
+      s = ['ok', 'Healthy', 'Live and accepting new players.'];
+    }
+    summaryEl.className = 'summary ' + s[0];
+    // Only touch text on change so the polite live region doesn't re-announce every poll.
+    if (summaryTitleEl.textContent !== s[1]) summaryTitleEl.textContent = s[1];
+    if (summaryDetailEl.textContent !== s[2]) summaryDetailEl.textContent = s[2];
   }
 
   function clearFields() {
@@ -76,11 +251,12 @@
     clearFields();
     errorEl.textContent = message;
     errorEl.hidden = false;
+    updateSummary();
   }
 
   function stamp(status) {
-    metaEl.textContent = 'Last checked ' + new Date().toLocaleString()
-      + (status ? ' (HTTP ' + status + ' from GET ' + ENDPOINT + ')' : '');
+    checkedEl.textContent = new Date().toLocaleString();
+    httpEl.textContent = status ? 'HTTP ' + status : 'no response';
   }
 
   function check() {
@@ -122,6 +298,7 @@
         errorEl.hidden = true;
         errorEl.textContent = '';
         FIELDS.forEach(function (f) { setField(f, body[f]); });
+        updateSummary();
       });
     }).catch(function () {
       stamp(0);
