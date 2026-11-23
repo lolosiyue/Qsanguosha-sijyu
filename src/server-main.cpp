@@ -31,6 +31,7 @@
 #include "core/version.h"
 #include "server/server-command-line.h"
 #include "server/server-config.h"
+#include "server/server-health.h"
 #include "server/server-console.h"
 #include "server/server-core.h"
 #include "server/server-logger.h"
@@ -405,9 +406,14 @@ int main(int argc, char **argv)
     }
     if (options.listGameModes)
         printAvailableGameModes(out);
-    if (options.printConfig)
-        out << (options.jsonOutput ? serverConfigJson(effectiveConfig)
-                                  : serverConfigText(effectiveConfig));
+    if (options.printConfig) {
+        QVariantMap printableConfig = effectiveConfig;
+        const QString tokenKey = QStringLiteral("HealthToken");
+        if (!printableConfig.value(tokenKey).toString().isEmpty())
+            printableConfig.insert(tokenKey, QStringLiteral("<redacted>"));
+        out << (options.jsonOutput ? serverConfigJson(printableConfig)
+                                  : serverConfigText(printableConfig));
+    }
     if (options.checkConfig && !options.printConfig)
         out << "Configuration OK" << Qt::endl;
     if (options.listGameModes || options.printConfig || options.checkConfig) {
@@ -432,6 +438,7 @@ int main(int argc, char **argv)
 #if QSAN_ENABLE_WEBSOCKETS
         qsanLinkWebSocketGateway();
 #endif
+        bool running = false;
         Server server(&app);
         ServerConsole console(&server, &logger, &app);
 #if defined(Q_OS_UNIX) || defined(Q_OS_WIN)
@@ -493,8 +500,11 @@ int main(int argc, char **argv)
                                       {QStringLiteral("winner"), winner}});
                 Server::writeHeadlessLog(QString("[AUTOTEST] game over %1").arg(winner));
             });
-        QObject::connect(&app, &QCoreApplication::aboutToQuit, &app,
-            [&logger]() { logger.info(QStringLiteral("server"), QStringLiteral("stopping")); });
+        QObject::connect(&app, &QCoreApplication::aboutToQuit, &server,
+            [&logger, &running]() {
+                running = false;
+                logger.info(QStringLiteral("server"), QStringLiteral("stopping"));
+            });
 
         if (!server.listen()) {
             logger.error(QStringLiteral("server"),
@@ -521,8 +531,27 @@ int main(int argc, char **argv)
                     -1, QString(), {{QStringLiteral("address"), snapshot.bindAddress},
                                     {QStringLiteral("websocket_port"), snapshot.websocketPort},
                                     {QStringLiteral("mode"), snapshot.gameMode}});
+            running = true;
+            ServerHealth health([&server, &running]() {
+                return ServerHealth::Status{
+                    running && !server.isShuttingDown(), server.isMaintenanceMode(),
+                };
+            });
+            bool validHealthPort = false;
+            const int healthPort = effectiveConfig.value(QStringLiteral("HealthPort"))
+                .toString().toInt(&validHealthPort);
+            const QString healthAddress = effectiveConfig.value(QStringLiteral("HealthBindAddress"))
+                .toString().trimmed().toLower();
+            const QByteArray healthToken = effectiveConfig.value(QStringLiteral("HealthToken"))
+                .toString().trimmed().toUtf8();
+            if (!validHealthPort || healthPort < 0 || healthPort > 65535
+                || !health.listen(healthAddress, static_cast<quint16>(healthPort), healthToken)) {
+                logger.warning(QStringLiteral("server"),
+                    QStringLiteral("Unable to start the health listener; check health configuration"));
+            }
             console.start();
             result = app.exec();
+            running = false;
             // Destroying a Room with a live RoomThread joins it from main, while the
             // RoomThread may be blocked in a BlockingQueuedConnection to main
             // (Room::signalSetProperty) and the join times out into qFatal. Stop the

@@ -12,6 +12,13 @@ GameMode=10p
 BindAddress=any-ipv4
 ServerPort=9527
 WebSocketPort=9528
+; Set HealthPort (for example 9530) and a shared HealthToken to enable HTTP health.
+; GET/HEAD /health, /health/live and /health/ready report live, ready and maintenance.
+; GET/HEAD /health/ui serves the status page when the HTML file is available.
+; Send the token via Bearer, X-Health-Token or the HTTP Basic password.
+HealthPort=0
+HealthToken=
+HealthBindAddress=127.0.0.1
 DetectorPort=9526
 Address=
 OperationTimeout=15

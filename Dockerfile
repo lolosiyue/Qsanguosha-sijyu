@@ -75,6 +75,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
+        curl \
         libqt6network6 \
         libqt6websockets6 \
         libqt6sql6-sqlite \
@@ -119,6 +120,15 @@ VOLUME ["/data"]
 EXPOSE 9527/tcp
 EXPOSE 9528/tcp
 STOPSIGNAL SIGTERM
+
+# Probe readiness over container loopback using X-Health-Token.
+# /health and /health/ready use the live, ready, and maintenance JSON document.
+# The listener also accepts Bearer and Basic auth, including for /health/ui
+# when the HTML file is present at runtime.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s \
+    CMD curl --fail --silent --show-error --noproxy '*' --max-time 3 --output /dev/null \
+        --header "X-Health-Token: ${QSAN_HEALTHCHECK_TOKEN:-docker-health-example}" \
+        "http://127.0.0.1:${QSAN_HEALTHCHECK_PORT:-9530}/health/ready" || exit 1
 
 USER 9527:9527
 

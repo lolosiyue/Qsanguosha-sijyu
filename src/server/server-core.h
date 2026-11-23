@@ -62,6 +62,7 @@ public:
     ServerAccessPolicy accessPolicy() const;
     void setAccessPolicy(const ServerAccessPolicy &policy);
     void broadcastAdminMessage(const QString &message);
+    bool isShuttingDown() const { return m_shuttingDown; }
     // Runtime console controls. Everything is addressed by room id / player id;
     // callers never get a Room or ServerPlayer pointer.
     bool isMaintenanceMode() const { return m_maintenanceMode; }

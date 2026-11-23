@@ -1054,6 +1054,8 @@ set(QSAN_DEDICATED_ENTRY_SOURCES
         src/server/server-command-line.h
         src/server/server-config.cpp
         src/server/server-config.h
+        src/server/server-health.cpp
+        src/server/server-health.h
         src/server/server-console.cpp
         src/server/server-console.h
         src/server/server-logger.cpp
