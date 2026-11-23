@@ -39,4 +39,35 @@ struct PlayerStatusSnapshot
     QString state;
 };
 
+inline QJsonObject serverStatusJson(const ServerStatusSnapshot &snapshot)
+{
+    return {
+        {QStringLiteral("uptime_ms"), double(snapshot.uptimeMs)},
+        {QStringLiteral("game_mode"), snapshot.gameMode},
+        {QStringLiteral("rooms"), snapshot.roomCount},
+        {QStringLiteral("games_running"), snapshot.gamesRunning},
+        {QStringLiteral("players"), snapshot.playerCount},
+        {QStringLiteral("online"), snapshot.onlineCount},
+        {QStringLiteral("robots"), snapshot.robotCount},
+        {QStringLiteral("maintenance"), snapshot.maintenance},
+    };
+}
+
+inline QJsonObject roomSnapshotsJson(const QList<RoomStatusSnapshot> &rooms)
+{
+    QJsonArray items;
+    for (const RoomStatusSnapshot &room : rooms) {
+        items.append(QJsonObject {
+            {QStringLiteral("id"), room.id},
+            {QStringLiteral("state"), room.state},
+            {QStringLiteral("game_mode"), room.gameMode},
+            {QStringLiteral("players"), room.playerCount},
+            {QStringLiteral("capacity"), room.playerCapacity},
+            {QStringLiteral("uptime_ms"), room.uptimeMs >= 0
+                ? QJsonValue(double(room.uptimeMs)) : QJsonValue(QJsonValue::Null)},
+        });
+    }
+    return {{QStringLiteral("rooms"), items}};
+}
+
 #endif

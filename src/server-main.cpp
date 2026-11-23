@@ -536,7 +536,8 @@ int main(int argc, char **argv)
                 return ServerHealth::Status{
                     running && !server.isShuttingDown(), server.isMaintenanceMode(),
                 };
-            });
+            }, [&server]() { return server.statusSnapshot(); },
+               [&server]() { return server.roomSnapshots(); });
             bool validHealthPort = false;
             const int healthPort = effectiveConfig.value(QStringLiteral("HealthPort"))
                 .toString().toInt(&validHealthPort);

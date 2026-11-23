@@ -14,6 +14,7 @@ ServerPort=9527
 WebSocketPort=9528
 ; Set HealthPort (for example 9530) and a shared HealthToken to enable HTTP health.
 ; GET/HEAD /health, /health/live and /health/ready report live, ready and maintenance.
+; Authenticated GET/HEAD /status and /status/rooms provide read-only summaries.
 ; GET/HEAD /health/ui serves the status page when the HTML file is available.
 ; Send the token via Bearer, X-Health-Token or the HTTP Basic password.
 HealthPort=0

@@ -72,8 +72,12 @@ bool openHealthUi(QFile &file)
 }
 }
 
-ServerHealth::ServerHealth(std::function<Status()> status)
+ServerHealth::ServerHealth(std::function<Status()> status,
+                           std::function<ServerStatusSnapshot()> serverSnapshot,
+                           std::function<QList<RoomStatusSnapshot>()> roomSnapshots)
     : m_status(std::move(status))
+    , m_serverSnapshot(std::move(serverSnapshot))
+    , m_roomSnapshots(std::move(roomSnapshots))
 {
     QObject::connect(&m_listener, &QTcpServer::newConnection, &m_listener,
                      [this]() { acceptConnection(); });
@@ -140,7 +144,9 @@ void ServerHealth::readRequest(QTcpSocket *socket)
     const QByteArray path = query < 0 ? target : target.left(query);
     const bool live = path == "/health/live";
     const bool ui = path == "/health/ui" || path == "/health/ui/";
-    if (!live && !ui && path != "/health" && path != "/health/ready")
+    const bool summary = path == "/status";
+    const bool rooms = path == "/status/rooms" || path == "/status/rooms/";
+    if (!live && !ui && !summary && !rooms && path != "/health" && path != "/health/ready")
         return respond(socket, "404 Not Found", head);
 
     bool authorizationSeen = false;
@@ -182,6 +188,13 @@ void ServerHealth::readRequest(QTcpSocket *socket)
         if (!openHealthUi(file))
             return respond(socket, "404 Not Found", head);
         return respond(socket, "200 OK", head, file.readAll(), {}, "text/html; charset=utf-8");
+    }
+
+    if (summary || rooms) {
+        const QJsonObject snapshot = summary ? serverStatusJson(m_serverSnapshot())
+                                             : roomSnapshotsJson(m_roomSnapshots());
+        return respond(socket, "200 OK", head, QJsonDocument(snapshot).toJson(QJsonDocument::Compact),
+                       {}, "application/json");
     }
 
     const Status status = m_status();

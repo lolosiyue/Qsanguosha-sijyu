@@ -101,6 +101,10 @@ without whitespace and keep the listener on loopback with plain HTTP.
   players and HTTP 503 before it listens, during maintenance, or during shutdown.
 - All three JSON routes return the same boolean fields, for example
   `{"live":true,"ready":true,"maintenance":false}`.
+- `/status` returns server uptime, game mode, room and player counts, and
+  maintenance state. `/status/rooms` and `/status/rooms/` return room summaries
+  in a `rooms` array, which can be empty. These routes return HTTP 200 even
+  during maintenance or when the game server is not ready.
 - `/health/ui` and `/health/ui/` both serve the same HTML page directly. The image
   ships the installed page under `share/qsanguosha/health-ui/` in `/opt/qsanguosha`.
   In a checkout, the server can serve `src/server/health-ui/index.html` from its

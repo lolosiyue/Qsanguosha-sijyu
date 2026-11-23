@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-"""Verify authenticated health checks on an isolated dedicated server."""
+"""Verify authenticated health and status routes on an isolated dedicated server."""
 
 import argparse
 import base64
@@ -50,6 +50,49 @@ def expect_health(port, path, status, ready, maintenance, headers):
     if (head_code, head_body, head_headers.get("Content-Length"),
             head_headers.get_content_type()) != (status, b"", str(len(body)), "application/json"):
         raise RuntimeError(f"{path}: HEAD did not match GET metadata")
+
+
+def expect_json_fields(path, value, fields):
+    if (type(value) is not dict or value.keys() != fields.keys()
+            or any(type(value[key]) not in allowed for key, allowed in fields.items())):
+        raise RuntimeError(f"{path}: unexpected JSON fields or types in {value!r}")
+
+
+def expect_status(port, path, maintenance, headers):
+    for _ in range(3):
+        code, body, response_headers = request(port, path, headers=headers)
+        head_code, head_body, head_headers = request(port, path, method="HEAD", headers=headers)
+        if (code != 200 or response_headers.get_content_type() != "application/json"
+                or response_headers.get("Content-Length") != str(len(body))
+                or (head_code, head_body, head_headers.get_content_type())
+                != (200, b"", "application/json")):
+            raise RuntimeError(f"{path}: unexpected GET or HEAD response")
+        # A live uptime can gain a digit between the two requests.
+        if head_headers.get("Content-Length") == str(len(body)):
+            break
+    else:
+        raise RuntimeError(f"{path}: HEAD did not match GET Content-Length")
+
+    parsed = json.loads(body)
+    if path == "/status":
+        expect_json_fields(path, parsed, {
+            "uptime_ms": (int,), "game_mode": (str,), "rooms": (int,),
+            "games_running": (int,), "players": (int,), "online": (int,),
+            "robots": (int,), "maintenance": (bool,),
+        })
+        if parsed["maintenance"] != maintenance:
+            raise RuntimeError(f"{path}: unexpected maintenance state in {parsed!r}")
+        return
+
+    expect_json_fields(path, parsed, {"rooms": (list,)})
+    for room in parsed["rooms"]:
+        expect_json_fields(path, room, {
+            "id": (int,), "state": (str,), "game_mode": (str,), "players": (int,),
+            "capacity": (int,), "uptime_ms": (int, type(None)),
+        })
+        if (room["state"] not in ("waiting", "playing", "disposing")
+                or (room["uptime_ms"] is not None and room["uptime_ms"] < 0)):
+            raise RuntimeError(f"{path}: unexpected state or uptime in {room!r}")
 
 
 def wait_for_status(process, port, path, status, timeout, headers=None):
@@ -110,6 +153,7 @@ def smoke(executable, assets, timeout):
                     f"ignored:{token}".encode()).decode()}
                 paths = (live, ready, "/health")
                 ui_paths = ("/health/ui", "/health/ui/")
+                status_paths = ("/status", "/status/rooms", "/status/rooms/")
                 wait_for_status(process, port, live, 401, timeout)
                 for path in (*paths, *ui_paths):
                     expect(port, path, (401, b""))
@@ -118,9 +162,21 @@ def smoke(executable, assets, timeout):
                     expect(port, path + f"?token={token}", (401, b""))
                 for path, credentials in zip(paths, (bearer, header, basic)):
                     expect_health(port, path, 200, True, False, credentials)
+                for path in status_paths:
+                    expect(port, path, (401, b""), headers={"X-Health-Token": "wrong"})
+                    for method in ("GET", "HEAD"):
+                        for target in (path, path + f"?token={token}"):
+                            code, body, response_headers = request(port, target, method=method)
+                            if (code, body, response_headers.get("WWW-Authenticate")) != (
+                                    401, b"", 'Basic realm="Qsanguosha health"'):
+                                raise RuntimeError(f"{path}: unexpected {method} auth response")
+                    for credentials in (bearer, header, basic):
+                        expect_status(port, path, False, credentials)
+                    expect(port, path, (405, b""), method="POST", headers=bearer)
                 expect(port, ready, (405, b""), method="POST", headers=bearer)
                 expect(port, "/health/unknown", (404, b""), headers=bearer)
                 expect(port, "/health/ui/unknown", (404, b""), headers=bearer)
+                expect(port, "/status/unknown", (404, b""), headers=bearer)
 
                 html = ui_file.read_bytes() if ui_file is not None else None
                 for ui in ui_paths:
@@ -140,6 +196,8 @@ def smoke(executable, assets, timeout):
                 wait_for_status(process, port, ready, 503, timeout, header)
                 for path in paths:
                     expect_health(port, path, 200 if path == live else 503, False, True, header)
+                for path in status_paths:
+                    expect_status(port, path, True, header)
                 console(process, "maintenance off")
                 wait_for_status(process, port, ready, 200, timeout, header)
                 for path in paths:

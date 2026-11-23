@@ -1,6 +1,8 @@
 #ifndef QSAN_SERVER_HEALTH_H
 #define QSAN_SERVER_HEALTH_H
 
+#include "server-status.h"
+
 #include <QByteArray>
 #include <QTcpServer>
 
@@ -15,7 +17,9 @@ public:
         bool maintenance;
     };
 
-    explicit ServerHealth(std::function<Status()> status);
+    ServerHealth(std::function<Status()> status,
+                 std::function<ServerStatusSnapshot()> serverSnapshot,
+                 std::function<QList<RoomStatusSnapshot>()> roomSnapshots);
     bool listen(const QString &address, quint16 port, const QByteArray &token);
 
 private:
@@ -23,6 +27,8 @@ private:
     void readRequest(QTcpSocket *socket);
 
     std::function<Status()> m_status;
+    std::function<ServerStatusSnapshot()> m_serverSnapshot;
+    std::function<QList<RoomStatusSnapshot>()> m_roomSnapshots;
     QByteArray m_tokenDigest;
     QTcpServer m_listener;
 };
