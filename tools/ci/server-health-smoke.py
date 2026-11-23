@@ -109,9 +109,9 @@ def smoke(executable, assets, timeout):
                 basic = {"Authorization": "Basic " + base64.b64encode(
                     f"ignored:{token}".encode()).decode()}
                 paths = (live, ready, "/health")
-                ui = "/health/ui"
+                ui_paths = ("/health/ui", "/health/ui/")
                 wait_for_status(process, port, live, 401, timeout)
-                for path in (*paths, ui):
+                for path in (*paths, *ui_paths):
                     expect(port, path, (401, b""))
                     expect(port, path, (401, b""), headers={"X-Health-Token": "wrong"})
                     expect(port, path, (401, b""), headers={"Authorization": "Basic dXNlcjp3cm9uZw=="})
@@ -120,12 +120,15 @@ def smoke(executable, assets, timeout):
                     expect_health(port, path, 200, True, False, credentials)
                 expect(port, ready, (405, b""), method="POST", headers=bearer)
                 expect(port, "/health/unknown", (404, b""), headers=bearer)
+                expect(port, "/health/ui/unknown", (404, b""), headers=bearer)
 
-                if ui_file is None:
-                    for method in ("GET", "HEAD"):
-                        expect(port, ui, (404, b""), method=method, headers=basic)
-                else:
-                    html = ui_file.read_bytes()
+                html = ui_file.read_bytes() if ui_file is not None else None
+                for ui in ui_paths:
+                    expect(port, ui, (401, b""), method="HEAD")
+                    if html is None:
+                        for method in ("GET", "HEAD"):
+                            expect(port, ui, (404, b""), method=method, headers=basic)
+                        continue
                     for method, expected_body in (("GET", html), ("HEAD", b"")):
                         code, body, response_headers = request(port, ui, method=method, headers=basic)
                         if (code, body, response_headers.get_content_type(),

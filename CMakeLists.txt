@@ -1378,6 +1378,9 @@ if(UNIX AND NOT ANDROID)
 endif()
 
 if(UNIX AND NOT ANDROID AND QSAN_BUILD_SERVER)
+    target_compile_definitions(qsanguosha_server PRIVATE
+        QSAN_BIN_TO_DATA_RELATIVE="${QSAN_BIN_TO_DATA_RELATIVE}"
+    )
     set(QSAN_SYSTEMD_SERVICE_FILE
         "${CMAKE_CURRENT_BINARY_DIR}/qsanguosha-server.service")
     configure_file(
@@ -1393,6 +1396,10 @@ if(UNIX AND NOT ANDROID AND QSAN_BUILD_SERVER)
     )
     install(TARGETS qsanguosha_server
         RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+        COMPONENT qsan_server
+    )
+    install(FILES src/server/health-ui/index.html
+        DESTINATION "${QSAN_DATA_INSTALL_DIR}/health-ui"
         COMPONENT qsan_server
     )
     if(QSAN_BUILD_TUI)

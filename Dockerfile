@@ -54,6 +54,7 @@ RUN cmake -S /src -B /build -G Ninja \
     && test -f /staging/opt/qsanguosha/share/qsanguosha/lua/ai/isolated/ask-for-use-card.lua \
     && test -d /staging/opt/qsanguosha/share/qsanguosha/extensions \
     && test -f /staging/opt/qsanguosha/share/qsanguosha/lang/zh_CN/Common.lua \
+    && test -f /staging/opt/qsanguosha/share/qsanguosha/health-ui/index.html \
     && ldd /staging/opt/qsanguosha/bin/qsanguosha_server \
     && ! ldd /staging/opt/qsanguosha/bin/qsanguosha_server | grep -q 'not found'
 
@@ -99,6 +100,9 @@ COPY --from=builder \
 COPY --from=builder \
     /staging/opt/qsanguosha/share/qsanguosha/lang \
     /opt/qsanguosha/lang
+COPY --from=builder \
+    /staging/opt/qsanguosha/share/qsanguosha/health-ui \
+    /opt/qsanguosha/share/qsanguosha/health-ui
 COPY packaging/docker/server.ini /config/server.ini
 COPY packaging/docker/entrypoint.sh /usr/local/bin/qsanguosha-entrypoint
 

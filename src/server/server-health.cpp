@@ -57,6 +57,12 @@ bool openHealthUi(QFile &file)
         return true;
 
     QDir directory(QCoreApplication::applicationDirPath());
+#ifdef QSAN_BIN_TO_DATA_RELATIVE
+    file.setFileName(directory.absoluteFilePath(
+        QStringLiteral(QSAN_BIN_TO_DATA_RELATIVE "/health-ui/index.html")));
+    if (file.open(QIODevice::ReadOnly))
+        return true;
+#endif
     do {
         file.setFileName(directory.absoluteFilePath(path));
         if (file.open(QIODevice::ReadOnly))
@@ -133,7 +139,7 @@ void ServerHealth::readRequest(QTcpSocket *socket)
     const auto query = target.indexOf('?');
     const QByteArray path = query < 0 ? target : target.left(query);
     const bool live = path == "/health/live";
-    const bool ui = path == "/health/ui";
+    const bool ui = path == "/health/ui" || path == "/health/ui/";
     if (!live && !ui && path != "/health" && path != "/health/ready")
         return respond(socket, "404 Not Found", head);
 

@@ -101,11 +101,13 @@ without whitespace and keep the listener on loopback with plain HTTP.
   players and HTTP 503 before it listens, during maintenance, or during shutdown.
 - All three JSON routes return the same boolean fields, for example
   `{"live":true,"ready":true,"maintenance":false}`.
-- `/health/ui` serves `src/server/health-ui/index.html` as HTML when available under
-  the runtime asset root or an ancestor of the server executable's directory.
+- `/health/ui` and `/health/ui/` both serve the same HTML page directly. The image
+  ships the installed page under `share/qsanguosha/health-ui/` in `/opt/qsanguosha`.
+  In a checkout, the server can serve `src/server/health-ui/index.html` from its
+  working directory or an ancestor of the executable's directory.
   A missing page or unknown path returns HTTP 404.
 
-All four routes accept GET and HEAD. Each requires an `Authorization: Bearer`
+All routes accept GET and HEAD. Each requires an `Authorization: Bearer`
 header, an `X-Health-Token` header, or HTTP Basic with the token as the
 password and any username. Missing or wrong credentials return an empty
 HTTP 401 with a Basic challenge. Query parameters cannot supply credentials.
