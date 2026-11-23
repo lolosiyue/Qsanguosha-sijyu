@@ -5,62 +5,96 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
-<title>Qsanguosha server health</title>
+<title>Qsanguosha server dashboard</title>
 <style>
   :root {
     color-scheme: light;
     --page: #f3f4f6;
     --card: #fff;
     --line: #e1e4e8;
+    --line-soft: #eef0f2;
     --text: #16191d;
     --muted: #5b626b;
     --ok-bg: #e8f5ec;   --ok-fg: #14532d;   --ok-bd: #b5dcc2;   --ok-accent: #2f8a4f;
     --bad-bg: #fcecec;  --bad-fg: #8a1c1c;  --bad-bd: #efc1c1;  --bad-accent: #c53030;
     --mnt-bg: #fdf4e3;  --mnt-fg: #6f4500;  --mnt-bd: #ecd3a1;  --mnt-accent: #c27c0e;
+    --inf-bg: #e9f0fb;  --inf-fg: #1e3a78;  --inf-bd: #bfd0ec;  --inf-accent: #2f5fb3;
     --unk-bg: #f1f2f4;  --unk-fg: #48505a;  --unk-bd: #d7dbe0;  --unk-accent: #8a929c;
+    --shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 2px 8px rgba(16, 24, 40, 0.04);
   }
   * { box-sizing: border-box; }
   body {
     margin: 0;
     min-height: 100vh;
-    padding: 3rem 1rem;
     font: 15px/1.5 system-ui, -apple-system, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
     color: var(--text);
     background: var(--page);
     -webkit-font-smoothing: antialiased;
   }
-  main {
-    max-width: 34rem;
-    margin: 0 auto;
+  code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  code { font-size: 0.85em; }
+  .wrap { max-width: 72rem; margin: 0 auto; padding: 0 1.5rem; }
+  .sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  /* Top bar: identity on the left, check time + Refresh on the right. */
+  .topbar { background: var(--card); border-bottom: 1px solid var(--line); }
+  .topbar .wrap {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem 1.5rem;
+    padding-top: 0.9rem; padding-bottom: 0.9rem;
+  }
+  h1 { margin: 0; font-size: 1.125rem; font-weight: 650; letter-spacing: -0.01em; }
+  .sub { margin: 0; color: var(--muted); font-size: 0.8125rem; }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.25rem; }
+  dl.meta { margin: 0; display: grid; grid-template-columns: auto auto; gap: 0 0.6rem; font-size: 0.8125rem; }
+  dl.meta dt { color: var(--muted); }
+  dl.meta dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .refresh-box { display: flex; flex-direction: column; align-items: flex-end; gap: 0.15rem; }
+  .auto { color: var(--muted); font-size: 0.75rem; }
+
+  button {
+    font: inherit; font-size: 0.875rem; font-weight: 600;
+    min-width: 7.5rem;
+    padding: 0.45rem 1.1rem;
+    border: 1px solid #c9ced4;
+    border-radius: 8px;
+    background: #fff;
+    color: var(--text);
+    cursor: pointer;
+    box-shadow: 0 1px 1px rgba(16, 24, 40, 0.05);
+    transition: background-color 0.12s, border-color 0.12s;
+  }
+  button:hover:not(:disabled) { background: #f6f7f9; border-color: #b4bac2; }
+  button:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+  button:disabled { color: var(--muted); cursor: progress; }
+
+  main.wrap { padding-top: 1.25rem; padding-bottom: 2rem; display: grid; gap: 1rem; }
+
+  /* Panels share one chrome so health, summary and rooms read as peers. */
+  .panel {
     background: var(--card);
     border: 1px solid var(--line);
-    border-radius: 12px;
-    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 4px 12px rgba(16, 24, 40, 0.05);
+    border-radius: 10px;
+    box-shadow: var(--shadow);
     overflow: hidden;
   }
-  header { padding: 1.5rem 1.5rem 0; }
-  h1 { margin: 0; font-size: 1.25rem; font-weight: 650; letter-spacing: -0.01em; }
-  .sub { margin: 0.2rem 0 0; color: var(--muted); font-size: 0.875rem; }
-  code { font: 0.85em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-
-  /* Overall summary banner, derived from the three booleans only. */
-  .summary {
-    display: flex; align-items: center; gap: 0.75rem;
-    margin: 1.25rem 1.5rem 0;
-    padding: 0.85rem 1rem;
-    border: 1px solid var(--bd);
-    border-left: 4px solid var(--accent);
-    border-radius: 8px;
-    background: var(--bg);
-    color: var(--fg);
+  .panel-head {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem;
+    padding: 0.8rem 1.25rem;
+    border-bottom: 1px solid var(--line);
   }
-  .summary .icon { width: 1.75rem; height: 1.75rem; font-size: 0.95rem; }
-  .summary strong { display: block; font-size: 1rem; font-weight: 650; }
-  .summary span.detail { display: block; font-size: 0.875rem; opacity: 0.9; }
+  h2 { margin: 0; font-size: 0.9375rem; font-weight: 650; }
+  .panel-head .src { margin-left: auto; color: var(--muted); font-size: 0.75rem; }
+  .count {
+    display: inline-block; min-width: 1.6rem; margin-left: 0.35rem; padding: 0 0.45rem;
+    border: 1px solid var(--line); border-radius: 999px; background: var(--page);
+    font-size: 0.8125rem; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums;
+  }
+  .breakdown { color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
 
   .ok      { --bg: var(--ok-bg);  --fg: var(--ok-fg);  --bd: var(--ok-bd);  --accent: var(--ok-accent); }
   .bad     { --bg: var(--bad-bg); --fg: var(--bad-fg); --bd: var(--bad-bd); --accent: var(--bad-accent); }
   .maint   { --bg: var(--mnt-bg); --fg: var(--mnt-fg); --bd: var(--mnt-bd); --accent: var(--mnt-accent); }
+  .info    { --bg: var(--inf-bg); --fg: var(--inf-fg); --bd: var(--inf-bd); --accent: var(--inf-accent); }
   .unknown { --bg: var(--unk-bg); --fg: var(--unk-fg); --bd: var(--unk-bd); --accent: var(--unk-accent); }
 
   /* Shape + glyph per state so meaning never depends on colour alone. */
@@ -79,30 +113,51 @@
   .maint .icon::before   { content: "!"; }
   .unknown .icon::before { content: "?"; }
 
-  ul.fields { list-style: none; margin: 1.25rem 0 0; padding: 0; border-top: 1px solid var(--line); }
-  ul.fields li {
-    display: flex; align-items: center; justify-content: space-between; gap: 1rem;
-    padding: 0.9rem 1.5rem;
-    border-bottom: 1px solid var(--line);
+  /* Health panel: overall verdict on the left, the three checks on the right. */
+  .health {
+    display: flex; flex-wrap: wrap; align-items: stretch; gap: 1rem 1.5rem;
+    padding: 1rem 1.25rem;
   }
-  .name { font-weight: 600; }
-  .hint { display: block; color: var(--muted); font-size: 0.8125rem; }
-
+  .summary {
+    flex: 1 1 18rem;
+    display: flex; align-items: center; gap: 0.85rem;
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--bd);
+    border-left: 4px solid var(--accent);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--fg);
+  }
+  .summary .icon { width: 2rem; height: 2rem; font-size: 1.05rem; }
+  .summary strong { display: block; font-size: 1.125rem; font-weight: 650; line-height: 1.3; }
+  .summary .detail { display: block; font-size: 0.875rem; opacity: 0.92; }
+  ul.checks {
+    flex: 1 1 24rem;
+    list-style: none; margin: 0; padding: 0;
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem;
+  }
+  ul.checks li {
+    display: flex; flex-direction: column; justify-content: center; gap: 0.35rem;
+    padding: 0.6rem 0.85rem;
+    border: 1px solid var(--line); border-radius: 8px;
+  }
+  .name { font-weight: 600; font-size: 0.875rem; }
+  .hint { display: block; color: var(--muted); font-size: 0.75rem; line-height: 1.35; }
   .pill {
-    flex: none;
+    align-self: flex-start;
     display: inline-flex; align-items: center; gap: 0.4rem;
-    padding: 0.2rem 0.7rem 0.2rem 0.35rem;
+    padding: 0.15rem 0.65rem 0.15rem 0.3rem;
     border: 1px solid var(--bd);
     border-radius: 999px;
     background: var(--bg);
     color: var(--fg);
-    font-size: 0.875rem; font-weight: 600;
+    font-size: 0.8125rem; font-weight: 600;
     white-space: nowrap;
   }
 
-  #error {
-    margin: 1rem 1.5rem 0;
-    padding: 0.75rem 1rem;
+  .alert {
+    margin: 0;
+    padding: 0.7rem 1rem;
     border: 1px solid var(--bad-bd);
     border-left: 4px solid var(--bad-accent);
     border-radius: 8px;
@@ -110,76 +165,160 @@
     color: var(--bad-fg);
     font-size: 0.875rem;
   }
-  #error[hidden] { display: none; }
+  .alert strong { font-weight: 650; }
+  .panel .alert { margin: 0.9rem 1.25rem 0; }
+  .alert[hidden] { display: none; }
 
-  footer {
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem 1rem;
-    padding: 1rem 1.5rem 1.25rem;
+  /* Server summary: a row of count tiles. */
+  dl.stats {
+    margin: 0; padding: 1rem 1.25rem 1.1rem;
+    display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.75rem;
   }
-  dl.meta { margin: 0; display: grid; grid-template-columns: auto auto; gap: 0.1rem 0.75rem; font-size: 0.8125rem; }
-  dl.meta dt { color: var(--muted); }
-  dl.meta dd { margin: 0; font-variant-numeric: tabular-nums; }
-  .actions { display: flex; flex-direction: column; align-items: flex-end; gap: 0.25rem; }
-  .auto { color: var(--muted); font-size: 0.75rem; }
+  .stat { padding: 0.7rem 0.9rem; border: 1px solid var(--line); border-radius: 8px; background: #fbfbfc; }
+  .stat dt { color: var(--muted); font-size: 0.8125rem; font-weight: 600; }
+  .stat dd { margin: 0.1rem 0 0; font-size: 1.5rem; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+  .stat dd.small { font-size: 1.125rem; padding-top: 0.25rem; }
+  .stat dd.hint { margin: 0.15rem 0 0; font-size: 0.75rem; font-weight: 400; line-height: 1.35; letter-spacing: 0; }
+  .stat dd.na { color: var(--unk-accent); }
 
-  button {
-    font: inherit; font-size: 0.875rem; font-weight: 600;
-    padding: 0.45rem 1.1rem;
-    border: 1px solid #c9ced4;
-    border-radius: 8px;
-    background: #fff;
-    color: var(--text);
-    cursor: pointer;
-    box-shadow: 0 1px 1px rgba(16, 24, 40, 0.05);
-    transition: background-color 0.12s, border-color 0.12s;
+  /* Rooms table. */
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
+  th, td { padding: 0.6rem 1.25rem; text-align: left; white-space: nowrap; }
+  th {
+    color: var(--muted); font-size: 0.75rem; font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase;
+    background: #fafbfc; border-bottom: 1px solid var(--line);
   }
-  button:hover:not(:disabled) { background: #f6f7f9; border-color: #b4bac2; }
-  button:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
-  button:disabled { color: var(--muted); cursor: progress; }
+  tbody tr + tr td { border-top: 1px solid var(--line-soft); }
+  tbody tr.room:hover td { background: #fafbfc; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.id { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .mode { padding: 0.05rem 0.4rem; border: 1px solid var(--line); border-radius: 4px; background: var(--page); font-size: 0.8125rem; }
+  .occ { display: inline-flex; align-items: center; gap: 0.6rem; }
+  .meter { width: 4.5rem; height: 6px; border-radius: 3px; background: #e6e8eb; overflow: hidden; }
+  .meter span { display: block; height: 100%; background: #6b7682; }
+  .meter.full span { background: var(--inf-accent); }
+  .null { color: var(--muted); }
 
-  @media (max-width: 30rem) {
-    body { padding: 1rem 0.75rem; }
-    header, ul.fields li, footer { padding-left: 1rem; padding-right: 1rem; }
-    .summary, #error { margin-left: 1rem; margin-right: 1rem; }
-    .actions { width: 100%; align-items: stretch; }
+  /* Room state badge: filled dot = playing, ring = waiting, bar = disposing. */
+  .state {
+    display: inline-flex; align-items: center; gap: 0.4rem;
+    padding: 0.1rem 0.55rem;
+    border: 1px solid var(--bd); border-radius: 999px;
+    background: var(--bg); color: var(--fg);
+    font-size: 0.8125rem; font-weight: 600;
+  }
+  .state::before { content: ""; flex: none; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--accent); }
+  .state.info::before { background: transparent; border: 2px solid var(--accent); width: 0.6rem; height: 0.6rem; }
+  .state.unknown::before { border-radius: 1px; height: 0.2rem; width: 0.65rem; }
+
+  td.empty { padding: 2rem 1.25rem; text-align: center; white-space: normal; }
+  td.empty strong { display: block; font-size: 0.9375rem; font-weight: 650; }
+  td.empty span { display: block; color: var(--muted); font-size: 0.8125rem; margin-top: 0.15rem; }
+  td.empty.error strong { color: var(--bad-fg); }
+
+  /* Seven tiles: 7 across, then 4 + 3 (last one wide), then pairs. */
+  @media (max-width: 64rem) {
+    dl.stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .stat:last-child { grid-column: span 2; }
+  }
+  @media (max-width: 40rem) {
+    .wrap { padding: 0 0.75rem; }
+    main.wrap { padding-top: 0.75rem; gap: 0.75rem; }
+    .actions, .refresh-box { width: 100%; }
+    .refresh-box { align-items: stretch; }
     .auto { text-align: center; }
+    .health, dl.stats { padding: 0.75rem; }
+    .panel-head { padding: 0.7rem 0.75rem; }
+    .panel .alert { margin: 0.75rem 0.75rem 0; }
+    ul.checks { grid-template-columns: 1fr; gap: 0.5rem; }
+    ul.checks li { flex-direction: row; align-items: center; justify-content: space-between; }
+    ul.checks li .pill { align-self: center; }
+    dl.stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; }
+    table { font-size: 0.8125rem; }
+    th, td { padding: 0.55rem 0.4rem; }
+    th:first-child, td:first-child { padding-left: 0.75rem; }
+    th:last-child, td:last-child { padding-right: 0.75rem; }
+    td.empty { padding: 1.5rem 0.75rem; }
+    .state { padding: 0.05rem 0.45rem; gap: 0.3rem; font-size: 0.75rem; }
+    .mode { padding: 0; border: 0; background: none; }
+    .meter { display: none; }
   }
   @media (prefers-reduced-motion: reduce) { button { transition: none; } }
 </style>
 </head>
 <body>
-<main>
-  <header>
-    <h1>Qsanguosha server health</h1>
-    <p class="sub">Read-only status from <code>GET /health</code></p>
-  </header>
-
-  <div id="summary" class="summary unknown" aria-live="polite">
-    <span class="icon" aria-hidden="true"></span>
-    <div><strong id="summary-title">Status unknown</strong><span class="detail" id="summary-detail">Not checked yet.</span></div>
-  </div>
-
-  <p id="error" role="alert" hidden></p>
-
-  <ul class="fields">
-    <li><div><span class="name">Live</span><span class="hint">Process up, health port listening</span></div>
-      <span id="live" class="pill unknown"><span class="icon" aria-hidden="true"></span><span class="value">unknown</span></span></li>
-    <li><div><span class="name">Ready</span><span class="hint">Accepting new players</span></div>
-      <span id="ready" class="pill unknown"><span class="icon" aria-hidden="true"></span><span class="value">unknown</span></span></li>
-    <li><div><span class="name">Maintenance</span><span class="hint">Rejecting new players when on</span></div>
-      <span id="maintenance" class="pill unknown"><span class="icon" aria-hidden="true"></span><span class="value">unknown</span></span></li>
-  </ul>
-
-  <footer>
-    <dl class="meta">
-      <dt>Last checked</dt><dd id="checked">not yet</dd>
-      <dt>Response</dt><dd id="http">&mdash;</dd>
-    </dl>
-    <div class="actions">
-      <button type="button" id="refresh">Refresh</button>
-      <span class="auto">Auto-refresh every 10 seconds.</span>
+<header class="topbar">
+  <div class="wrap">
+    <div>
+      <h1>Qsanguosha server</h1>
+      <p class="sub">Read-only operations dashboard</p>
     </div>
-  </footer>
+    <div class="actions">
+      <dl class="meta">
+        <dt>Last checked</dt><dd id="checked">not yet</dd>
+        <dt>Responses</dt><dd id="http">&mdash;</dd>
+      </dl>
+      <div class="refresh-box">
+        <button type="button" id="refresh">Refresh</button>
+        <span class="auto">Auto-refresh every 10 seconds</span>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="wrap" id="main">
+  <p id="page-alert" class="alert" role="alert" hidden></p>
+
+  <section class="panel" aria-labelledby="h-health">
+    <div class="panel-head"><h2 id="h-health">Health</h2><span class="src"><code>GET /health</code></span></div>
+    <p id="health-error" class="alert" role="alert" hidden></p>
+    <div class="health">
+      <div id="summary" class="summary unknown" aria-live="polite">
+        <span class="icon" aria-hidden="true"></span>
+        <div><strong id="summary-title">Checking&hellip;</strong><span class="detail" id="summary-detail">Contacting the server.</span></div>
+      </div>
+      <ul class="checks">
+        <li><div><span class="name">Live</span><span class="hint">Process up, health port listening</span></div>
+          <span id="live" class="pill unknown"><span class="icon" aria-hidden="true"></span><span class="value">unknown</span></span></li>
+        <li><div><span class="name">Ready</span><span class="hint">Accepting new players</span></div>
+          <span id="ready" class="pill unknown"><span class="icon" aria-hidden="true"></span><span class="value">unknown</span></span></li>
+        <li><div><span class="name">Maintenance</span><span class="hint">Rejecting new players when on</span></div>
+          <span id="maintenance" class="pill unknown"><span class="icon" aria-hidden="true"></span><span class="value">unknown</span></span></li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="h-server">
+    <div class="panel-head"><h2 id="h-server">Server summary</h2><span class="src"><code>GET /status</code></span></div>
+    <p id="status-error" class="alert" role="alert" hidden></p>
+    <dl class="stats">
+      <div class="stat"><dt>Rooms</dt><dd id="s-rooms">&hellip;</dd><dd class="hint">Open on this server</dd></div>
+      <div class="stat"><dt>Games running</dt><dd id="s-games_running">&hellip;</dd><dd class="hint">Rooms in play</dd></div>
+      <div class="stat"><dt>Players</dt><dd id="s-players">&hellip;</dd><dd class="hint">All seats in rooms</dd></div>
+      <div class="stat"><dt>Online</dt><dd id="s-online">&hellip;</dd><dd class="hint">Connected humans</dd></div>
+      <div class="stat"><dt>Robots</dt><dd id="s-robots">&hellip;</dd><dd class="hint">AI-controlled seats</dd></div>
+      <div class="stat"><dt>Uptime</dt><dd id="s-uptime_ms" class="small">&hellip;</dd><dd class="hint">Since server start</dd></div>
+      <div class="stat"><dt>Game mode</dt><dd id="s-game_mode" class="small">&hellip;</dd><dd class="hint">Server default</dd></div>
+    </dl>
+  </section>
+
+  <section class="panel" aria-labelledby="h-rooms">
+    <div class="panel-head">
+      <h2 id="h-rooms">Rooms<span id="rooms-count" class="count">&hellip;</span></h2>
+      <span id="rooms-breakdown" class="breakdown"></span>
+      <span class="src"><code>GET /status/rooms</code></span>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <caption class="sr">Rooms on this server, sorted by id</caption>
+        <thead><tr><th scope="col">ID</th><th scope="col">State</th><th scope="col">Mode</th><th scope="col">Players</th><th scope="col" class="num">Uptime</th></tr></thead>
+        <tbody id="rooms-body">
+          <tr><td colspan="5" class="empty"><strong>Loading rooms&hellip;</strong><span>Fetching the room list.</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
 </main>
 
 <script>
@@ -188,9 +327,13 @@
 
   // Same-origin, read-only. Credentials come from the browser's HTTP Basic
   // login for this origin; the page never holds or sends a token itself.
-  var ENDPOINT = '/health';
+  var HEALTH = '/health', STATUS = '/status', ROOMS = '/status/rooms';
   var INTERVAL_MS = 10000;
+  var STALL_MS = 8000;
   var FIELDS = ['live', 'ready', 'maintenance'];
+  var COUNTS = ['rooms', 'games_running', 'players', 'online', 'robots'];
+  var STATES = { playing: 'ok', waiting: 'info', disposing: 'unknown' };
+  var DASH = '\u2014';
 
   // Per field: [text when true, class when true, text when false, class when false]
   var LABELS = {
@@ -199,35 +342,132 @@
     maintenance: ['on', 'maint', 'off', 'ok']
   };
 
-  var errorEl = document.getElementById('error');
-  var checkedEl = document.getElementById('checked');
-  var httpEl = document.getElementById('http');
-  var summaryEl = document.getElementById('summary');
-  var summaryTitleEl = document.getElementById('summary-title');
-  var summaryDetailEl = document.getElementById('summary-detail');
-  var refreshEl = document.getElementById('refresh');
+  function $(id) { return document.getElementById(id); }
+  var mainEl = $('main');
+  var pageEl = $('page-alert');
+  var healthErrEl = $('health-error');
+  var statusErrEl = $('status-error');
+  var checkedEl = $('checked');
+  var httpEl = $('http');
+  var summaryEl = $('summary');
+  var summaryTitleEl = $('summary-title');
+  var summaryDetailEl = $('summary-detail');
+  var refreshEl = $('refresh');
+  var roomsBodyEl = $('rooms-body');
+  var roomsCountEl = $('rooms-count');
+  var roomsBreakdownEl = $('rooms-breakdown');
   var values = { live: null, ready: null, maintenance: null };
   var busy = false;
 
+  function setText(el, text) {
+    // Only touch text on change so live regions don't re-announce every poll.
+    if (el.textContent !== text) el.textContent = text;
+  }
+
+  function isCount(v) { return typeof v === 'number' && isFinite(v) && Math.floor(v) === v && v >= 0; }
+
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
+  function duration(ms) {
+    var s = Math.floor(ms / 1000);
+    var d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+    if (d) return d + 'd ' + pad2(h) + 'h';
+    if (h) return h + 'h ' + pad2(m) + 'm';
+    if (m) return m + 'm ' + pad2(s % 60) + 's';
+    return s + 's';
+  }
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function showAlert(node, message) {
+    setText(node, message);
+    node.hidden = !message;
+  }
+
+  // ---- fetch ---------------------------------------------------------------
+
+  // Resolves to { status, body } or { status, error } and never rejects.
+  // ok: HTTP codes whose body carries the expected JSON.
+  function get(path, ok) {
+    // location.origin drops any user:pass@ from the page URL; fetch() rejects
+    // URLs that carry credentials.
+    return fetch(location.origin + path, {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'Accept': 'application/json' }
+    }).then(function (res) {
+      if (res.status === 401) return { status: 401, error: 'unauth' };
+      if (ok.indexOf(res.status) < 0) return { status: res.status, error: 'http' };
+      return res.text().then(function (text) {
+        try {
+          return { status: res.status, body: JSON.parse(text) };
+        } catch (e) {
+          return { status: res.status, error: 'json' };
+        }
+      });
+    }).catch(function () {
+      return { status: 0, error: 'network' };
+    });
+  }
+
+  function describe(path, r, shape) {
+    switch (r.error) {
+      case 'network': return 'Network error: could not reach GET ' + path + '. The server or its health port may be down.';
+      case 'http': return 'Unexpected response from GET ' + path + ': HTTP ' + r.status + '.';
+      case 'json': return 'Malformed response from GET ' + path + ': body is not valid JSON.';
+      default: return 'Malformed response from GET ' + path + ': ' + shape;
+    }
+  }
+
+  // ---- validation (reject the whole document on any bad field) ------------
+
+  function validHealth(b) {
+    return b !== null && typeof b === 'object'
+      && FIELDS.every(function (f) { return typeof b[f] === 'boolean'; });
+  }
+
+  function validStatus(b) {
+    return b !== null && typeof b === 'object'
+      && COUNTS.every(function (f) { return isCount(b[f]); })
+      && isCount(b.uptime_ms) && typeof b.game_mode === 'string' && typeof b.maintenance === 'boolean';
+  }
+
+  function validRooms(b) {
+    return b !== null && typeof b === 'object' && Array.isArray(b.rooms)
+      && b.rooms.every(function (r) {
+        return r !== null && typeof r === 'object'
+          && isCount(r.id) && typeof r.state === 'string' && typeof r.game_mode === 'string'
+          && isCount(r.players) && isCount(r.capacity)
+          && (r.uptime_ms === null || isCount(r.uptime_ms));
+      });
+  }
+
+  // ---- health --------------------------------------------------------------
+
   function setField(name, value) {
-    var pill = document.getElementById(name);
-    var text = pill.querySelector('.value');
+    var pill = $(name);
     values[name] = typeof value === 'boolean' ? value : null;
     if (typeof value !== 'boolean') {
-      text.textContent = 'unknown';
+      setText(pill.querySelector('.value'), 'unknown');
       pill.className = 'pill unknown';
       return;
     }
     var l = LABELS[name];
-    text.textContent = value ? l[0] : l[2];
+    setText(pill.querySelector('.value'), value ? l[0] : l[2]);
     pill.className = 'pill ' + (value ? l[1] : l[3]);
   }
 
   // Overall line derived only from the three booleans.
-  function updateSummary() {
+  function updateSummary(why) {
     var s;
     if (!FIELDS.every(function (f) { return typeof values[f] === 'boolean'; })) {
-      s = ['unknown', 'Status unknown', errorEl.hidden ? 'Not checked yet.' : 'See the error below.'];
+      s = ['unknown', 'Status unknown', why || 'See the error above.'];
     } else if (!values.live) {
       s = ['bad', 'Not live', 'The server process is not reporting as up.'];
     } else if (values.maintenance) {
@@ -238,74 +478,173 @@
       s = ['ok', 'Healthy', 'Live and accepting new players.'];
     }
     summaryEl.className = 'summary ' + s[0];
-    // Only touch text on change so the polite live region doesn't re-announce every poll.
-    if (summaryTitleEl.textContent !== s[1]) summaryTitleEl.textContent = s[1];
-    if (summaryDetailEl.textContent !== s[2]) summaryDetailEl.textContent = s[2];
+    setText(summaryTitleEl, s[1]);
+    setText(summaryDetailEl, s[2]);
   }
 
-  function clearFields() {
-    FIELDS.forEach(function (f) { setField(f, null); });
-  }
-
-  function showError(message) {
-    clearFields();
-    errorEl.textContent = message;
-    errorEl.hidden = false;
+  function renderHealth(r) {
+    var ok = !r.error && validHealth(r.body);
+    FIELDS.forEach(function (f) { setField(f, ok ? r.body[f] : null); });
+    showAlert(healthErrEl, ok ? '' : describe(HEALTH, r, 'expected boolean live, ready and maintenance fields.'));
     updateSummary();
   }
 
-  function stamp(status) {
-    checkedEl.textContent = new Date().toLocaleString();
-    httpEl.textContent = status ? 'HTTP ' + status : 'no response';
+  // ---- server summary ------------------------------------------------------
+
+  function setStat(name, text, title) {
+    var dd = $('s-' + name);
+    setText(dd, text);
+    dd.classList.toggle('na', text === DASH);
+    if (title) dd.title = title; else dd.removeAttribute('title');
   }
+
+  function clearStats() {
+    COUNTS.concat(['uptime_ms', 'game_mode']).forEach(function (f) { setStat(f, DASH); });
+  }
+
+  function renderStatus(r) {
+    if (r.error || !validStatus(r.body)) {
+      clearStats();
+      showAlert(statusErrEl, describe(STATUS, r, 'expected integer counts, uptime_ms, game_mode and maintenance.'));
+      return;
+    }
+    var b = r.body;
+    COUNTS.forEach(function (f) { setStat(f, String(b[f])); });
+    setStat('uptime_ms', duration(b.uptime_ms), b.uptime_ms + ' ms');
+    setStat('game_mode', b.game_mode || DASH);
+    showAlert(statusErrEl, '');
+  }
+
+  // ---- rooms ---------------------------------------------------------------
+
+  function messageRow(title, detail, isError) {
+    var tr = el('tr'), td = el('td', 'empty' + (isError ? ' error' : ''));
+    td.colSpan = 5;
+    td.appendChild(el('strong', null, title));
+    if (detail) td.appendChild(el('span', null, detail));
+    tr.appendChild(td);
+    return tr;
+  }
+
+  function replaceRows(rows) {
+    while (roomsBodyEl.firstChild) roomsBodyEl.removeChild(roomsBodyEl.firstChild);
+    rows.forEach(function (row) { roomsBodyEl.appendChild(row); });
+  }
+
+  function roomRow(room) {
+    var tr = el('tr', 'room');
+    tr.appendChild(el('td', 'id', String(room.id)));
+
+    var stateTd = el('td');
+    stateTd.appendChild(el('span', 'state ' + (STATES[room.state] || 'unknown'), room.state || 'unknown'));
+    tr.appendChild(stateTd);
+
+    var modeTd = el('td');
+    modeTd.appendChild(el('span', 'mode mono', room.game_mode || DASH));
+    tr.appendChild(modeTd);
+
+    var occTd = el('td'), occ = el('span', 'occ');
+    occ.appendChild(el('span', null, room.players + ' / ' + room.capacity));
+    var full = room.capacity > 0 && room.players >= room.capacity;
+    var meter = el('span', 'meter' + (full ? ' full' : ''));
+    var fill = el('span');
+    fill.style.width = (room.capacity > 0 ? Math.min(100, Math.round(room.players * 100 / room.capacity)) : 0) + '%';
+    meter.setAttribute('aria-hidden', 'true');
+    meter.appendChild(fill);
+    occ.appendChild(meter);
+    if (full) occ.appendChild(el('span', 'sr', 'full'));
+    occTd.appendChild(occ);
+    tr.appendChild(occTd);
+
+    var upTd = el('td', 'num');
+    if (room.uptime_ms === null) {
+      var dash = el('span', 'null', DASH);
+      dash.setAttribute('aria-hidden', 'true');
+      upTd.title = 'No uptime reported';
+      upTd.appendChild(dash);
+      upTd.appendChild(el('span', 'sr', 'not reported'));
+    } else {
+      upTd.textContent = duration(room.uptime_ms);
+      upTd.title = room.uptime_ms + ' ms';
+    }
+    tr.appendChild(upTd);
+    return tr;
+  }
+
+  function setRoomsHeader(count, breakdown) {
+    setText(roomsCountEl, count);
+    setText(roomsBreakdownEl, breakdown);
+  }
+
+  function renderRooms(r) {
+    if (r.error || !validRooms(r.body)) {
+      setRoomsHeader(DASH, '');
+      replaceRows([messageRow('Room list unavailable',
+        describe(ROOMS, r, 'expected a rooms array of id, state, game_mode, players, capacity and uptime_ms.'), true)]);
+      return;
+    }
+    var rooms = r.body.rooms.slice().sort(function (a, b) { return a.id - b.id; });
+    var tally = { playing: 0, waiting: 0, disposing: 0 };
+    rooms.forEach(function (room) { if (tally.hasOwnProperty(room.state)) tally[room.state]++; });
+    setRoomsHeader(String(rooms.length), rooms.length
+      ? tally.playing + ' playing \u00b7 ' + tally.waiting + ' waiting \u00b7 ' + tally.disposing + ' disposing'
+      : '');
+    replaceRows(rooms.length ? rooms.map(roomRow)
+      : [messageRow('No rooms open', 'The server is reachable but has no rooms right now. New rooms appear here on the next refresh.')]);
+  }
+
+  // ---- whole page ----------------------------------------------------------
+
+  // Show nothing from the API; used for 401 and for a request that hangs.
+  function renderBlank(pageMessage, roomsTitle, roomsDetail, why) {
+    showAlert(pageEl, pageMessage);
+    FIELDS.forEach(function (f) { setField(f, null); });
+    showAlert(healthErrEl, '');
+    showAlert(statusErrEl, '');
+    clearStats();
+    setRoomsHeader(DASH, '');
+    replaceRows([messageRow(roomsTitle, roomsDetail, true)]);
+    updateSummary(why);
+  }
+
+  function code(r) { return r.status ? String(r.status) : 'no response'; }
 
   function check() {
     if (busy) return;
     busy = true;
     refreshEl.disabled = true;
+    setText(refreshEl, 'Refreshing\u2026');
+    mainEl.setAttribute('aria-busy', 'true');
 
-    // location.origin drops any user:pass@ from the page URL; fetch() rejects
-    // URLs that carry credentials.
-    fetch(location.origin + ENDPOINT, {
-      method: 'GET',
-      credentials: 'same-origin',
-      cache: 'no-store',
-      headers: { 'Accept': 'application/json' }
-    }).then(function (res) {
-      stamp(res.status);
-      if (res.status === 401) {
-        showError('Not authorized (HTTP 401). Reload this page and sign in with the health token as the password.');
+    // Don't abort a slow request (the browser may be showing its sign-in
+    // prompt), but stop showing the previous poll's data once it stalls.
+    var stall = setTimeout(function () {
+      httpEl.textContent = 'no answer after ' + (STALL_MS / 1000) + ' s';
+      renderBlank('No answer from the server for ' + (STALL_MS / 1000) + ' seconds; still waiting. '
+        + 'The server may be overloaded, or the browser may be asking you to sign in.',
+        'Waiting for the server\u2026', 'Rooms will show when GET ' + ROOMS + ' answers.', 'Waiting for the server.');
+    }, STALL_MS);
+
+    Promise.all([get(HEALTH, [200, 503]), get(STATUS, [200]), get(ROOMS, [200])]).then(function (rs) {
+      clearTimeout(stall);
+      checkedEl.textContent = new Date().toLocaleString();
+      httpEl.textContent = 'health ' + code(rs[0]) + ' \u00b7 status ' + code(rs[1]) + ' \u00b7 rooms ' + code(rs[2]);
+      if (rs.some(function (r) { return r.status === 401; })) {
+        renderBlank('Not authorized (HTTP 401). Reload this page and sign in with the health token as the password.',
+          'Not authorized', 'Sign in to see the room list.', 'Sign in required.');
         return;
       }
-      // 200 = ready, 503 = not ready (including maintenance); both carry the status body.
-      if (res.status !== 200 && res.status !== 503) {
-        showError('Unexpected response: HTTP ' + res.status + '.');
-        return;
-      }
-      return res.text().then(function (text) {
-        var body;
-        try {
-          body = JSON.parse(text);
-        } catch (e) {
-          showError('Malformed response: body is not valid JSON.');
-          return;
-        }
-        if (body === null || typeof body !== 'object'
-            || !FIELDS.every(function (f) { return typeof body[f] === 'boolean'; })) {
-          showError('Malformed response: expected boolean live, ready and maintenance fields.');
-          return;
-        }
-        errorEl.hidden = true;
-        errorEl.textContent = '';
-        FIELDS.forEach(function (f) { setField(f, body[f]); });
-        updateSummary();
-      });
-    }).catch(function () {
-      stamp(0);
-      showError('Network error: could not reach GET ' + ENDPOINT + '. The server or its health port may be down.');
+      showAlert(pageEl, '');
+      renderHealth(rs[0]);
+      renderStatus(rs[1]);
+      renderRooms(rs[2]);
+    }).catch(function (e) {
+      showAlert(pageEl, 'Page error while rendering: ' + (e && e.message ? e.message : e) + '.');
     }).then(function () {
       busy = false;
       refreshEl.disabled = false;
+      setText(refreshEl, 'Refresh');
+      mainEl.removeAttribute('aria-busy');
     });
   }
 
