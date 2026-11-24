@@ -1,0 +1,4 @@
+<RCC><qresource prefix="/admin">
+<file alias="listener.py">admin-listener.py</file>
+<file alias="index.html">admin-ui/index.html</file>
+</qresource></RCC>

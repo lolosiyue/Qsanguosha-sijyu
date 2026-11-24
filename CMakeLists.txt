@@ -1054,6 +1054,8 @@ set(QSAN_DEDICATED_ENTRY_SOURCES
         src/server/server-command-line.h
         src/server/server-config.cpp
         src/server/server-config.h
+        src/server/admin.qrc
+        src/server/server-admin.cpp
         src/server/server-health.cpp
         src/server/server-health.h
         src/server/server-console.cpp
@@ -1398,6 +1400,8 @@ if(UNIX AND NOT ANDROID AND QSAN_BUILD_SERVER)
         RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
         COMPONENT qsan_server
     )
+    install(PROGRAMS tools/admin-password-hash DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT qsan_server)
+    install(FILES src/server/admin-ui/index.html DESTINATION "${QSAN_DATA_INSTALL_DIR}/admin-ui" COMPONENT qsan_server)
     install(FILES src/server/health-ui/index.html
         DESTINATION "${QSAN_DATA_INSTALL_DIR}/health-ui"
         COMPONENT qsan_server

@@ -142,3 +142,13 @@ written to `ci-logs/docker/`.
 
 This first image is x86_64 CI packaging only. It is not published to a registry,
 does not claim multi-architecture support, and has no remote management API.
+
+The optional admin listener is container-loopback only. Do not publish its port
+or add it to Compose ports or Docker EXPOSE. When enabled it requires Python 3
+and libargon2 at runtime. Generate the local PHC value with
+`admin-password-hash` in a private terminal and protect the local configuration
+so only the server account can read it. On Unix the credential file must be owned
+by that account with group and other read/write permissions cleared (e.g. mode
+0600). The admin API writes one confirmed key
+to normal QSettings for the next start. CLI and overlay-controlled keys are
+read-only. The overlay is never written back.

@@ -20,6 +20,13 @@ WebSocketPort=9528
 HealthPort=0
 HealthToken=
 HealthBindAddress=127.0.0.1
+; Optional independent loopback administration (example port 9531).
+; Generate the PHC locally with admin-password-hash. Quote the PHC in INI.
+; The default port is 0 (disabled).
+; AdminPort=9531
+; AdminBindAddress=127.0.0.1
+AdminUsername=
+AdminPasswordHash=
 DetectorPort=9526
 Address=
 OperationTimeout=15

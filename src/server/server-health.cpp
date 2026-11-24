@@ -1,4 +1,5 @@
 #include "server-health.h"
+#include "server-admin.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -79,6 +80,7 @@ ServerHealth::ServerHealth(std::function<Status()> status,
     , m_serverSnapshot(std::move(serverSnapshot))
     , m_roomSnapshots(std::move(roomSnapshots))
 {
+    startServerAdmin(&m_listener, m_serverSnapshot());
     QObject::connect(&m_listener, &QTcpServer::newConnection, &m_listener,
                      [this]() { acceptConnection(); });
 }
