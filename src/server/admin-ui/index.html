@@ -1,3 +1,897 @@
 <!doctype html>
-<html lang="zh-Hant"><meta charset="utf-8"><title>伺服器管理</title>
-<h1>伺服器管理</h1><p>管理頁預留位置，由 qs-claude 按已鎖定協議替換。</p></html>
+<html lang="zh-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>Qsanguosha 伺服器管理</title>
+<style>
+:root{color-scheme:light;
+--page:#f4f3f7;--card:#fff;--line:#e2e0ea;--line-soft:#efedf4;--text:#17151d;--muted:#5d5a68;
+--ink:#1f1830;--ink2:#2d2445;--ink-text:#efeaf9;--ink-muted:#b9b0d2;
+--acc:#6b3fc4;--acc-d:#55309f;--acc-bg:#f2ecfc;--acc-line:#d8cbf2;
+--ok-bg:#e8f5ec;--ok-fg:#14532d;--ok-line:#b5dcc2;
+--bad-bg:#fcecec;--bad-fg:#8a1c1c;--bad-line:#efc1c1;
+--warn-bg:#fdf4e3;--warn-fg:#6f4500;--warn-line:#ecd3a1;
+--info-bg:#e9f0fb;--info-fg:#1e3a78;--info-line:#bfd0ec;
+--lock-bg:#f1f2f4;--lock-fg:#48505a;--lock-line:#d7dbe0;
+--focus:#1d4ed8;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+--shadow:0 1px 2px rgba(16,24,40,.04),0 2px 8px rgba(16,24,40,.05)}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0}
+body{background:var(--page);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI","Helvetica Neue",Arial,sans-serif;min-height:100vh}
+code,.mono{font-family:var(--mono);font-size:.86em}
+h1,h2,h3{margin:0;line-height:1.25}
+p{margin:0}
+.wrap{max-width:72rem;margin:0 auto;padding:0 1.5rem}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+
+/* header — dark ink bar marks this as the admin console, not the white status topbar */
+.topbar{background:linear-gradient(180deg,var(--ink2),var(--ink));color:var(--ink-text);border-bottom:3px solid var(--acc)}
+.topbar .wrap{display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:4.25rem;padding-top:.6rem;padding-bottom:.6rem;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:.75rem;min-width:0}
+.tag{display:inline-flex;align-items:center;gap:.3rem;background:var(--acc);color:#fff;font-weight:700;font-size:.8rem;letter-spacing:.08em;padding:.22rem .55rem;border-radius:6px;white-space:nowrap}
+.tag::before{content:"";width:.5rem;height:.5rem;border-radius:2px;background:#fff;opacity:.85}
+.brand h1{font-size:1.15rem;font-weight:650;color:#fff}
+.brand .sub{font-size:.82rem;color:var(--ink-muted)}
+.who{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;font-size:.86rem}
+.who .user{color:var(--ink-muted)}
+.who .user b{color:#fff;font-weight:600}
+.sess{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);border-radius:999px;padding:.12rem .6rem;color:var(--ink-text);font-variant-numeric:tabular-nums}
+.sess.warn{background:#fdf4e3;color:#6f4500;border-color:#ecd3a1}
+
+/* buttons */
+.btn{font:inherit;font-size:.88rem;border:1px solid #c9ced4;background:#fff;color:var(--text);border-radius:8px;padding:.38rem .8rem;cursor:pointer;white-space:nowrap;line-height:1.3}
+.btn:hover:not(:disabled){background:#f6f5fa}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn.primary{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+.btn.primary:hover:not(:disabled){background:var(--acc-d)}
+.btn.link{border-color:transparent;background:transparent;color:var(--acc-d);padding:.38rem .4rem;text-decoration:underline;text-underline-offset:2px}
+.btn.link:hover:not(:disabled){background:var(--acc-bg)}
+.btn.dark{background:transparent;border-color:rgba(255,255,255,.35);color:#fff}
+.btn.dark:hover:not(:disabled){background:rgba(255,255,255,.1)}
+
+main.wrap{display:grid;gap:1rem;padding-top:1.25rem;padding-bottom:2rem}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow)}
+.panel-head{display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;padding:1rem 1.25rem;border-bottom:1px solid var(--line-soft);flex-wrap:wrap}
+.panel-head h2{font-size:1.05rem}
+.panel-head .muted{margin-top:.2rem;max-width:40rem}
+.ph-r{display:flex;align-items:center;gap:.6rem}
+.rev{font-size:.8rem;color:var(--muted)}
+.rev code{background:var(--line-soft);padding:.05rem .35rem;border-radius:4px}
+.muted{color:var(--muted);font-size:.88rem}
+.fine{color:var(--muted);font-size:.8rem}
+.center{padding:2.5rem 1.25rem;text-align:center;color:var(--muted)}
+
+/* alerts / banners */
+.alert{border:1px solid;border-left-width:4px;border-radius:8px;padding:.6rem .85rem;font-size:.9rem}
+.alert b{font-weight:650}
+.alert.bad{background:var(--bad-bg);color:var(--bad-fg);border-color:var(--bad-line);border-left-color:#c53030}
+.alert.warn{background:var(--warn-bg);color:var(--warn-fg);border-color:var(--warn-line);border-left-color:#c27c0e}
+.alert.ok{background:var(--ok-bg);color:var(--ok-fg);border-color:var(--ok-line);border-left-color:#2f8a4f}
+.alert.info{background:var(--info-bg);color:var(--info-fg);border-color:var(--info-line);border-left-color:#2f5fb3}
+.alert.lock{background:var(--lock-bg);color:var(--lock-fg);border-color:var(--lock-line);border-left-color:#8a929c}
+.alert ul{margin:.3rem 0 0;padding-left:1.1rem}
+#banners{display:grid;gap:.5rem}
+#banners:empty{display:none}
+
+/* login */
+.login{max-width:26rem;width:100%;margin:2rem auto 0;padding:1.5rem}
+.login h2{font-size:1.15rem;display:flex;align-items:center;gap:.5rem}
+.login h2::before{content:"";width:.35rem;height:1.1rem;background:var(--acc);border-radius:2px}
+.login .muted{margin:.4rem 0 1rem}
+.login form{display:grid;gap:.8rem;margin:1rem 0}
+.login label{display:grid;gap:.3rem;font-size:.86rem;font-weight:600;color:var(--muted)}
+input[type=text],input[type=password],input:not([type]){font:inherit;font-size:.95rem;color:var(--text);border:1px solid #c9ced4;border-radius:8px;padding:.45rem .6rem;background:#fff;width:100%;min-width:0}
+input:focus{border-color:var(--acc)}
+input[aria-invalid=true]{border-color:#c53030;background:#fffafa}
+.login .btn.primary{padding:.55rem;font-size:.95rem}
+
+/* settings rows */
+.rows{display:grid}
+.row{display:grid;grid-template-columns:minmax(11rem,1fr) minmax(17rem,1.55fr) minmax(15rem,1.25fr);gap:.75rem 1.25rem;padding:1rem 1.25rem;border-top:1px solid var(--line-soft);align-items:start}
+.row:first-child{border-top:0}
+.row.pending{background:linear-gradient(90deg,#fffaf0 0,#fff 30%)}
+.row.locked{background:#fbfbfc}
+.r-head h3{font-size:.98rem;font-weight:650}
+.r-head code{display:inline-block;margin-top:.15rem;color:var(--acc-d);background:var(--acc-bg);padding:.02rem .35rem;border-radius:4px;word-break:break-all}
+.r-head .rule{font-size:.8rem;color:var(--muted);margin-top:.35rem}
+.chips{display:flex;flex-wrap:wrap;gap:.3rem;margin-top:.4rem}
+.chip{font-size:.74rem;font-weight:600;border:1px solid;border-radius:999px;padding:.02rem .5rem;white-space:nowrap}
+.chip.warn{background:var(--warn-bg);color:var(--warn-fg);border-color:var(--warn-line)}
+.chip.lock{background:var(--lock-bg);color:var(--lock-fg);border-color:var(--lock-line)}
+.chip.ok{background:var(--ok-bg);color:var(--ok-fg);border-color:var(--ok-line)}
+.vals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem;margin:0}
+.vals>div{background:#fbfbfc;border:1px solid var(--line-soft);border-radius:8px;padding:.4rem .55rem;min-width:0}
+.vals>div.next{border-color:var(--acc-line);background:#fcfaff}
+.vals>div.next.diff{border-color:#ecd3a1;background:#fffaf0}
+.vals dt{font-size:.72rem;color:var(--muted);font-weight:600}
+.vals dd{margin:.1rem 0 0;font-weight:600;overflow-wrap:anywhere;font-size:.92rem}
+.vals .src{display:block;font-weight:500;font-size:.72rem;color:var(--muted);margin-top:.1rem}
+.vals .src.cli,.vals .src.overlay{color:#6f4500}
+.edit{display:grid;gap:.4rem;min-width:0}
+.field{display:flex;align-items:center;gap:.4rem}
+.field .unit{font-size:.85rem;color:var(--muted)}
+.field input.num{max-width:7rem}
+.seg{display:inline-flex;border:1px solid #c9ced4;border-radius:8px;overflow:hidden}
+.seg label{position:relative;cursor:pointer}
+.seg input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
+.seg span{display:block;padding:.35rem .9rem;font-size:.88rem;border-left:1px solid #c9ced4}
+.seg label:first-child span{border-left:0}
+.seg input:checked+span{background:var(--acc);color:#fff;font-weight:600}
+.seg input:focus-visible+span{outline:2px solid var(--focus);outline-offset:-2px}
+.actions{display:flex;gap:.3rem;flex-wrap:wrap;align-items:center}
+.vmsg{font-size:.8rem;color:var(--muted);min-height:1.1em}
+.vmsg.bad{color:var(--bad-fg)}
+.rmsg{grid-column:1/-1;font-size:.86rem;padding:.45rem .7rem}
+.lockbox{border:1px dashed var(--lock-line);background:var(--lock-bg);color:var(--lock-fg);border-radius:8px;padding:.5rem .65rem;font-size:.84rem}
+.lockbox b{display:block;font-size:.88rem;margin-bottom:.1rem}
+.foot{font-size:.8rem;color:var(--muted);text-align:center}
+
+/* confirm dialog */
+dialog{border:0;border-radius:12px;padding:0;width:min(32rem,calc(100vw - 1.5rem));box-shadow:0 12px 40px rgba(20,14,35,.3);color:var(--text)}
+dialog::backdrop{background:rgba(20,14,35,.5)}
+.cf-h{background:var(--ink);color:#fff;padding:.85rem 1.1rem;display:flex;align-items:center;gap:.6rem}
+.cf-h h2{font-size:1rem}
+.cf-b{padding:1rem 1.1rem;display:grid;gap:.75rem}
+.cf-dl{display:grid;grid-template-columns:auto 1fr;gap:.35rem .9rem;margin:0;font-size:.9rem}
+.cf-dl dt{color:var(--muted)}
+.cf-dl dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+.cf-dl dd.new{color:var(--acc-d);background:var(--acc-bg);border-radius:6px;padding:.05rem .4rem;justify-self:start}
+.cf-a{display:flex;justify-content:flex-end;gap:.5rem;padding:.8rem 1.1rem;border-top:1px solid var(--line-soft);flex-wrap:wrap}
+
+.toast{position:fixed;left:50%;bottom:1.25rem;transform:translateX(-50%);background:var(--ink);color:#fff;padding:.55rem 1rem;border-radius:8px;font-size:.88rem;box-shadow:0 6px 20px rgba(0,0,0,.2);max-width:calc(100vw - 2rem);z-index:5}
+
+@media (max-width:64rem){
+ .row{grid-template-columns:minmax(0,1fr) minmax(0,1.4fr)}
+ .edit{grid-column:1/-1}
+}
+@media (max-width:40rem){
+ .wrap{padding:0 .85rem}
+ .topbar .wrap{min-height:0}
+ .brand h1{font-size:1.02rem}
+ .who{width:100%;justify-content:space-between}
+ main.wrap{padding-top:.85rem}
+ .panel-head{padding:.85rem}
+ .row{grid-template-columns:minmax(0,1fr);padding:.85rem;gap:.6rem}
+ .vals{grid-template-columns:minmax(0,1fr)}
+ .vals>div{display:flex;justify-content:space-between;align-items:baseline;gap:.75rem}
+ .vals dt{white-space:nowrap;flex:none}
+ .vals dd{text-align:right;margin:0;min-width:0}
+ .vals .src{display:inline;margin-left:.3rem}
+ .field input:not(.num){width:100%}
+ .login{margin-top:.75rem;padding:1.1rem}
+}
+@media (prefers-reduced-motion:no-preference){.btn{transition:background-color .12s}}
+</style>
+</head>
+<body>
+<header class="topbar">
+ <div class="wrap">
+  <div class="brand">
+   <span class="tag">管理</span>
+   <div><h1>Qsanguosha 伺服器管理</h1><p class="sub">本機管理控制台 · 修改下次啟動設定</p></div>
+  </div>
+  <div class="who" id="who" hidden>
+   <span class="user">管理員 <b id="who-name"></b></span>
+   <span class="sess" id="sess" title="會話由登入起計固定 30 分鐘，不會延長">會話剩 <b id="sess-left">--:--</b></span>
+   <button class="btn dark" id="logout" type="button">登出</button>
+  </div>
+ </div>
+</header>
+
+<main class="wrap">
+ <p class="alert bad" id="global-err" role="alert" hidden></p>
+
+ <section class="panel center" id="view-boot"><p>正在檢查管理會話&hellip;</p></section>
+
+ <section class="panel login" id="view-login" hidden>
+  <h2>管理員登入</h2>
+  <p class="muted">使用伺服器本機設定的管理員帳號。本頁與唯讀狀態頁（<code>/health/ui</code>）分開，HealthToken 不適用。</p>
+  <p class="alert" id="login-msg" role="alert" hidden></p>
+  <form id="login-form" novalidate>
+   <label>帳號<input id="login-user" name="username" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="64" required></label>
+   <label>密碼<input id="login-pass" name="password" type="password" autocomplete="current-password" required></label>
+   <button class="btn primary" id="login-btn" type="submit">登入</button>
+  </form>
+  <p class="fine">會話由登入起計固定 30 分鐘，操作不會延長。密碼只隨本次登入請求送出，頁面不會保存。</p>
+ </section>
+
+ <section id="view-app" hidden>
+  <div id="banners"></div>
+  <section class="panel" style="margin-top:1rem">
+   <div class="panel-head">
+    <div>
+     <h2>啟動設定</h2>
+     <p class="muted">每次只改一項，經確認後寫入本機 QSettings，<b>下次重啟伺服器後生效</b>。本頁不會重啟伺服器，亦不影響現有房間。</p>
+    </div>
+    <div class="ph-r">
+     <span class="rev" title="設定快照版本（不含任何秘密）">版本 <code id="rev">—</code></span>
+     <button class="btn" id="reload" type="button">重新讀取</button>
+    </div>
+   </div>
+   <div class="rows" id="rows"></div>
+  </section>
+  <p class="foot" style="margin-top:1rem">第一版只提供登入、登出及六項允許設定。重啟、踢人、關房、封 IP 等操作不在本頁。</p>
+ </section>
+</main>
+
+<dialog id="cf" aria-labelledby="cf-title">
+ <div class="cf-h"><span class="tag">確認</span><h2 id="cf-title">寫入設定</h2></div>
+ <div class="cf-b">
+  <p class="alert warn" id="cf-conflict" hidden>設定已被其他操作更改。以下為重新讀取後的最新值，請再次確認。</p>
+  <dl class="cf-dl">
+   <dt>設定</dt><dd id="cf-key"></dd>
+   <dt>目前生效值</dt><dd id="cf-eff"></dd>
+   <dt>已保存值</dt><dd id="cf-per"></dd>
+   <dt>下次啟動值</dt><dd id="cf-next"></dd>
+   <dt>將保存新值</dt><dd class="new" id="cf-new"></dd>
+  </dl>
+  <p class="alert info"><b>寫入本機 QSettings，重啟後生效。</b>目前運行中的伺服器及房間不受影響。</p>
+ </div>
+ <div class="cf-a">
+  <button class="btn" id="cf-cancel" type="button">取消</button>
+  <button class="btn primary" id="cf-ok" type="button">確認寫入</button>
+ </div>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<noscript><p class="alert bad" style="margin:1rem">管理頁需要啟用 JavaScript。</p></noscript>
+
+<script>
+(function () {
+  'use strict';
+
+  var SPEC = [
+    { key: 'ServerName', label: '伺服器名稱', type: 'str', rule: '1–64 個字元，須含非空白字元，不可含控制字元；原樣保存。' },
+    { key: 'OperationTimeout', label: '出牌時限', type: 'int', min: 5, max: 60, unit: '秒', rule: '5–60 秒。開啟「出牌不限時」時遊戲不使用此值，但仍保留。' },
+    { key: 'OperationNoLimit', label: '出牌不限時', type: 'bool', rule: '開啟後忽略出牌時限；不會連帶修改出牌時限。' },
+    { key: 'CountDownSeconds', label: '倒數秒數', type: 'int', min: 0, max: 10, unit: '秒', rule: '0–10 秒。' },
+    { key: 'NullificationCountDown', label: '無懈可擊倒數', type: 'int', min: 5, max: 15, unit: '秒', rule: '5–15 秒。' },
+    { key: 'RandomSeat', label: '隨機座位', type: 'bool', rule: '開或關。' }
+  ];
+  var BY = {};
+  SPEC.forEach(function (s) { BY[s.key] = s; });
+
+  var SRC = { 'default': '預設值', qsettings: '本機 QSettings', overlay: 'overlay 設定檔', cli: '命令列參數' };
+  var BLOCK = {
+    cli_override: ['由命令列參數控制', '此鍵由啟動命令列決定，本頁唯讀。請在本機修改啟動參數後重啟。'],
+    overlay_override: ['由 overlay 設定檔控制', '此鍵由 overlay 設定檔決定，管理 API 永不寫回 overlay。請在本機修改該檔後重啟。'],
+    store_unwritable: ['本機設定檔不可寫', '伺服器無法寫入正常 QSettings 儲存。請檢查檔案權限，然後按「重新讀取」。']
+  };
+  var ERR = {
+    invalid_request: '請求格式有誤（invalid_request）。',
+    unexpected_query: '網址含不允許的查詢參數（unexpected_query）。',
+    invalid_credentials: '帳號或密碼錯誤。',
+    session_required: '會話已失效，請重新登入。',
+    origin_denied: '來源檢查失敗（origin_denied）。請以伺服器設定的本機地址及管理埠開啟本頁。',
+    csrf_failed: '安全驗證失敗（csrf_failed）。',
+    forbidden_key: '此設定鍵禁止經管理頁修改（forbidden_key）。',
+    route_not_found: '管理服務找不到此路徑（route_not_found）。',
+    method_not_allowed: '管理服務不接受此操作（method_not_allowed）。',
+    confirmation_mismatch: '確認內容與提交值不符（confirmation_mismatch）。',
+    revision_conflict: '設定已被其他操作更改（revision_conflict）。',
+    setting_overridden: '此設定已改由命令列或 overlay 控制（setting_overridden）。',
+    body_too_large: '請求內容過大（body_too_large）。',
+    unsupported_media_type: '請求格式不受支援（unsupported_media_type）。',
+    unknown_key: '管理服務不認識此設定鍵（unknown_key）。',
+    invalid_type: '值的型別不正確（invalid_type）。',
+    invalid_value: '值超出允許範圍或格式不符（invalid_value）。',
+    login_rate_limited: '登入嘗試過多，已暫時封鎖。',
+    persistence_unavailable: '伺服器未能可靠寫入或核實本機設定（persistence_unavailable）。'
+  };
+
+  // Session state lives only in this closure: never written to storage, cookies (HttpOnly, server-managed) or logs.
+  var csrf = null;
+  var st = { user: null, exp: 0, rev: null, set: null, draft: {}, msg: {}, busy: null, rec: null, pend: null, expTimer: 0, rlUntil: 0, rlTimer: 0, toastTimer: 0 };
+
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function same(a, b) { return typeof a === typeof b && a === b; }
+  function mmss(s) { var m = Math.floor(s / 60); s = s % 60; return m + ':' + (s < 10 ? '0' : '') + s; }
+  function errText(r) {
+    if (r.status === 0) return '未能連線管理服務。';
+    return ERR[r.code] || ('未預期回覆（HTTP ' + r.status + (r.code ? '，' + r.code : '') + '）。');
+  }
+  function fmtV(sp, v) {
+    if (v === null || v === undefined) return '（未設定）';
+    if (sp.type === 'bool' && typeof v === 'boolean') return v ? '開' : '關';
+    if (sp.type === 'int' && typeof v === 'number') return v + ' ' + sp.unit;
+    if (sp.type === 'str' && typeof v === 'string') return '「' + v + '」';
+    return JSON.stringify(v);
+  }
+
+  // ---- HTTP ---------------------------------------------------------------
+  function api(method, path, body, withCsrf) {
+    var h = { 'Accept': 'application/json' };
+    var init = { method: method, headers: h, credentials: 'same-origin', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' };
+    if (body !== undefined) { h['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
+    if (withCsrf && csrf) h['X-CSRF-Token'] = csrf;
+    var ctl = new AbortController();
+    init.signal = ctl.signal;
+    var timer = setTimeout(function () { ctl.abort(); }, 15000);
+    return fetch(path, init).then(function (res) {
+      var ra = res.headers.get('Retry-After');
+      if (res.status === 204) return { status: 204, data: null, code: null, retryAfter: ra };
+      return res.text().then(function (t) {
+        var d;
+        try { d = t ? JSON.parse(t) : null; } catch (e) { d = undefined; }
+        var c = d && d.error && typeof d.error.code === 'string' ? d.error.code : null;
+        return { status: res.status, data: d, code: c, retryAfter: ra };
+      });
+    }).catch(function () {
+      return { status: 0, data: null, code: null, retryAfter: null };
+    }).then(function (r) { clearTimeout(timer); return r; });
+  }
+
+  // ---- views --------------------------------------------------------------
+  function show(view) {
+    ['boot', 'login', 'app'].forEach(function (v) { $('view-' + v).hidden = v !== view; });
+    $('who').hidden = view !== 'app';
+  }
+  function globalErr(text) { var g = $('global-err'); g.textContent = text || ''; g.hidden = !text; }
+  function loginMsg(text, kind) {
+    var m = $('login-msg');
+    m.textContent = text || '';
+    m.className = 'alert ' + (kind || 'bad');
+    m.hidden = !text;
+  }
+  function toast(text) {
+    var t = $('toast');
+    t.textContent = text; t.hidden = false;
+    clearTimeout(st.toastTimer);
+    st.toastTimer = setTimeout(function () { t.hidden = true; }, 4000);
+  }
+
+  function clearSession() {
+    csrf = null;
+    st.user = null; st.exp = 0; st.rev = null; st.set = null;
+    st.draft = {}; st.msg = {}; st.rec = null; st.pend = null; st.busy = null;
+    clearInterval(st.expTimer);
+    if ($('cf').open) $('cf').close();
+    $('rows').textContent = '';
+    $('banners').textContent = '';
+    $('rev').textContent = '—';
+    $('who-name').textContent = '';
+  }
+  function toLogin(text, kind) {
+    clearSession();
+    globalErr(null);
+    $('login-pass').value = '';
+    loginMsg(text, kind);
+    show('login');
+    syncLoginBtn();
+  }
+
+  function acceptSession(d) {
+    if (!d || typeof d.username !== 'string' || typeof d.csrfToken !== 'string' || typeof d.expiresAt !== 'string') return false;
+    var e = Date.parse(d.expiresAt);
+    if (!isFinite(e)) return false;
+    csrf = d.csrfToken;
+    st.user = d.username;
+    st.exp = e;
+    $('who-name').textContent = d.username;
+    clearInterval(st.expTimer);
+    st.expTimer = setInterval(tick, 1000);
+    tick();
+    return true;
+  }
+  function tick() {
+    var left = Math.max(0, Math.ceil((st.exp - Date.now()) / 1000));
+    $('sess-left').textContent = mmss(left);
+    $('sess').classList.toggle('warn', left <= 120);
+    if (left === 0) { clearInterval(st.expTimer); onLocalExpiry(); }
+  }
+  function onLocalExpiry() {
+    api('GET', '/admin/session').then(function (r) {
+      if (r.status === 200 && acceptSession(r.data) && st.exp > Date.now() + 1000) return;
+      toLogin('會話已到期（登入後固定 30 分鐘），請重新登入。', 'warn');
+    });
+  }
+  function sessionLost() { toLogin('會話已失效或到期，畫面上的設定已清除，請重新登入。', 'warn'); }
+
+  // ---- boot / login / logout ----------------------------------------------
+  function boot() {
+    show('boot');
+    api('GET', '/admin/session').then(function (r) {
+      if (r.status === 200 && acceptSession(r.data)) return enterApp();
+      if (r.status === 401) return toLogin(null);
+      toLogin(r.status === 0 ? '未能連線管理服務。請確認伺服器已啟用管理埠，然後重新載入本頁。' : errText(r), 'bad');
+    });
+  }
+
+  function syncLoginBtn() {
+    var blocked = Date.now() < st.rlUntil;
+    $('login-btn').disabled = blocked || st.busy === 'login';
+    $('login-btn').textContent = st.busy === 'login' ? '登入中…' : '登入';
+  }
+  function startRateLimit(sec) {
+    st.rlUntil = Date.now() + sec * 1000;
+    clearInterval(st.rlTimer);
+    var upd = function () {
+      var left = Math.ceil((st.rlUntil - Date.now()) / 1000);
+      if (left <= 0) {
+        clearInterval(st.rlTimer);
+        loginMsg('封鎖已解除，可再次嘗試登入。', 'info');
+      } else {
+        loginMsg('登入嘗試過多，此電腦的登入已暫時封鎖。請於 ' + mmss(left) + ' 後再試。', 'warn');
+      }
+      syncLoginBtn();
+    };
+    st.rlTimer = setInterval(upd, 1000);
+    upd();
+  }
+
+  function onLogin(ev) {
+    ev.preventDefault();
+    if (st.busy || Date.now() < st.rlUntil) return;
+    var u = $('login-user').value;
+    var p = $('login-pass').value;
+    if (!u || !p) { loginMsg('請輸入帳號及密碼。', 'bad'); return; }
+    st.busy = 'login'; syncLoginBtn();
+    var req = api('POST', '/admin/session', { username: u, password: p });
+    p = null;
+    $('login-pass').value = '';
+    req.then(function (r) {
+      st.busy = null; syncLoginBtn();
+      if (r.status === 201 && acceptSession(r.data)) { loginMsg(null); return enterApp(); }
+      if (r.status === 429) {
+        var s = parseInt(r.retryAfter, 10);
+        startRateLimit(s > 0 ? s : 300);
+        return;
+      }
+      if (r.code === 'invalid_credentials') loginMsg('帳號或密碼錯誤。同一電腦 5 分鐘內失敗 5 次會暫時封鎖登入 5 分鐘。', 'bad');
+      else if (r.status === 201) loginMsg('登入回覆格式異常，請重新載入本頁。', 'bad');
+      else loginMsg(r.status === 0 ? '未能連線管理服務，請稍後再試。' : errText(r), 'bad');
+      $('login-pass').focus();
+    });
+  }
+
+  function onLogout() {
+    if (st.busy) return;
+    st.busy = 'logout';
+    $('logout').disabled = true;
+    api('DELETE', '/admin/session', undefined, true).then(function (r) {
+      st.busy = null;
+      $('logout').disabled = false;
+      if (r.status === 204) return toLogin('已登出，伺服器端會話已撤銷。', 'ok');
+      if (r.status === 401) return toLogin('會話已失效，已返回登入頁。', 'warn');
+      if (r.code === 'csrf_failed') {
+        return refreshCsrf().then(function (ok) {
+          if (ok) globalErr('登出失敗：安全驗證失敗（csrf_failed）。已重新載入會話，請再按一次「登出」。');
+        });
+      }
+      globalErr(r.status === 0 ? '登出結果未知（連線中斷）。請再按「登出」；如仍無法連線，會話會於到期時自動失效。' : '登出失敗：' + errText(r));
+    });
+  }
+
+  function refreshCsrf() {
+    return api('GET', '/admin/session').then(function (r) {
+      if (r.status === 200 && acceptSession(r.data)) return true;
+      if (r.status === 401) { sessionLost(); return false; }
+      globalErr('未能重新載入會話：' + errText(r));
+      return false;
+    });
+  }
+
+  // ---- settings -----------------------------------------------------------
+  function enterApp() {
+    show('app');
+    globalErr(null);
+    renderBanners();
+    return loadSettings();
+  }
+
+  function validSnap(d) { return d && typeof d.revision === 'string' && d.settings && typeof d.settings === 'object'; }
+  function validSetting(s) {
+    return s && typeof s === 'object' && 'effectiveValue' in s && 'persistedValue' in s && 'nextStartValue' in s && typeof s.writable === 'boolean';
+  }
+
+  function loadSettings() {
+    $('reload').disabled = true;
+    return api('GET', '/admin/settings').then(function (r) {
+      $('reload').disabled = false;
+      if (r.status === 401) { sessionLost(); return false; }
+      if (r.status !== 200 || !validSnap(r.data)) {
+        globalErr('未能讀取設定：' + (r.status === 0 ? '連線中斷。' : errText(r)) + ' 請按「重新讀取」。');
+        renderBanners(); renderAll();
+        return false;
+      }
+      globalErr(null);
+      st.rev = r.data.revision;
+      st.set = r.data.settings;
+      if (st.rec) finishReconcile();
+      renderAll();
+      return true;
+    });
+  }
+
+  function finishReconcile() {
+    var p = st.rec, sp = BY[p.key], s = st.set[p.key];
+    st.rec = null;
+    delete st.draft[p.key];
+    if (validSetting(s) && same(s.persistedValue, p.value)) {
+      st.msg[p.key] = { k: 'ok', t: '已核對：新值 ' + fmtV(sp, p.value) + ' 已保存於本機 QSettings' + (s.pendingRestart ? '，重啟後生效。' : '。') };
+    } else {
+      st.msg[p.key] = { k: 'warn', t: '已核對：新值 ' + fmtV(sp, p.value) + ' 未有保存（已保存值為 ' + (validSetting(s) ? fmtV(sp, s.persistedValue) : '未知') + '）。如仍需更改，請重新檢視並確認；頁面不會自動重送。' };
+    }
+  }
+
+  function draftRaw(key) {
+    if (key in st.draft) return st.draft[key];
+    var s = st.set && st.set[key], sp = BY[key];
+    if (!validSetting(s)) return '';
+    var v = s.nextStartValue;
+    if (sp.type === 'bool') return typeof v === 'boolean' ? v : null;
+    return v === null || v === undefined ? '' : String(v);
+  }
+
+  function parse(sp, raw) {
+    if (sp.type === 'bool') return typeof raw === 'boolean' ? { ok: true, v: raw } : { ok: false, e: '請選擇開或關。' };
+    if (sp.type === 'int') {
+      var t = String(raw).trim();
+      if (!/^-?[0-9]+$/.test(t)) return { ok: false, e: '請輸入整數（不可有小數點、指數或單位）。' };
+      var n = Number(t);
+      if (!Number.isSafeInteger(n) || n < sp.min || n > sp.max) return { ok: false, e: '須介乎 ' + sp.min + '–' + sp.max + ' ' + sp.unit + '。' };
+      return { ok: true, v: n };
+    }
+    var s = String(raw);
+    if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s)) return { ok: false, e: '含無效字元。' };
+    var len = Array.from(s).length;
+    if (len < 1 || len > 64) return { ok: false, e: '長度須為 1–64 個字元（目前 ' + len + '）。' };
+    if (/\p{Cc}/u.test(s)) return { ok: false, e: '不可包含控制字元（例如換行或 Tab）。' };
+    if (!/\S/u.test(s)) return { ok: false, e: '須包含至少一個非空白字元。' };
+    return { ok: true, v: s };
+  }
+
+  function locked() { return !!(st.busy || st.rec); }
+
+  function renderAll() {
+    $('rev').textContent = st.rev ? (st.rev.length > 14 ? st.rev.slice(0, 12) + '…' : st.rev) : '—';
+    $('rev').title = st.rev || '';
+    var rows = $('rows');
+    rows.textContent = '';
+    SPEC.forEach(function (sp) { rows.appendChild(buildRow(sp)); });
+    syncButtons();
+    renderBanners();
+  }
+  function rerenderRow(key) {
+    var old = document.querySelector('.row[data-key="' + key + '"]');
+    if (old) old.replaceWith(buildRow(BY[key]));
+    updateEditState(key);
+    renderBanners();
+  }
+  function syncButtons() {
+    SPEC.forEach(function (sp) { updateEditState(sp.key); });
+  }
+
+  function valCell(cls, label, value, srcText, srcCls) {
+    var d = el('div', cls);
+    d.appendChild(el('dt', null, label));
+    var dd = el('dd', null, value);
+    if (srcText) dd.appendChild(el('span', 'src ' + (srcCls || ''), srcText));
+    d.appendChild(dd);
+    return d;
+  }
+
+  function buildRow(sp) {
+    var key = sp.key;
+    var s = st.set && st.set[key];
+    var ok = validSetting(s);
+    var row = el('article', 'row');
+    row.dataset.key = key;
+    row.id = 'row-' + key;
+
+    var head = el('div', 'r-head');
+    head.appendChild(el('h3', null, sp.label));
+    head.appendChild(el('code', null, key));
+    var chips = el('div', 'chips');
+    if (ok && s.pendingRestart) chips.appendChild(el('span', 'chip warn', '待重啟'));
+    if (ok && !s.writable) chips.appendChild(el('span', 'chip lock', '唯讀 · 已鎖定'));
+    if (ok && s.writable && !s.pendingRestart) chips.appendChild(el('span', 'chip ok', '已同步'));
+    if (chips.firstChild) head.appendChild(chips);
+    head.appendChild(el('p', 'rule', sp.rule));
+    row.appendChild(head);
+
+    if (!ok) {
+      row.appendChild(el('p', 'alert bad rmsg', st.set ? '管理服務未有回傳此設定的完整資料。' : '尚未讀取設定。'));
+      return row;
+    }
+    if (s.pendingRestart) row.classList.add('pending');
+    if (!s.writable) row.classList.add('locked');
+
+    var vals = el('dl', 'vals');
+    var src = s.effectiveSource;
+    vals.appendChild(valCell('eff', '目前生效', fmtV(sp, s.effectiveValue), '來源：' + (SRC[src] || String(src)), src));
+    vals.appendChild(valCell('per', '已保存（QSettings）', s.persistedValue === null ? '（未保存）' : fmtV(sp, s.persistedValue)));
+    vals.appendChild(valCell('next' + (s.pendingRestart ? ' diff' : ''), '下次啟動', fmtV(sp, s.nextStartValue), s.pendingRestart ? '重啟後生效' : '與生效值相同'));
+    row.appendChild(vals);
+
+    var edit = el('div', 'edit');
+    if (!s.writable) {
+      var b = BLOCK[s.blockReason] || ['目前不可修改', '原因：' + String(s.blockReason) + '。'];
+      var lb = el('div', 'lockbox');
+      lb.appendChild(el('b', null, b[0]));
+      lb.appendChild(document.createTextNode(b[1]));
+      edit.appendChild(lb);
+    } else {
+      edit.appendChild(buildField(sp));
+      var vm = el('p', 'vmsg');
+      vm.id = 'vmsg-' + key;
+      vm.setAttribute('aria-live', 'polite');
+      edit.appendChild(vm);
+      var acts = el('div', 'actions');
+      var go = el('button', 'btn primary', '檢視並確認…');
+      go.type = 'button'; go.id = 'go-' + key;
+      go.addEventListener('click', function () { onReview(key); });
+      acts.appendChild(go);
+      if (s.pendingRestart && parse(sp, sp.type === 'bool' ? s.effectiveValue : String(s.effectiveValue)).ok) {
+        var rv = el('button', 'btn link', '改回目前生效值');
+        rv.type = 'button'; rv.id = 'revert-' + key;
+        rv.title = '把下次啟動值改回目前生效值，清除待重啟提示';
+        rv.addEventListener('click', function () { onRevert(key); });
+        acts.appendChild(rv);
+      }
+      edit.appendChild(acts);
+    }
+    row.appendChild(edit);
+
+    var m = st.msg[key];
+    if (m) {
+      var p = el('p', 'alert rmsg ' + m.k, m.t);
+      p.setAttribute('role', 'status');
+      row.appendChild(p);
+    }
+    return row;
+  }
+
+  function buildField(sp) {
+    var key = sp.key, raw = draftRaw(key), f = el('div', 'field');
+    var onIn = function (v) { st.draft[key] = v; if (st.msg[key]) { delete st.msg[key]; var mm = document.querySelector('#row-' + key + ' .rmsg'); if (mm) mm.remove(); } updateEditState(key); };
+    if (sp.type === 'bool') {
+      var seg = el('div', 'seg');
+      seg.setAttribute('role', 'radiogroup');
+      seg.setAttribute('aria-label', sp.label);
+      [[true, '開'], [false, '關']].forEach(function (o) {
+        var lab = el('label');
+        var inp = el('input');
+        inp.type = 'radio'; inp.name = 'in-' + key; inp.value = String(o[0]);
+        inp.id = 'in-' + key + '-' + o[0];
+        inp.checked = raw === o[0];
+        inp.addEventListener('change', function () { if (inp.checked) onIn(o[0]); });
+        lab.appendChild(inp);
+        lab.appendChild(el('span', null, o[1]));
+        seg.appendChild(lab);
+      });
+      f.appendChild(seg);
+    } else {
+      var inp = el('input', sp.type === 'int' ? 'num' : '');
+      inp.type = 'text'; inp.id = 'in-' + key;
+      inp.value = raw;
+      inp.spellcheck = false;
+      inp.autocomplete = 'off';
+      inp.setAttribute('aria-label', sp.label + '（新值）');
+      inp.setAttribute('aria-describedby', 'vmsg-' + key);
+      if (sp.type === 'int') inp.inputMode = 'numeric';
+      inp.addEventListener('input', function () { onIn(inp.value); });
+      inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); onReview(key); } });
+      f.appendChild(inp);
+      if (sp.unit) f.appendChild(el('span', 'unit', sp.unit));
+    }
+    return f;
+  }
+
+  function updateEditState(key) {
+    var sp = BY[key], s = st.set && st.set[key];
+    var go = $('go-' + key), vm = $('vmsg-' + key), inp = $('in-' + key), rv = $('revert-' + key);
+    if (!go || !validSetting(s)) return;
+    var p = parse(sp, draftRaw(key));
+    var enable = false;
+    vm.className = 'vmsg';
+    if (!p.ok) {
+      vm.textContent = (key in st.draft ? '' : '目前下次啟動值不在本頁可提交範圍（只作顯示，未有修改）。') + p.e;
+      vm.classList.add('bad');
+    } else if (same(p.v, s.nextStartValue)) {
+      vm.textContent = '與下次啟動值相同，無需寫入。';
+    } else {
+      vm.textContent = '將由 ' + fmtV(sp, s.nextStartValue) + ' 改為 ' + fmtV(sp, p.v) + '。';
+      enable = true;
+    }
+    if (inp) inp.setAttribute('aria-invalid', String(!p.ok && key in st.draft));
+    go.disabled = !enable || locked();
+    if (rv) rv.disabled = locked();
+    if (st.rec) vm.textContent = '正在核對上一次寫入結果，暫停修改。';
+  }
+
+  function onReview(key) {
+    if (locked() || !st.set) return;
+    var sp = BY[key], s = st.set[key];
+    if (!validSetting(s) || !s.writable) return;
+    var p = parse(sp, draftRaw(key));
+    if (!p.ok || same(p.v, s.nextStartValue)) return;
+    openConfirm(key, p.v, false);
+  }
+  function onRevert(key) {
+    if (locked()) return;
+    var s = st.set[key], sp = BY[key];
+    st.draft[key] = sp.type === 'bool' ? s.effectiveValue : String(s.effectiveValue);
+    rerenderRow(key);
+    openConfirm(key, s.effectiveValue, false);
+  }
+
+  // ---- confirm & PATCH ----------------------------------------------------
+  function openConfirm(key, value, conflict) {
+    var sp = BY[key], s = st.set[key];
+    st.pend = { key: key, value: value, rev: st.rev };
+    $('cf-key').textContent = sp.label + '（' + key + '）';
+    $('cf-eff').textContent = fmtV(sp, s.effectiveValue) + ' · ' + (SRC[s.effectiveSource] || s.effectiveSource);
+    $('cf-per').textContent = s.persistedValue === null ? '（未保存）' : fmtV(sp, s.persistedValue);
+    $('cf-next').textContent = fmtV(sp, s.nextStartValue);
+    $('cf-new').textContent = fmtV(sp, value);
+    $('cf-conflict').hidden = !conflict;
+    $('cf-ok').disabled = false;
+    $('cf-cancel').disabled = false;
+    $('cf-ok').textContent = '確認寫入';
+    $('cf').showModal();
+    $('cf-cancel').focus();
+  }
+  function cancelConfirm() {
+    if (st.busy === 'patch') return;
+    var p = st.pend;
+    st.pend = null;
+    if ($('cf').open) $('cf').close();
+    if (p) {
+      st.msg[p.key] = { k: 'info', t: '已取消，未有寫入。' };
+      rerenderRow(p.key);
+    }
+  }
+
+  function onConfirm() {
+    var p = st.pend;
+    if (!p || st.busy) return;
+    st.busy = 'patch';
+    $('cf-ok').disabled = true; $('cf-cancel').disabled = true;
+    $('cf-ok').textContent = '寫入中…';
+    syncButtons();
+    var body = { revision: p.rev, key: p.key, value: p.value, confirm: { key: p.key, value: p.value, requiresRestart: true } };
+    api('PATCH', '/admin/settings', body, true).then(function (r) {
+      st.busy = null;
+      st.pend = null;
+      if ($('cf').open) $('cf').close();
+      handlePatch(p, r);
+    });
+  }
+
+  function handlePatch(p, r) {
+    var key = p.key, sp = BY[key], d = r.data;
+    if (r.status === 200) {
+      if (d && typeof d.revision === 'string' && d.key === key && typeof d.changed === 'boolean' && validSetting(d.setting)) {
+        st.rev = d.revision;
+        st.set[key] = d.setting;
+        delete st.draft[key];
+        var t;
+        if (!d.changed) t = '值與已保存值相同，未有改動（版本不變）。';
+        else if (d.setting.pendingRestart) t = '已寫入本機 QSettings：下次啟動值為 ' + fmtV(sp, d.setting.nextStartValue) + '，重啟伺服器後生效。';
+        else t = '已寫入本機 QSettings：下次啟動值與目前生效值相同，已清除待重啟。';
+        st.msg[key] = { k: 'ok', t: t };
+        $('rev').textContent = st.rev.length > 14 ? st.rev.slice(0, 12) + '…' : st.rev;
+        $('rev').title = st.rev;
+        rerenderRow(key);
+        toast(d.changed ? sp.label + '：已寫入，重啟後生效' : sp.label + '：無變更');
+        return;
+      }
+      return reconcile(p, '寫入回覆格式異常，結果未知');
+    }
+    if (r.status === 0 || (r.status >= 500 && r.code !== 'persistence_unavailable')) {
+      return reconcile(p, '連線中斷或伺服器錯誤，寫入結果未知');
+    }
+    if (r.code === 'persistence_unavailable') {
+      return reconcile(p, ERR.persistence_unavailable.replace(/。$/, ''));
+    }
+    if (r.status === 401) return sessionLost();
+    if (r.code === 'revision_conflict') return onConflict(p);
+    if (r.code === 'setting_overridden' || r.code === 'confirmation_mismatch') {
+      st.msg[key] = { k: 'bad', t: errText(r) + ' 未有寫入，已重新讀取最新設定。' };
+      return loadSettings();
+    }
+    if (r.code === 'csrf_failed') {
+      st.msg[key] = { k: 'bad', t: '安全驗證失敗（csrf_failed），未有寫入。已重新載入會話，請重新檢視並確認。' };
+      rerenderRow(key);
+      return refreshCsrf();
+    }
+    st.msg[key] = { k: 'bad', t: errText(r) + ' 未有寫入。' };
+    rerenderRow(key);
+  }
+
+  function reconcile(p, reason) {
+    st.rec = { key: p.key, value: p.value };
+    st.msg[p.key] = { k: 'warn', t: reason + '。正在重新讀取以核對，頁面不會自動重送。' };
+    rerenderRow(p.key);
+    syncButtons();
+    return loadSettings();
+  }
+
+  function onConflict(p) {
+    var sp = BY[p.key];
+    st.msg[p.key] = { k: 'warn', t: ERR.revision_conflict + ' 未有寫入，正在重新讀取…' };
+    rerenderRow(p.key);
+    return loadSettings().then(function (ok) {
+      if (!ok) {
+        if (!st.set) return;
+        st.msg[p.key] = { k: 'bad', t: ERR.revision_conflict + ' 未有寫入；重新讀取失敗，請按「重新讀取」後再修改。' };
+        return rerenderRow(p.key);
+      }
+      var s = st.set[p.key];
+      if (!validSetting(s) || !s.writable) {
+        st.msg[p.key] = { k: 'bad', t: '重新讀取後，此設定已鎖定，未有寫入。' };
+      } else if (same(s.nextStartValue, p.value)) {
+        st.msg[p.key] = { k: 'info', t: '重新讀取後，下次啟動值已是 ' + fmtV(sp, p.value) + '，無需再寫入。' };
+        delete st.draft[p.key];
+      } else {
+        st.msg[p.key] = { k: 'warn', t: ERR.revision_conflict + ' 已重新讀取，請重新確認。' };
+        st.draft[p.key] = sp.type === 'bool' ? p.value : String(p.value);
+        rerenderRow(p.key);
+        return openConfirm(p.key, p.value, true);
+      }
+      rerenderRow(p.key);
+    });
+  }
+
+  // ---- banners ------------------------------------------------------------
+  function renderBanners() {
+    var box = $('banners');
+    box.textContent = '';
+    if (!st.set) return;
+    if (st.rec) {
+      box.appendChild(el('p', 'alert warn', '寫入結果未知（' + st.rec.key + '）：正在重新讀取核對。如持續失敗，請按「重新讀取」。期間暫停所有修改，頁面不會自動重送。'));
+    }
+    var pend = [], lock = [];
+    SPEC.forEach(function (sp) {
+      var s = st.set[sp.key];
+      if (!validSetting(s)) return;
+      if (s.pendingRestart) pend.push([sp, s]);
+      if (!s.writable) lock.push([sp, s]);
+    });
+    if (pend.length) {
+      var a = el('div', 'alert warn');
+      a.setAttribute('role', 'status');
+      var h = el('b', null, pend.length + ' 項設定已保存但未生效，需重啟伺服器。');
+      a.appendChild(h);
+      a.appendChild(document.createTextNode(' 重啟由操作員在本機執行，本頁不提供重啟。'));
+      var ul = el('ul');
+      pend.forEach(function (x) {
+        ul.appendChild(el('li', null, x[0].label + '：' + fmtV(x[0], x[1].effectiveValue) + ' → ' + fmtV(x[0], x[1].nextStartValue)));
+      });
+      a.appendChild(ul);
+      box.appendChild(a);
+    } else {
+      box.appendChild(el('p', 'alert ok', '所有設定的下次啟動值與目前生效值一致，無待重啟項目。'));
+    }
+    if (lock.length) {
+      box.appendChild(el('p', 'alert lock', lock.length + ' 項設定於本頁唯讀：' + lock.map(function (x) {
+        return x[0].label + '（' + (BLOCK[x[1].blockReason] ? BLOCK[x[1].blockReason][0] : x[1].blockReason) + '）';
+      }).join('、') + '。'));
+    }
+  }
+
+  // ---- wiring -------------------------------------------------------------
+  $('login-form').addEventListener('submit', onLogin);
+  $('logout').addEventListener('click', onLogout);
+  $('reload').addEventListener('click', function () { if (!st.busy) loadSettings(); });
+  $('cf-ok').addEventListener('click', onConfirm);
+  $('cf-cancel').addEventListener('click', cancelConfirm);
+  $('cf').addEventListener('cancel', function (e) { e.preventDefault(); cancelConfirm(); });
+  boot();
+})();
+</script>
+</body>
+</html>
