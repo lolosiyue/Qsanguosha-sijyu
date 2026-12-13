@@ -625,14 +625,56 @@ int main(int argc, char *argv[]) {
     }
 
     if (qApp->arguments().contains("-server")) {
+        const bool restrictedRewindLab = arguments.contains(QStringLiteral("--restricted-rewind-lab"));
+        if (restrictedRewindLab) {
+            const GameModeStruct mode = Sanguosha->getGameMode(QStringLiteral("02p"));
+            if (!mode.isValid()) {
+                fprintf(stderr, "Restricted rewind lab requires the 02p game mode.\n");
+                CrashHandler::beginShutdown();
+                return 1;
+            }
+
+            const int portIdx = arguments.indexOf(QStringLiteral("--port"));
+            if (portIdx >= 0) {
+                bool ok = false;
+                const ushort port = arguments.value(portIdx + 1).toUShort(&ok, 10);
+                if (!ok || port == 0) {
+                    fprintf(stderr, "--port requires a TCP port from 1 to 65535.\n");
+                    CrashHandler::beginShutdown();
+                    return 1;
+                }
+                Config.ServerPort = port;
+            }
+
+            Config.GameMode = mode;
+            Config.EnableCheat = true;
+            Config.EnableAI = false;
+            Config.Enable2ndGeneral = false;
+            Config.EnableHegemony = false;
+            Config.EnableMeleeMode = false;
+            Config.ForbidSIMC = false;
+            Config.BindAddress = QStringLiteral("127.0.0.1");
+            Config.WebSocketPort = 0;
+            qApp->setProperty("restrictedRewindLabRequested", true);
+        }
+
         Server *server = new Server(qApp);
         printf("Server is starting on port %u\n", Config.ServerPort);
 
-        if (server->listen())
+        if (server->listen()) {
             printf("Starting successfully\n");
-        else {
+            if (restrictedRewindLab) {
+                printf("Restricted rewind lab listening on port %u\n",
+                    static_cast<unsigned int>(server->statusSnapshot().port));
+                fflush(stdout);
+            }
+        } else {
             delete server;
             printf("Starting failed!\n");
+            if (restrictedRewindLab) {
+                CrashHandler::beginShutdown();
+                return 1;
+            }
         }
 
         const int rc = qApp->exec();
