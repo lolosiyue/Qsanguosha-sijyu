@@ -10,6 +10,13 @@ from unittest.mock import patch
 from tools.external_agents import providers as p
 
 
+def setUpModule():
+    # Isolate default-payload tests from the operator's active room strategy.
+    env = patch.dict(p.os.environ, QSAN_JEV_STRATEGY_MD='')
+    env.start()
+    unittest.addModuleCleanup(env.stop)
+
+
 def state():
     return {'observation': {'self': {'objectName': 'seat_a', 'hp': 4},
             'player_columns': ['objectName', 'hp'], 'players': [['seat_a', 4]],
@@ -123,6 +130,95 @@ class PrefixTests(unittest.TestCase):
             with self.assertRaises(p.DecisionError): self.wire(provider, bad)
             bad = state(); bad['rules'] = 'x' * p.MAX_INPUT_BYTES
             with self.assertRaises(p.DecisionError): self.wire(provider, bad)
+
+
+class StrategyMarkdownTests(unittest.TestCase):
+    def test_plain_jev_ignores_configured_style_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'idea.md'
+            baseline = p.ProviderAdapters().prepare_payload('jev', state(), OPTIONS)
+            with patch.dict(p.os.environ, QSAN_JEV_STRATEGY_MD=str(path)):
+                for exists in (False, True):
+                    if exists:
+                        path.write_text('# 選擇風格', encoding='utf-8')
+                    self.assertEqual(p.ProviderAdapters().prepare_payload('jev', state(), OPTIONS), baseline)
+
+    def test_profiles_follow_registered_players_across_interleaved_decisions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first = Path(directory) / '1.md'
+            first.write_text('# 壓血線', encoding='utf-8')
+            (Path(directory) / '2.md').write_text('# 留退路', encoding='utf-8')
+            with patch.dict(p.os.environ, QSAN_JEV_STRATEGY_MD=directory):
+                adapter = p.ProviderAdapters(use_strategy_md=True)
+            for name in ('sgs92', 'sgs87', 'sgs92', 'sgs30'):
+                adapter.register_seat(name)
+            first.write_text('# 另一局', encoding='utf-8')
+            for name, expected in [('sgs87', '# 留退路'), ('sgs30', None),
+                                   ('sgs92', '# 壓血線'), ('sgs87', '# 留退路')]:
+                board = state()
+                board['observation']['self']['objectName'] = name
+                wire = json.loads(adapter.prepare_payload('jev', board, OPTIONS))
+                self.assertEqual(wire['state'].get('strategy_markdown'), expected)
+                self.assertEqual(wire['questions']['decision']['criteria'], OPTIONS)
+                self.assertEqual(wire['questions']['decision']['instructions'],
+                                 p.JEV_STRATEGY_INSTRUCTION if expected else p.JEV_INSTRUCTION)
+                self.assertNotIn('strategy_markdown', json.loads(adapter.prepare_payload(
+                    'deepseek', board, OPTIONS))['messages'][1]['content'])
+
+    def test_directory_rejects_identical_profiles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ('1.md', '2.md'):
+                (Path(directory) / name).write_text('同一份打法', encoding='utf-8')
+            with patch.dict(p.os.environ, QSAN_JEV_STRATEGY_MD=directory):
+                with self.assertRaisesRegex(p.DecisionError, 'strategy_markdown_duplicate'):
+                    p.ProviderAdapters(use_strategy_md=True)
+
+    def test_jev_receives_one_snapshot_alongside_each_current_board(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'idea.md'
+            idea = '# 先看牌\n\n已知全部手牌時，可以直接出牌。'
+            path.write_text(idea, encoding='utf-8')
+            ledger = p.BudgetLedger(Path(directory) / 'ledger.json')
+            sent = []
+
+            def transport(provider, body):
+                sent.append(json.loads(body))
+                return response(provider)
+
+            baseline = p.ProviderAdapters().prepare_payload('deepseek', state(), OPTIONS)
+            with patch.dict(p.os.environ, QSAN_JEV_STRATEGY_MD=str(path)):
+                adapter = p.ProviderAdapters(ledger, transport, use_strategy_md=True)
+                path.write_text('另一份打法', encoding='utf-8')
+                for known in ([], ['jink', 'jink']):
+                    board = state()
+                    board['observation']['known_cards'] = known
+                    self.assertEqual(adapter.choose('jev', board, OPTIONS), 'play_action')
+                    payload = sent[-1]
+                    self.assertEqual(payload['state']['strategy_markdown'], idea)
+                    self.assertEqual(payload['state']['observation'], board['observation'])
+                    self.assertEqual(payload['questions']['decision']['criteria'], OPTIONS)
+                    self.assertNotEqual(payload['questions']['decision']['instructions'], p.JEV_INSTRUCTION)
+                self.assertEqual(adapter.prepare_payload('deepseek', state(), OPTIONS), baseline)
+                updated = json.loads(p.ProviderAdapters(use_strategy_md=True).prepare_payload('jev', state(), OPTIONS))
+            contract = sent[0]['state']['prompt_contract']
+            self.assertEqual(sent[1]['state']['prompt_contract'], contract)
+            self.assertNotEqual(updated['state']['prompt_contract'], contract)
+            rows = ledger._read()['attempts']
+            self.assertEqual([row['prompt_contract'] for row in rows], [contract, contract])
+            self.assertNotIn(idea, str(rows))
+
+    def test_invalid_document_and_combined_size_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'idea.md'
+            with patch.dict(p.os.environ, QSAN_JEV_STRATEGY_MD=str(path)):
+                for content in (None, b' \n', b'\xff', b'x' * (p.MAX_INPUT_BYTES + 1)):
+                    if content is not None:
+                        path.write_bytes(content)
+                    with self.subTest(content_length=len(content or b'')), self.assertRaises(p.DecisionError):
+                        p.ProviderAdapters(use_strategy_md=True)
+                path.write_bytes(b'x' * p.MAX_INPUT_BYTES)
+                with self.assertRaisesRegex(p.DecisionError, 'input_too_large'):
+                    p.ProviderAdapters(use_strategy_md=True).prepare_payload('jev', state(), OPTIONS)
 
 
 class UsageTests(unittest.TestCase):

@@ -110,6 +110,7 @@ def play(bootstrap, adapter, mode, limit):
     try:
         if not client.hello.get('ok'):
             raise p.DecisionError('transport_unauthorized')
+        adapter.register_seat(bootstrap.get('objectName'))
         while len(rows) < limit and time.monotonic() < deadline:
             state = client.call({'op': 'poll'})
             if state['status'] == 'finished':
@@ -163,11 +164,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', required=True)
     parser.add_argument('--provider', choices=('deepseek', 'jev', 'combined'), default='combined')
+    parser.add_argument('--jev-style', action='store_true', help='Apply Markdown play styles to JEV decisions.')
     parser.add_argument('--max-decisions', type=int, default=100)
     args = parser.parse_args()
+    if args.jev_style and args.provider == 'deepseek':
+        parser.error('--jev-style requires --provider jev or combined')
     host = None
     with tempfile.TemporaryFile(mode='w+b') as errors:
         try:
+            allowed = p.POLICY if args.provider == 'combined' else (args.provider,)
+            adapter = p.ProviderAdapters(allowed_providers=allowed, use_strategy_md=args.jev_style)
             host = subprocess.Popen([args.host], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                     stderr=errors, text=True)
             bootstrap = None
@@ -177,7 +183,7 @@ def main():
                     break
             if bootstrap is None:
                 raise p.DecisionError('host_bootstrap_missing')
-            result = play(bootstrap, p.ProviderAdapters(), args.provider, args.max_decisions)
+            result = play(bootstrap, adapter, args.provider, args.max_decisions)
             host.communicate(timeout=10)
             errors.seek(0)
             log = errors.read().decode(errors='replace')

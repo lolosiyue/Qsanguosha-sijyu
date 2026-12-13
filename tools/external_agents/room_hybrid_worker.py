@@ -137,7 +137,8 @@ def main():
                             raise ValueError('game_id')
                         adapter = p.ProviderAdapters(
                             p.BudgetLedger(max_requests=h.POLICY['max_requests']),
-                            allowed_providers=('jev',), game_id=game_id)
+                            allowed_providers=('jev',), game_id=game_id,
+                            use_strategy_md=message.get('use_strategy_md') is True)
                         # General selection, native initial draws and start/turn
                         # prompts run once through native AI before the first Play
                         # ticket. All fifty capabilities remain connected.
@@ -151,6 +152,7 @@ def main():
                         client.socket.settimeout(5)
                         if not client.hello.get('ok'):
                             raise ValueError('seat_unauthorized')
+                        adapter.register_seat(name)
                         clients[name] = client
                 except (ValueError, KeyError, TypeError, OSError, p.DecisionError):
                     # A malformed private bootstrap is a setup failure. Exiting

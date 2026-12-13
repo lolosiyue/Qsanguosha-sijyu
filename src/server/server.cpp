@@ -727,11 +727,15 @@ QWidget *ServerDialog::createMiscTab()
 	jev_hybrid_50p_checkbox = new QCheckBox(tr("JEV hybrid for 50-player AI seats (paid, max $0.10 per game)"));
 	jev_hybrid_50p_checkbox->setChecked(Config.value("JevHybrid50P", false).toBool());
 	jev_hybrid_50p_checkbox->setToolTip(tr("Uses JEV only for supported robot decisions. SmartAI handles all other decisions and any provider or budget failure."));
+	jev_style_checkbox = new QCheckBox(tr("Use Markdown play styles with JEV"));
+	jev_style_checkbox->setChecked(Config.value("JevUseStrategyMarkdown", false).toBool());
 	const auto updateJevHybridAvailability = [this] {
 		const auto checked = mode_group->checkedButton();
 		jev_hybrid_50p_checkbox->setEnabled(ai_enable_checkbox->isChecked()
 			&& checked && checked->objectName() == QStringLiteral("50p"));
+		jev_style_checkbox->setEnabled(jev_hybrid_50p_checkbox->isEnabled() && jev_hybrid_50p_checkbox->isChecked());
 	};
+	connect(jev_hybrid_50p_checkbox, &QCheckBox::toggled, this, updateJevHybridAvailability);
 	connect(ai_enable_checkbox, &QCheckBox::toggled, this, updateJevHybridAvailability);
 	connect(mode_group, QOverload<QAbstractButton *>::of(&QButtonGroup::buttonClicked),
 		this, updateJevHybridAvailability);
@@ -773,6 +777,7 @@ QWidget *ServerDialog::createMiscTab()
 	//layout->addLayout(HLay(ai_enable_checkbox, ai_chat_checkbox));
 	layout->addLayout(HLay(ai_enable_checkbox, ai_humanized_checkbox));
 	layout->addWidget(jev_hybrid_50p_checkbox);
+	layout->addWidget(jev_style_checkbox);
 	layout->addLayout(HLay(new QLabel(tr("AI delay")), ai_delay_spinbox));
 	layout->addWidget(ai_delay_altered_checkbox);
 	layout->addLayout(HLay(new QLabel(tr("AI delay After Death")), ai_delay_ad_spinbox));
@@ -838,6 +843,7 @@ void ServerDialog::updateModeGroupSelection(int index)
 	// Changing a grouped mode does not emit QButtonGroup::buttonClicked.
 	jev_hybrid_50p_checkbox->setEnabled(ai_enable_checkbox->isChecked()
 		&& button->objectName() == QStringLiteral("50p"));
+	jev_style_checkbox->setEnabled(jev_hybrid_50p_checkbox->isEnabled() && jev_hybrid_50p_checkbox->isChecked());
 }
 
 void BanlistDialog::switchTo(int item)
@@ -1745,6 +1751,7 @@ int ServerDialog::config()
 	values.insert("HegemonyMaxChoice", hegemony_maxchoice_spinbox->value());
 	values.insert("RewardTheFirstShowingPlayer", reward_first_showing_checkbox->isChecked());
 	values.insert("JevHybrid50P", jev_hybrid_50p_checkbox->isChecked());
+	values.insert("JevUseStrategyMarkdown", jev_style_checkbox->isChecked());
 	values.insert("AIChat", ai_chat_checkbox->isChecked());
 	values.insert("AIHumanized", ai_humanized_checkbox->isChecked());
 	values.insert("LuckCardTimes", luck_card_spinbox->value());

@@ -1011,6 +1011,11 @@ Item {
                                 text: qsTranslate("ServerDialog", "JEV hybrid for 50-player AI seats (paid, max $0.10 per game)")
                                 hint: qsTranslate("ServerDialog", "Uses JEV only for supported robot decisions. SmartAI handles all other decisions and any provider or budget failure.")
                             }
+                            SettingCheck {
+                                key: "JevUseStrategyMarkdown"
+                                enabled: root.values.EnableAI === true && root.modeName === "50p" && root.values.JevHybrid50P === true
+                                text: qsTranslate("ServerDialog", "Use Markdown play styles with JEV")
+                            }
                             SettingRow {
                                 enabled: root.values.EnableAI === true
                                 SettingLabel { text: qsTranslate("ServerDialog", "AI delay") }

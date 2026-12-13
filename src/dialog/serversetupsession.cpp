@@ -110,6 +110,7 @@ QVariantMap ServerSetupSession::load() const
     values.insert("SurrenderAtDeath", Config.SurrenderAtDeath);
     values.insert("EnableAI", Config.EnableAI);
     values.insert("JevHybrid50P", Config.value("JevHybrid50P", false).toBool());
+    values.insert("JevUseStrategyMarkdown", Config.value("JevUseStrategyMarkdown", false).toBool());
     values.insert("AIChat", Config.value("AIChat", true).toBool());
     values.insert("AIHumanized", Config.value("AIHumanized", true).toBool());
     values.insert("OriginAIDelay", Config.OriginAIDelay);
@@ -358,6 +359,7 @@ void ServerSetupSession::commit(const QVariantMap &values)
     // Remember the player's preference even while another mode temporarily
     // disables the control; the room gate applies it only to AI-enabled 50p.
     Config.setValue("JevHybrid50P", values.value("JevHybrid50P").toBool());
+    Config.setValue("JevUseStrategyMarkdown", values.value("JevUseStrategyMarkdown").toBool());
     Config.setValue("AIChat", values.value("AIChat").toBool());
     Config.setValue("AIHumanized", values.value("AIHumanized").toBool());
     Config.setValue("OriginAIDelay", Config.OriginAIDelay);

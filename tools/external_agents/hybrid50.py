@@ -101,7 +101,19 @@ class LocalRequired(Exception):
     """A declared route, not an API failure or silent fallback."""
 
 
-def actions(q):
+def target_groups(candidate):
+    if not candidate['completeCoverage']:
+        raise LocalRequired('incomplete_target_projection')
+    seen = set()
+    groups = ([[]] if candidate['feasibleWithNoTarget'] else []) + candidate['targetCombinations']
+    for group in groups:
+        ordered = tuple(group)
+        if ordered not in seen:
+            seen.add(ordered)
+            yield ordered
+
+
+def actions(q, *, describe_cards=True, author_cards=False):
     """Enumerate a whole supported space, or request local; at most LIMIT+1 work.
 
     Skill-card tickets and incomplete conversion families deliberately stay native.
@@ -118,39 +130,62 @@ def actions(q):
             raise LocalRequired('option_description_limit')
         descriptions[key] = description
     kind, o = q['kind'], q['choiceOptions']
-    if kind in (0, 1):
-        if q.get('hasSkillActionContext') or q.get('skillActions') or q.get('cardConversions'):
+    if kind in (0, 1) or (author_cards and kind == 13):
+        if author_cards and kind in (1, 13) and q['pattern'].endswith('!'):
+            raise LocalRequired('mandatory_response')
+        has_skills = q.get('skillActions') or q.get('cardConversions')
+        complete_skills = author_cards and q.get('stagedActionsComplete')
+        if q.get('hasSkillActionContext') or (has_skills and not complete_skills):
             raise LocalRequired('skill_action_native')
         if not q.get('conversionsEnumerated', False):
             raise LocalRequired('incomplete_conversions')
-        add('pass', {}, 'Pass: end Play or decline this optional use.')
+        if kind == 13 and not o['candidatesComplete']:
+            raise LocalRequired('incomplete_response')
+        if kind != 13 or o['optional']:
+            add('pass', {}, 'Pass: end Play or decline this optional use.')
         own = {c['cardId']: c for c in q['worldView']['handCards']}
         own.update({c['cardId']: c for c in q['worldView']['self'].get('equips', [])})
-        for c in q['cardCandidates']:
-            if not c['available'] or c['limited']:
-                continue
-            if not c['completeCoverage']:
-                raise LocalRequired('incomplete_target_projection')
-            card = own.get(c['cardId'])
-            if card is None:
-                raise p.DecisionError('candidate_not_owned')
-            name = card['objectName']
-            if name not in EFFECTS:
-                raise LocalRequired('unknown_card_effect')
-            targets = c['targetCombinations']
-            if c['feasibleWithNoTarget']:
-                targets = [[]] + targets
-            seen = set()
-            for group in targets:
-                group = tuple(group)
-                if group in seen:
+        if kind == 13:
+            offered_ids = set(o['cardIds'])
+            # A matching equipped card may be usable by a retrial skill but absent
+            # from the authority's hand-only answer list. Preserve the native choice.
+            if any(c['available'] and not c['limited'] and c['cardId'] not in offered_ids
+                   for c in q['cardCandidates']):
+                raise LocalRequired('response_card_outside_offer')
+            for cid in o['cardIds']:
+                add('answer', {'selectedCardIds': [cid]}, 'Respond with an offered card.')
+        else:
+            for c in q['cardCandidates']:
+                if not c['available'] or c['limited']:
                     continue
-                seen.add(group)
-                add('useCard', {'candidateId': c['candidateId'], 'useCardId': c['cardId'],
-                    'selectedTargetNames': list(group)},
-                    f'Use {name} (card {c["cardId"]}, suit {card["suit"]}, '
-                    f'number {card["number"]}) on {list(group) or "automatic targets"}. '
-                    + EFFECTS[name])
+                card = own.get(c['cardId'])
+                if card is None:
+                    if author_cards:
+                        raise LocalRequired('unprojected_card_face')
+                    raise p.DecisionError('candidate_not_owned')
+                name = card['objectName']
+                if describe_cards and name not in EFFECTS:
+                    raise LocalRequired('unknown_card_effect')
+                for group in target_groups(c):
+                    add('useCard', {'candidateId': c['candidateId'], 'useCardId': c['cardId'],
+                        'selectedTargetNames': list(group)},
+                        f'Use {name} (card {c["cardId"]}, suit {card["suit"]}, '
+                        f'number {card["number"]}) on {list(group) or "automatic targets"}. '
+                        + (EFFECTS[name] if describe_cards else ""))
+        for c in q.get('cardConversions', []):
+            if not c['available']:
+                continue
+            if (c['costCount'] or not c['activationQuotaAvailable'] or not c['sourceQuotaAvailable']
+                    or any(cid not in own for cid in c['subcardIds'])):
+                raise LocalRequired('unprojected_conversion_cost')
+            spec = {k: c[k] for k in ('name', 'suit', 'number', 'conversionId', 'subcardIds')}
+            spec['skillName'] = c['activationRef']['skillName']
+            if kind == 13:
+                add('answer', {'cardSpec': spec}, 'Respond with an offered conversion.')
+            else:
+                for group in target_groups(c):
+                    add('useCard', {'cardSpec': spec, 'selectedTargetNames': list(group)},
+                        'Use an offered conversion.')
     elif kind == 14:
         raise LocalRequired('guanxing_order_native')
     elif kind in (2, 3, 4, 5, 6, 15):
@@ -307,6 +342,7 @@ def play(bootstrap, adapter, host, out, live, max_seconds):
             client.socket.settimeout(60)
             if not client.hello.get('ok'):
                 raise p.DecisionError('seat_unauthorized')
+            adapter.register_seat(seat['objectName'])
             clients[seat['objectName']] = client
         atomic_json(out / 'progress.json', status())
         with (out / 'decisions.jsonl').open('a') as log:
@@ -414,6 +450,7 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--seed', required=True, type=int)
     parser.add_argument('--live', action='store_true')
+    parser.add_argument('--jev-style', action='store_true', help='Apply Markdown play styles to JEV decisions.')
     parser.add_argument('--gdb', action='store_true')
     parser.add_argument('--max-seconds', type=int, default=10_800)
     args = parser.parse_args()
@@ -449,7 +486,7 @@ def main():
     try:
         bootstrap = messages.get(timeout=600)
         if bootstrap:
-            adapter = p.ProviderAdapters(ledger, allowed_providers=('jev',))
+            adapter = p.ProviderAdapters(ledger, allowed_providers=('jev',), use_strategy_md=args.jev_style)
             result = play(bootstrap, adapter, host, out, args.live, args.max_seconds)
         try:
             host.wait(timeout=60)

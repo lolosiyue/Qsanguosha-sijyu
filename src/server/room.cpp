@@ -122,8 +122,8 @@ auto runRecoverableCascade(Room &room, RoomThread *thread, Function &&function, 
 class RoomHybrid50 final : public QObject
 {
 public:
-    RoomHybrid50(Room *room, QString gameId)
-        : QObject(room), m_room(room), m_gameId(std::move(gameId))
+    RoomHybrid50(Room *room, QString gameId, bool useStyle)
+        : QObject(room), m_room(room), m_gameId(std::move(gameId)), m_useStyle(useStyle)
     {
         connect(&m_process, &QProcess::readyReadStandardOutput, this, [this] {
             m_notices += m_process.readAllStandardOutput();
@@ -211,7 +211,8 @@ private:
             notice(QStringLiteral("JEV adapter unavailable; SmartAI continues."));
             return false;
         }
-        const QJsonObject init{{"op", "init"}, {"game_id", m_gameId}};
+        QJsonObject init{{"op", "init"}, {"game_id", m_gameId}};
+        if (m_useStyle) init.insert("use_strategy_md", true);
         m_process.write(QJsonDocument(init).toJson(QJsonDocument::Compact) + '\n');
         return true;
     }
@@ -230,6 +231,7 @@ private:
 
     Room *m_room;
     QString m_gameId;
+    const bool m_useStyle;
     QString m_lastNotice;
     QByteArray m_notices;
     QProcess m_process;
@@ -242,7 +244,7 @@ private:
 class RoomHybrid50 final : public QObject
 {
 public:
-    RoomHybrid50(Room *room, QString) : QObject(room) {}
+    RoomHybrid50(Room *room, QString, bool) : QObject(room) {}
     void add(ServerPlayer *) {}
 };
 #endif
@@ -1125,6 +1127,9 @@ Room::Room(QObject*parent, const QString&mode, const GameSessionConfig &sessionC
 	m_hybrid50Selected = useJevHybrid50(mode, Config.EnableAI,
 		Config.value("JevHybrid50P", false).toBool(), m_sessionConfig.takeover)
 		&& !m_sessionConfig.hybridGameId.isEmpty();
+	if (m_hybrid50Selected)
+		m_hybrid50 = std::make_unique<RoomHybrid50>(this, m_sessionConfig.hybridGameId,
+			Config.value("JevUseStrategyMarkdown", false).toBool());
 	application_elapsed_timer.start();
 	static int s_global_room_id = 0;
 	_m_Id = s_global_room_id++;
@@ -3755,8 +3760,6 @@ void Room::setReadyCommand(ServerPlayer *player, const QVariant &payload)
 void Room::signup(ServerPlayer*player, const QString&screen_name, const QString&avatar, bool is_robot)
 {
 	if (m_hybrid50Selected && is_robot && player && player->getState() == "robot") {
-		if (!m_hybrid50)
-			m_hybrid50 = std::make_unique<RoomHybrid50>(this, m_sessionConfig.hybridGameId);
 		m_hybrid50->add(player);
 	}
 	m_playerLifecycle->signup(player, screen_name, avatar, is_robot);
