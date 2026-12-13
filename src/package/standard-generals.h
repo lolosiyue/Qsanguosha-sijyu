@@ -142,16 +142,6 @@ public:
     void onEffect(CardEffectStruct &effect) const;
 };
 
-class TuxiCard : public SkillCard
-{
-    Q_OBJECT
-
-public:
-    Q_INVOKABLE TuxiCard();
-    bool targetFilter(const QList<const Player *> &targets, const Player *to_select, const Player *Self) const;
-    void onEffect(CardEffectStruct &effect) const;
-};
-
 class FanjianCard : public SkillCard
 {
     Q_OBJECT
