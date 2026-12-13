@@ -406,7 +406,8 @@ private:
             const QString key = entry.value(QStringLiteral("key")).toString();
             const QJsonValue answer = entry.value(QStringLiteral("answer"));
             static const QStringList types = {"skill_invoke", "choice", "player_chosen",
-                                              "card_chosen", "card", "activate", "trigger_order"};
+                                              "players_chosen", "card_chosen", "card", "activate",
+                                              "trigger_order"};
             if (!player || !types.contains(type))
                 return QStringLiteral("script entry needs a valid seat and one of %1: %2")
                     .arg(types.join(QStringLiteral(", ")))
@@ -423,6 +424,14 @@ private:
                 ServerPlayer *target = seats.value(answer.toInt() - 1);
                 if (!target) return QStringLiteral("player_chosen answer must be a seat number");
                 resolved = target->objectName();
+            } else if (type == QLatin1String("players_chosen")) {
+                QStringList names;
+                for (const QJsonValue &value : answer.toArray()) {
+                    ServerPlayer *target = seats.value(value.toInt() - 1);
+                    if (!target) return QStringLiteral("players_chosen answers must be seat numbers");
+                    names << target->objectName();
+                }
+                resolved = names;
             } else if (type == QLatin1String("card") || type == QLatin1String("card_chosen")) {
                 const QString text = answer.toString();
                 int id = -1;

@@ -651,7 +651,16 @@ QList<ServerPlayer *> PlayerDecisionService::askForPlayersChosen(
     log.to = targets;
     if (skillName.contains("$"))
         log.arg = skillName.split("$").first();
-    if (targets.length() > min_num) {
+    // A test override answers the whole selection, so the AI and the client are both skipped.
+    const QVariant answer = findTestOverride(player, "players_chosen", log.arg);
+    if (answer.isValid()) {
+        log.to.clear();
+        for (const QString &name : answer.toStringList()) {
+            ServerPlayer *chosen = m_room.findChild<ServerPlayer *>(name);
+            if (chosen && targets.contains(chosen) && !log.to.contains(chosen))
+                log.to << chosen;
+        }
+    } else if (targets.length() > min_num) {
         AI *ai = player->getAI();
         bool aiAttempted = false;
         bool aiDecision = true;

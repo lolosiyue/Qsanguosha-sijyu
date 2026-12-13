@@ -181,7 +181,7 @@ case 格式：
 | `seats[]` | `general`（必填）、`general2`、`role`（預設第 1 席 lord，其餘 rebel）、`hp`、`maxhp`、`hujia`、`kingdom`、`chained`、`turned`、`starter`（預設第 1 席）、`skills`（取得技能）、`marks`（`{"@x": 2}`）、`hand`／`equip`／`judge`（牌 spec 或 id）、`draw`（開局摸牌數，預設 0）、`hidden`（國戰暗置主將，需 `hegemony`）。未知 key 直接報錯 |
 | `pile` | 牌堆頂，第一張在最上 |
 | `hegemony` | `true` 時盤面擺好後才開啟國戰規則（不經國戰選將），供暗將、亮將與明置判斷 |
-| `script[]` | `seat`、`type`、`key`、`answer`。`type`：`skill_invoke`（bool）、`choice`（字串）、`player_chosen`（座位號）、`card_chosen`（牌 spec）、`card`（牌 spec 或 legacy 牌字串；key 為技能名或 pattern）、`activate`（`"pass"`）。key 是該詢問的 reason，與技能程式呼叫的 `askForXxx` 一致 |
+| `script[]` | `seat`、`type`、`key`、`answer`。`type`：`skill_invoke`（bool）、`choice`（字串）、`player_chosen`（座位號）、`players_chosen`（座位號陣列，回答 `askForPlayersChosen`）、`card_chosen`（牌 spec）、`card`（牌 spec 或 legacy 牌字串；key 為技能名或 pattern）、`activate`（`"pass"`）。key 是該詢問的 reason，與技能程式呼叫的 `askForXxx` 一致 |
 | `trigger` | Lua，在 room thread 執行 |
 | `expect` | 見下方比對規則 |
 

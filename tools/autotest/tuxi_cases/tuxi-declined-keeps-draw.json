@@ -1,0 +1,13 @@
+{
+  "seats": [
+    {"general": "zhangliao", "role": "rebel", "hand": ["slash", "jink"]},
+    {"general": "sujiang", "role": "rebel", "hand": ["peach", "slash", "jink", "duel"]},
+    {"general": "sujiang", "role": "loyalist", "hand": ["jink"]},
+    {"general": "sujiang", "role": "lord"}
+  ],
+  "trigger": "\nlocal a = P[1]\nlocal before = a:getHandcardNum()\nroom:drawCards(a, 2, 'draw_phase')\nassert(a:getHandcardNum() == before + 2, 'a declined tuxi must draw both cards, holds '..a:getHandcardNum())\n",
+  "script": [
+    {"seat": 1, "type": "players_chosen", "key": "tuxi", "answer": []}
+  ],
+  "expect": {"winner": "."}
+}
