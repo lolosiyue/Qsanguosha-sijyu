@@ -1333,80 +1333,29 @@ public:
             JudgeStruct *judge = ctx.original_data->value<JudgeStruct *>();
             if (!judge || !judge->card || !judge->card->isBlack()
                 || room->getCardPlace(judge->card->getEffectiveId()) != Player::PlaceJudge) return false;
-            if (player->getSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred", false).toBool()) {
-                const QString key = player->getSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred_key").toString();
-                if (key.isEmpty()) return false;
-                QVariantList cards = player->getTag(key).toList();
-                cards << judge->card->getEffectiveId();
-                // Retain the applied selection before movement can remove the granting instance.
-                player->setTag(key, cards);
-                room->moveCardTo(judge->card, player, nullptr, Player::PlaceTable,
-                    CardMoveReason(CardMoveReason::S_REASON_JUDGEDONE, player->objectName(), "", objectName()), true);
-            } else room->obtainCard(player, judge->card, objectName());
+            room->obtainCard(player, judge->card, objectName());
             return false;
         }
         const QVariant oldJudging = player->getSkillInstanceStateValue(objectName(), ctx.instanceID, "judging");
-        const QVariant oldDeferred = player->getSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred");
-        const QVariant oldKey = player->getSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred_key");
-        const QString pendingKey = QString("luoshen_pending_%1_%2").arg(ctx.instanceID).arg(ctx.executionID);
-        const QVariant previousPending = player->getTag(pendingKey);
-        player->setTag(pendingKey, QVariantList());
-        player->setSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred_key", pendingKey);
-        // Retrial skills are recognised by event, not by name: any owned trigger skill answering
-        // AskForRetrial defers the cards, so new variants need no edit here.
-        bool deferred = false;
-        for (const Skill *skill : player->getSkillList(true, false)) {
-            const TriggerSkill *trigger = qobject_cast<const TriggerSkill *>(skill);
-            if (trigger && trigger->getTriggerEvents().contains(AskForRetrial) && player->hasSkill(skill)) {
-                deferred = true;
-                break;
-            }
-        }
         player->setSkillInstanceStateValue(objectName(), ctx.instanceID, "judging", true);
-        player->setSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred", deferred);
         const auto restore = qScopeGuard([=] {
-            if (previousPending.isValid()) player->setTag(pendingKey, previousPending);
-            else player->removeTag(pendingKey);
             if (!player->findSkillInstance(objectName(), ctx.instanceID)) return;
-            if (oldKey.isValid()) player->setSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred_key", oldKey);
-            else player->removeSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred_key");
             if (oldJudging.isValid()) player->setSkillInstanceStateValue(objectName(), ctx.instanceID, "judging", oldJudging);
             else player->removeSkillInstanceStateValue(objectName(), ctx.instanceID, "judging");
-            if (oldDeferred.isValid()) player->setSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred", oldDeferred);
-            else player->removeSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred");
         });
         room->broadcastSkillInvoke(objectName());
-        const auto settleDeferred = [&](bool grant) {
-            QList<int> remaining;
-            for (const QVariant &entry : player->getTag(pendingKey).toList()) {
-                const int id = entry.toInt();
-                if (room->getCardPlace(id) == Player::PlaceTable && !remaining.contains(id)) remaining << id;
-            }
-            if (remaining.isEmpty()) return;
-            DummyCard cards(remaining);
-            if (grant && player->isAlive()) room->obtainCard(player, &cards, objectName());
-            else room->throwCard(&cards, CardMoveReason(CardMoveReason::S_REASON_NATURAL_ENTER,
-                player->objectName(), objectName(), QString()), nullptr);
-        };
-        try {
-            bool first = true;
-            while (player->isAlive() && isSourceAvailable(room, ctx)
-                && (first || player->askForSkillInvoke(objectName()))) {
-                first = false;
-                JudgeStruct judge;
-                judge.pattern = ".|black";
-                judge.good = true;
-                judge.reason = objectName();
-                judge.who = player;
-                room->judge(judge);
-                if (judge.isBad()) break;
-            }
-        } catch (...) {
-            // A turn interruption must not strand a deferred black judgment on the table.
-            settleDeferred(false);
-            throw;
+        bool first = true;
+        while (player->isAlive() && isSourceAvailable(room, ctx)
+               && (first || player->askForSkillInvoke(objectName()))) {
+            first = false;
+            JudgeStruct judge;
+            judge.pattern = ".|black";
+            judge.good = true;
+            judge.reason = objectName();
+            judge.who = player;
+            room->judge(judge);
+            if (judge.isBad()) break;
         }
-        settleDeferred(true);
         return false;
     }
 };
