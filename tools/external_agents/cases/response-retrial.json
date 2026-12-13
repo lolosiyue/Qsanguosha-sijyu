@@ -1,0 +1,9 @@
+{
+  "packages": ["standard", "standard_cards", "wind"],
+  "seats": [
+    {"general": "zhangjiao", "role": "lord", "starter": true, "hand": ["slash/club/7", "slash/spade/7"]},
+    {"general": "sujiang", "role": "rebel"}
+  ],
+  "pile": ["slash/spade/8", "jink/diamond/6"],
+  "trigger": "local payment = card('slash/spade/7'):getEffectiveId()\nfor i = 1, 2 do\n  local j = sgs.JudgeStruct()\n  j.who = P[1]\n  j.reason = 'scenario'\n  j.pattern = '.|spade'\n  room:judge(j)\n  assert(j:isGood(), 'spade judgment expected')\nend\nassert(room:getCardPlace(payment) == sgs.Player_DiscardPile, 'retrial payment not discarded')"
+}

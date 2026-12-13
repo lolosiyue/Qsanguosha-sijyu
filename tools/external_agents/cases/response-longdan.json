@@ -1,0 +1,8 @@
+{
+  "packages": ["standard", "standard_cards"],
+  "seats": [
+    {"general": "sujiangf", "role": "lord", "starter": true, "hand": ["slash/club/7", "jink/diamond/6"]},
+    {"general": "sujiang", "role": "rebel", "hand": ["slash/spade/7"]}
+  ],
+  "trigger": "room:acquireSkill(P[1], 'longdan')\nlocal hp = P[1]:getHp()\nactivate('slash/spade/7', P[2], {P[1]})\nassert(P[1]:getHp() == hp, 'expected dodge')\nlocal use = sgs.CardUseStruct()\nroom:setCurrent(P[1])\nP[1]:setPhase(sgs.Player_Play)\nroom:broadcastProperty(P[1], 'phase')\nroom:activate(P[1], use)\nassert(use.card and room:useCard(use, true), 'expected counterattack')\nassert(P[1]:isKongcheng() and P[2]:isWounded(), 'expected both material cards consumed')"
+}
