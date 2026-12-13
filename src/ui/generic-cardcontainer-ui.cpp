@@ -22,6 +22,7 @@
 #include <QFontDatabase>
 #include <QFontMetrics>
 #include <QImage>
+#include <QJsonDocument>
 #include <QMutexLocker>
 #include <QTimer>
 
@@ -1848,6 +1849,8 @@ void PlayerCardContainer::setPlayer(ClientPlayer *player)
                 &PlayerCardContainer::scheduleAvatarTooltipUpdate, coalescedConnection);
         connect(player, &Player::skill_state_changed, this,
                 &PlayerCardContainer::scheduleAvatarTooltipUpdate, coalescedConnection);
+        connect(player, &Player::yijiGiftCountsChanged, this,
+                &PlayerCardContainer::scheduleAvatarTooltipUpdate, coalescedConnection);
         connect(player, &Player::gameplay_property_changed, this,
                 &PlayerCardContainer::updateGeneralIndicators, tooltipConnection);
         connect(player, &Player::skill_set_changed, this,
@@ -1882,6 +1885,7 @@ void PlayerCardContainer::setPlayer(ClientPlayer *player)
         updateAvatar();
         refresh();
     }
+    scheduleAvatarTooltipUpdate();
 }
 
 QList<CardItem *> PlayerCardContainer::removeDelayedTricks(const QList<int> &cardIds)
@@ -2722,6 +2726,27 @@ void PlayerCardContainer::scheduleAvatarTooltipUpdate()
     });
 }
 
+QString PlayerCardContainer::yijiTooltip() const
+{
+    if (!ClientInstance || !m_player->isAlive()) return QString();
+
+    const QString state = m_player->yijiGiftCounts();
+    if (state.isEmpty()) return QString();
+    const QVariantMap counts = QJsonDocument::fromJson(state.toUtf8()).toVariant().toMap();
+    QStringList sources;
+    const QString recipient = m_player->getLogName().toHtmlEscaped();
+    for (auto it = counts.cbegin(); it != counts.cend(); ++it) {
+        const int given = it.value().toInt();
+        if (given <= 0) continue;
+        const ClientPlayer *giver = ClientInstance->getPlayer(it.key());
+        const QString name = giver ? giver->getLogName() : it.key();
+        sources << QStringLiteral("%1 → %2 ×%3").arg(name.toHtmlEscaped(), recipient).arg(given);
+    }
+
+    return sources.isEmpty() ? QString() : QStringLiteral("<b>%1</b><br/>%2")
+        .arg(Sanguosha->translate(QStringLiteral("yiji")).toHtmlEscaped(), sources.join(QStringLiteral("<br/>")));
+}
+
 void PlayerCardContainer::updateAvatarTooltip()
 {
     if (!m_player) {
@@ -2748,8 +2773,10 @@ void PlayerCardContainer::updateAvatarTooltip()
                 occupancy << equipOccupancyText("EquipAreaOccupiedBy", "EquipAreaOccupiedByNoReason", occupier,
                                                 ClientInstance->equipAreaOccupancyReason(name));
         }
-        const QString head = occupancy.isEmpty() ? cards.head
+        QString head = occupancy.isEmpty() ? cards.head
             : cards.head + QStringLiteral("<hr/><font color=#E8B84A>%1</font>").arg(occupancy.join(QStringLiteral("<br/>")));
+        const QString yiji = yijiTooltip();
+        if (!yiji.isEmpty()) head += QStringLiteral("<hr/>") + yiji;
         _m_avatarArea->setToolTip(head);
         if (_m_avatarIcon)
             _m_avatarIcon->setToolTip(head);

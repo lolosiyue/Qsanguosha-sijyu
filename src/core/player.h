@@ -64,6 +64,7 @@ class Player : public QObject
     Q_PROPERTY(bool offensive_horse_area READ hasOffensiveHorseArea WRITE setOffensiveHorseArea)
     Q_PROPERTY(bool treasure_area READ hasTreasureArea WRITE setTreasureArea)
     Q_PROPERTY(bool hasjudgearea READ hasJudgeArea WRITE setJudgeArea)
+    Q_PROPERTY(QString yiji_gift_counts READ yijiGiftCounts WRITE setYijiGiftCounts NOTIFY yijiGiftCountsChanged)
 
 public:
     enum Phase
@@ -528,6 +529,8 @@ public:
     QVariantMap getAllTags() const { return tag; }
     void removeTag(const QString &key);
     void clearTags();
+    QString yijiGiftCounts() const;
+    void setYijiGiftCounts(const QString &counts);
 
     bool setProperty(const char* name, const QVariant& value);
 
@@ -668,6 +671,7 @@ private:
     QMap<Card::HandlingMethod, QMap<QString, QString>> card_limitation_reasons;
 
 signals:
+    void yijiGiftCountsChanged();
     void general_changed();
     void general2_changed();
     void role_changed(const QString &new_role);

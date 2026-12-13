@@ -315,6 +315,7 @@ protected slots:
 private:
     bool _startLaying();
     bool m_avatarTooltipPending = false;
+    QString yijiTooltip() const;
     void clearVotes();
     int _lastZ;
     bool _allZAdjusted;

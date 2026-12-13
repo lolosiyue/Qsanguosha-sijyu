@@ -4237,6 +4237,23 @@ void Player::clearTags() {
     emit gameplay_property_changed();
 }
 
+QString Player::yijiGiftCounts() const
+{
+    return getTag(QStringLiteral("YijiGiftCounts")).toString();
+}
+
+void Player::setYijiGiftCounts(const QString &counts)
+{
+    if (counts == yijiGiftCounts()) return;
+    const QString key = QStringLiteral("YijiGiftCounts");
+    // Keep this synchronized property in the player state captured by rewind.
+    if (counts.isEmpty())
+        removeTag(key);
+    else
+        setTag(key, counts);
+    emit yijiGiftCountsChanged();
+}
+
 bool Player::setProperty(const char* name, const QVariant& value) {
     const QVariant before = property(name);
     const bool result = ThreadSafeHelper::setProperty(this, name, value);

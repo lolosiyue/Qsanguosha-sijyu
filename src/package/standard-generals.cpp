@@ -24,6 +24,7 @@
 #include "skill-receipt.h"
 #include "card-lifetime-manager.h"
 #include "room-state.h"
+#include <QJsonDocument>
 #include <QScopeGuard>
 
 ZhihengCard::ZhihengCard()
@@ -439,6 +440,71 @@ bool YijiCard::targetFilter(const QList<const Player *> &targets, const Player *
         return targets.length() < 2;
 }
 
+static const QString yijiGiftSourcesTag = QStringLiteral("YijiGiftSources");
+
+static void saveYijiGifts(Room *room, ServerPlayer *recipient, const QVariantMap &sources)
+{
+    // The ledger follows the recipient's pile and never goes to clients.
+    if (sources.isEmpty())
+        recipient->removeTag(yijiGiftSourcesTag);
+    else
+        recipient->setTag(yijiGiftSourcesTag, sources);
+
+    QVariantMap counts;
+    for (const QVariant &entry : sources) {
+        const QString giver = entry.toString();
+        counts.insert(giver, counts.value(giver).toInt() + 1);
+    }
+
+    const QString publicCounts = counts.isEmpty() ? QString() :
+        QString::fromUtf8(QJsonDocument::fromVariant(counts).toJson(QJsonDocument::Compact));
+    if (publicCounts != recipient->yijiGiftCounts())
+        room->setPlayerProperty(recipient, "yiji_gift_counts", publicCounts);
+}
+
+static void forgetYijiGifts(Room *room, const CardsMoveOneTimeStruct &move)
+{
+    const QString skill = QStringLiteral("yiji");
+    auto *recipient = static_cast<ServerPlayer *>(move.from);
+    if (!recipient || !move.from_pile_names.contains(skill)
+        || (move.to == recipient && move.to_place == Player::PlaceSpecial && move.to_pile_name == skill))
+        return;
+
+    QVariantMap sources = recipient->getTag(yijiGiftSourcesTag).toMap();
+    const qsizetype before = sources.size();
+    for (qsizetype i = 0; i < move.card_ids.size(); ++i) {
+        if (move.from_places.value(i) == Player::PlaceSpecial && move.from_pile_names.value(i) == skill)
+            sources.remove(QString::number(move.card_ids.at(i)));
+    }
+    if (sources.size() != before) saveYijiGifts(room, recipient, sources);
+}
+
+static void giveYijiCards(Room *room, ServerPlayer *giver, ServerPlayer *recipient, const Card *exchange)
+{
+    if (!exchange || !recipient->isAlive()) return;
+    const QString skill = QStringLiteral("yiji");
+    QList<int> ids;
+    for (int id : exchange->getSubcards()) {
+        if (room->getCardOwner(id) == giver && room->getCardPlace(id) == Player::PlaceHand)
+            ids << id;
+    }
+    if (ids.isEmpty()) return;
+    recipient->addToPile(skill, ids, false);
+
+    const QList<int> pile = recipient->getPile(skill);
+    QVariantMap sources = recipient->getTag(yijiGiftSourcesTag).toMap();
+    const QString source = giver->objectName();
+    const qsizetype before = sources.size();
+    for (int id : ids) {
+        const QString cardKey = QString::number(id);
+        if (pile.contains(id) && room->getCardOwner(id) == recipient
+            && room->getCardPlace(id) == Player::PlaceSpecial
+            && !sources.contains(cardKey))
+            sources.insert(cardKey, source);
+    }
+    if (sources.size() != before) saveYijiGifts(room, recipient, sources);
+}
+
 void YijiCard::use(Room *room, ServerPlayer *source, QList<ServerPlayer *> &targets) const
 {
     foreach (ServerPlayer *target, targets) {
@@ -448,7 +514,7 @@ void YijiCard::use(Room *room, ServerPlayer *source, QList<ServerPlayer *> &targ
         if (source->getHandcardNum() == 2 && targets.length() == 2 && targets.last()->isAlive() && target == targets.first())
             max = 1;
         const Card *dummy = room->askForExchange(source, "yiji", max, 1, false, "YijiGive::" + target->objectName());
-        target->addToPile("yiji", dummy, false);
+        giveYijiCards(room, source, target, dummy);
     }
 }
 
@@ -787,7 +853,7 @@ public:
             && target == ctx.targets.first() && ctx.targets.last()->isAlive()) maximum = 1;
         const Card *cards = ctx.invoker->getRoom()->askForExchange(ctx.invoker, objectName(), maximum, 1,
             false, "YijiGive::" + target->objectName());
-        if (cards) target->addToPile("yiji", cards, false);
+        giveYijiCards(ctx.invoker->getRoom(), ctx.invoker, target, cards);
         return ContinueEffects;
     }
 
@@ -833,7 +899,7 @@ class YijiObtain : public TriggerSkillV2
 public:
     YijiObtain() : TriggerSkillV2("#yiji")
     {
-        events << EventPhaseStart;
+        events << EventPhaseStart << PreCardsMoveBatch;
     }
 
     bool usesEventPriority() const override { return true; }
@@ -843,8 +909,14 @@ public:
         return 4;
     }
 
-    bool recordEvent(TriggerEvent, Room *room, ServerPlayer *target, QVariant &) const override
+    bool recordEvent(TriggerEvent event, Room *room, ServerPlayer *target, QVariant &data) const override
     {
+        if (event == PreCardsMoveBatch) {
+            // This batch is dispatched after the move commits, once for each living seat.
+            for (const QVariant &entry : data.toList())
+                forgetYijiGifts(room, entry.value<CardsMoveOneTimeStruct>());
+            return true;
+        }
         if (target && target->getPhase() == Player::Draw && !target->getPile("yiji").isEmpty()) {
             DummyCard *dummy = new DummyCard(target->getPile("yiji"));
             CardMoveReason reason(CardMoveReason::S_REASON_EXCHANGE_FROM_PILE, target->objectName(), "yiji", "");
