@@ -11,12 +11,15 @@
 //#include "rolecombobox.h"
 
 #include "window.h"
+#include <QHash>
+#include <QPointer>
 
 class CardItem;
 struct CardsMoveStruct;
 class ClientPlayer;
 class EquipCard;
 class MagatamasBoxItem;
+class QParallelAnimationGroup;
 class RoleComboBox;
 class QSanCommandProgressBar;
 
@@ -45,6 +48,7 @@ public:
     {
         _m_highestZ = 10000;
     }
+    ~GenericCardContainer() override;
     virtual QList<CardItem *> removeCardItems(const QList<int> &card_ids, Player::Place place) = 0;
     virtual void addCardItems(QList<CardItem *> &card_items, const CardsMoveStruct &moveInfo);
     virtual QList<CardItem *> cloneCardItems(QList<int> card_ids);
@@ -56,17 +60,18 @@ protected:
     CardItem *_createCard(int card_id);
     void _disperseCards(QList<CardItem *> &cards, QRectF fillRegion, Qt::Alignment align, bool useHomePos, bool keepOrder);
     void _playMoveCardsAnimation(QList<CardItem *> &cards, bool destroyCards);
+    void _startTrackedMoveGroup(QParallelAnimationGroup *group, const QList<CardItem *> &cardsToDestroy = QList<CardItem *>());
+    void _stopTrackedMoveGroups();
+    int _trackedMoveGroupCount() const;
     int _m_highestZ;
 
 protected slots:
     void updateContainer();
     virtual void onAnimationFinished();
 
-private slots:
-    void _destroyCard();
-
 private:
     static bool _horizontalPosLessThan(const CardItem *card1, const CardItem *card2);
+    QHash<QParallelAnimationGroup *, QList<QPointer<CardItem> > > m_moveGroups;
 
 signals:
     void animation_finished();

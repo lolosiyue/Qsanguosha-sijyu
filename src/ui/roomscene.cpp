@@ -1061,6 +1061,7 @@ void RoomScene::exitOnsoleContext()
 
 RoomScene::~RoomScene()
 {
+    stopTransientAnimations();
     delete m_resultDialog.data();
     delete m_chatController;
     m_chatController = nullptr;
@@ -1084,6 +1085,35 @@ RoomScene::~RoomScene()
 		_spineActionController = nullptr;
 	}
 #endif
+}
+
+void RoomScene::trackTransientAnimation(QAbstractAnimation *animation)
+{
+    if (!animation)
+        return;
+    m_transientAnimations.erase(std::remove_if(m_transientAnimations.begin(), m_transientAnimations.end(),
+        [](const QPointer<QAbstractAnimation> &entry) { return entry.isNull(); }), m_transientAnimations.end());
+    m_transientAnimations.append(animation);
+    connect(animation, &QObject::destroyed, this, [this, animation]() {
+        m_transientAnimations.erase(std::remove_if(m_transientAnimations.begin(), m_transientAnimations.end(),
+            [animation](const QPointer<QAbstractAnimation> &entry) {
+                return entry.isNull() || entry.data() == animation;
+            }), m_transientAnimations.end());
+    });
+}
+
+void RoomScene::stopTransientAnimations()
+{
+    QList<QPointer<QAbstractAnimation> > animations;
+    animations.swap(m_transientAnimations);
+    for (const QPointer<QAbstractAnimation> &animation : animations) {
+        if (!animation)
+            continue;
+        // Preserve the completion guard while the animation's graphics target still exists.
+        QObject::disconnect(animation.data(), nullptr, this, nullptr);
+        animation->stop();
+        delete animation.data();
+    }
 }
 
 void RoomScene::handleGameEvent(const QVariant&args)
@@ -6511,6 +6541,7 @@ void RoomScene::doMovingAnimation(const QString&name,const QStringList&args)
 	group->addAnimation(disappear);
 
 	G_EFFECTS.note(VisualEffectsPolicy::AnimationsStarted);
+	trackTransientAnimation(group);
 	group->start(QAbstractAnimation::DeleteWhenStopped);
 	// Always remove the item exactly once, whether it finishes, is destroyed, or its scene closes.
 	EffectsCompletion::whenFinished(group, item, [item]() { item->deleteLater(); });
@@ -6538,6 +6569,7 @@ void RoomScene::doAppearingAnimation(const QString&name,const QStringList&args)
 	disappear->setDuration(G_EFFECTS.scaledDuration(1000));
 
 	G_EFFECTS.note(VisualEffectsPolicy::AnimationsStarted);
+	trackTransientAnimation(disappear);
 	disappear->start(QAbstractAnimation::DeleteWhenStopped);
 	EffectsCompletion::whenFinished(disappear, item, [item]() { item->deleteLater(); });
 }
@@ -6602,6 +6634,7 @@ void RoomScene::doLightboxAnimation(const QString&,const QStringList&args)
 		appear->setEndValue(0.0);
 
 		appear->setDuration(duration);
+		trackTransientAnimation(appear);
 		appear->start(QAbstractAnimation::DeleteWhenStopped);
 
 		connect(appear,SIGNAL(finished()),line,SLOT(deleteLater()));
@@ -6963,6 +6996,7 @@ void RoomScene::doLightboxAnimation(const QString&,const QStringList&args)
 		appear->setEndValue(0.0);
 
 		appear->setDuration(duration);
+		trackTransientAnimation(appear);
 		appear->start(QAbstractAnimation::DeleteWhenStopped);
 
 		connect(appear,SIGNAL(finished()),this,SLOT(removeLightBox()));

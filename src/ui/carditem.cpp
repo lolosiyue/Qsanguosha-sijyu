@@ -232,6 +232,7 @@ QAbstractAnimation *CardItem::getGoBackAnimation(bool doFade, bool smoothTransit
     m_animationMutex.unlock();
     if (m_currentAnimation) {
         connect(m_currentAnimation, SIGNAL(finished()), this, SIGNAL(movement_animation_finished()));
+        connect(m_currentAnimation, SIGNAL(destroyed()), this, SLOT(currentAnimationDestroyed()));
     }
     return m_currentAnimation;
 }
