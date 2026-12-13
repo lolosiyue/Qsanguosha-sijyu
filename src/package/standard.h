@@ -431,11 +431,15 @@ public:
     void onEffect(CardEffectStruct &effect) const;
 };
 
-class Snatch :public SingleTargetTrick
+QString chosenCardMoveZones(const QString &mode);
+
+class Snatch : public SingleTargetTrick
 {
     Q_OBJECT
+    Q_PROPERTY(int chosenCardMoveMethod READ chosenCardMoveMethod CONSTANT)
 
 public:
+    static constexpr Card::HandlingMethod chosenCardMoveMethod() { return Card::MethodGet; }
     Q_INVOKABLE Snatch(Card::Suit suit, int number);
     bool isAvailable(const Player *player) const;
     bool targetFilter(const QList<const Player *> &targets, const Player *to_select, const Player *Self) const;
@@ -445,8 +449,10 @@ public:
 class Dismantlement : public SingleTargetTrick
 {
     Q_OBJECT
+    Q_PROPERTY(int chosenCardMoveMethod READ chosenCardMoveMethod CONSTANT)
 
 public:
+    static constexpr Card::HandlingMethod chosenCardMoveMethod() { return Card::MethodDiscard; }
     Q_INVOKABLE Dismantlement(Card::Suit suit, int number);
     bool isAvailable(const Player *player) const;
     bool targetFilter(const QList<const Player *> &targets, const Player *to_select, const Player *Self) const;

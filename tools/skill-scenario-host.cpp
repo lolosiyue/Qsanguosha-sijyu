@@ -5,6 +5,7 @@
 #include "ai-runtime.h"
 #include "engine-bootstrap.h"
 #include "engine.h"
+#include "external-agent-transport.h"
 #include "general.h"
 #include "lua-runtime.h"
 #include "lua.hpp"
@@ -16,6 +17,7 @@
 #include "server-info.h"
 #include "serverplayer.h"
 #include "settings.h"
+#include "standard.h"
 
 #include <QCoreApplication>
 #include <QFile>
@@ -30,6 +32,27 @@
 #include <cstdlib>
 
 namespace {
+
+// Scenario-only dismantlement with a hand-card cost for each target.
+class PaidRemoval : public Dismantlement
+{
+    Q_OBJECT
+public:
+    Q_INVOKABLE PaidRemoval(Card::Suit suit, int number) : Dismantlement(suit, number)
+    {
+        setObjectName(QStringLiteral("paid_removal"));
+        setProperty("discardHandCardPerTarget", true);
+    }
+
+    void onEffect(CardEffectStruct &effect) const override
+    {
+        Room *room = effect.to->getRoom();
+        if (effect.from->isDead() || !effect.from->canDiscard(effect.to, chosenCardMoveZones(room->getMode())))
+            return;
+        if (room->askForDiscard(effect.from, objectName(), 1, 1) && effect.to->isAlive())
+            Dismantlement::onEffect(effect);
+    }
+};
 
 const QString kScenarioName = QStringLiteral("skill_scenario");
 
@@ -642,7 +665,7 @@ int main(int argc, char **argv)
     if (reportPath.isEmpty() || (listGenerals && package.isEmpty())
         || (!listGenerals && describe.isEmpty() && !describeAll && (casePath.isEmpty() || !seedOk))) {
         fprintf(stderr, "usage: qsanguosha_skill_scenario --case <case.json> --report <report.json> "
-                        "--seed <n> [--timeout <seconds>]\n"
+                        "--seed <n> [--timeout <seconds>] [--external-first]\n"
                         "       qsanguosha_skill_scenario --describe-general <name> --report <info.json>\n"
                         "       qsanguosha_skill_scenario --describe-skills --report <skills.json>\n"
                         "       qsanguosha_skill_scenario --list-generals --package <name> --report <generals.json>\n");
@@ -689,6 +712,32 @@ int main(int argc, char **argv)
     scenarioOverrides.insert(QStringLiteral("WithoutLordskill"), false);
     Config.setValueOverrides(scenarioOverrides);
 
+    const auto packages = caseJson.object().value(QStringLiteral("packages"));
+    if (!packages.isUndefined()) {
+        QStringList allowed = packages.toVariant().toStringList();
+        if (allowed.contains(QStringLiteral("scenario_card_moves"))) {
+            auto *pack = new Package(QStringLiteral("scenario_card_moves"), Package::CardPack);
+            (new PaidRemoval(Card::Club, 11))->setParent(pack);
+            Sanguosha->addPackage(pack);
+        }
+        QStringList missing = allowed;
+        if (!packages.isArray() || allowed.isEmpty()) {
+            fprintf(stderr, "case packages must be a nonempty list of package names\n");
+            EngineBootstrap::shutdown();
+            return 2;
+        }
+        Config.BanPackages.clear();
+        for (const Package *package : Sanguosha->getPackages()) {
+            if (!allowed.contains(package->objectName())) Config.BanPackages << package->objectName();
+            missing.removeAll(package->objectName());
+        }
+        if (!missing.isEmpty()) {
+            fprintf(stderr, "unknown case packages: %s\n", qPrintable(missing.join(", ")));
+            EngineBootstrap::shutdown();
+            return 2;
+        }
+        ServerInfo.BanPackages = Config.BanPackages;
+    }
     CaseSetup setup;
     if (!parseCase(caseJson.object(), setup, &error)) {
         writeJson(reportPath, {{"error", error}});
@@ -713,10 +762,42 @@ int main(int argc, char **argv)
     // Non-empty and not "headless": no countdown or AI pacing, and startGame still installs SmartAI.
     room->setProperty("to_test", kScenarioName);
     room->setNoClock(true);
+    std::unique_ptr<ExternalAgentLocalTransport> transport;
+    // RoomRoster rotates the initial lord to the front before MiniScene
+    // applies its case rows. Attach to the player that will receive row one.
+    int externalIndex = -1;
+    if (args.contains(QStringLiteral("--external-first"))) {
+        for (int i = 0; i < setup.seats.size(); ++i) {
+            if (setup.seats.at(i).value("role") == QStringLiteral("lord")) {
+                externalIndex = i;
+                break;
+            }
+        }
+        if (externalIndex < 0) externalIndex = 0;
+    }
     for (int index = 0; index < setup.seats.size(); ++index) {
         ServerPlayer *player = room->addAIPlayer();
         if (index == 0) player->setOwner(true);
+        if (index == externalIndex) {
+            auto endpoint = room->attachExternalAgent(player, ExternalAgentEndpoint::Pause);
+            if (endpoint) transport = std::make_unique<ExternalAgentLocalTransport>(endpoint);
+            if (!transport || !transport->listen()) {
+                fprintf(stderr, "cannot open first scenario seat for external decisions\n");
+                delete room;
+                EngineBootstrap::shutdown();
+                return 1;
+            }
+        }
         room->signup(player, QStringLiteral("Seat%1").arg(index + 1), QString(), true);
+        if (index == externalIndex) {
+            auto bootstrap = transport->bootstrap();
+            bootstrap.insert("objectName", player->objectName());
+            QTimer::singleShot(0, &app, [bootstrap] {
+                const QByteArray json = QJsonDocument(bootstrap).toJson(QJsonDocument::Compact);
+                fprintf(stdout, "QSAN_AGENT_BOOTSTRAP %s\n", json.constData());
+                fflush(stdout);
+            });
+        }
     }
 
     bool finished = false;
@@ -736,7 +817,13 @@ int main(int argc, char **argv)
         const bool written = writeJson(reportPath, report);
         delete room;
         room = nullptr;
-        app.exit(written && started ? 0 : 1);
+        const int result = written && started ? 0 : 1;
+        if (transport) {
+            transport->complete(winner);
+            QTimer::singleShot(500, &app, [&, result] { app.exit(result); });
+        } else {
+            app.exit(result);
+        }
     });
     if (timeoutSeconds > 0) {
         QTimer::singleShot(timeoutSeconds * 1000, &app, [&] {
@@ -752,3 +839,5 @@ int main(int argc, char **argv)
     EngineBootstrap::shutdown();
     return result;
 }
+
+#include "skill-scenario-host.moc"

@@ -2830,9 +2830,26 @@ AIRequest AiDecisionCoordinator::makeRequest(ServerPlayer *player,
             request.skillActions << action;
         }
         int projectionBudget = 16384;
-        foreach (const Card *card, player->getHandcards())
+        QJsonObject cardMoves;
+        foreach (const Card *card, player->getHandcards()) {
             request.cardCandidates << makeAICardCandidate(m_room, player, card, method,
                                                           kind, pattern, projectionBudget);
+            if (!endpoint || kind != AIRequest::Activate) continue;
+            const Card *real = card->getRealCard();
+            const QVariant move = real->property("chosenCardMoveMethod");
+            if (!move.isValid()) continue;
+            QJsonObject rule{{"destination", move.toInt() == Card::MethodGet ? "actorHand" : "discard"},
+                             {"targetZones", chosenCardMoveZones(m_room.getMode())}};
+            if (real->property("discardHandCardPerTarget").toBool()) {
+                QJsonArray payments;
+                for (const Card *held : player->getHandcards())
+                    if (held->getEffectiveId() != card->getEffectiveId() && !player->isJilei(held, true))
+                        payments.append(held->getEffectiveId());
+                rule.insert("discardOneHandPerTarget", payments);
+            }
+            cardMoves.insert(QString::number(card->getEffectiveId()), rule);
+        }
+        if (!cardMoves.isEmpty()) request.choiceOptions.context.insert("chosenCardMoves", cardMoves);
         foreach (const Card *card, player->getEquips())
             request.cardCandidates << makeAICardCandidate(m_room, player, card, method,
                                                           kind, pattern, projectionBudget);

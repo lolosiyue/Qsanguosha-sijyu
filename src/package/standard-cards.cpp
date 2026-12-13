@@ -665,7 +665,6 @@ public:
     }
 
     // A converted Slash must still consume the normal Slash history quota.
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
 };
 
 class SpearSkill : public WeaponSkillV2
@@ -1383,6 +1382,11 @@ void Duel::onEffect(CardEffectStruct &effect) const
 	room->damage(damage);
 }
 
+QString chosenCardMoveZones(const QString &mode)
+{
+    return mode == "02_1v1" && Config.value("1v1/Rule", "2013").toString() != "Classical" ? "he" : "hej";
+}
+
 Snatch::Snatch(Suit suit, int number)
     : SingleTargetTrick(suit, number)
 {
@@ -1419,10 +1423,10 @@ bool Snatch::targetFilter(const QList<const Player *> &targets, const Player *to
 void Snatch::onEffect(CardEffectStruct &effect) const
 {
     Room *room = effect.to->getRoom();
-    QString flag = (room->getMode() == "02_1v1" && Config.value("1v1/Rule", "2013").toString() != "Classical") ? "he" : "hej";
+    const QString flag = chosenCardMoveZones(room->getMode());
     if (effect.from->isDead() || !effect.from->canGet(effect.to, flag))
         return;
-    int card_id = room->askForCardChosen(effect.from, effect.to, flag, objectName(), false, Card::MethodGet);
+    int card_id = room->askForCardChosen(effect.from, effect.to, flag, objectName(), false, chosenCardMoveMethod());
     if (!effect.from->canGet(effect.to, card_id)) return;
     room->obtainCard(effect.from, Sanguosha->getCard(card_id),
         CardMoveReason(CardMoveReason::S_REASON_EXTRACTION, effect.from->objectName(), effect.to->objectName(), objectName(), QString()),
@@ -1454,17 +1458,16 @@ bool Dismantlement::targetFilter(const QList<const Player *> &targets, const Pla
 void Dismantlement::onEffect(CardEffectStruct &effect) const
 {
     Room *room = effect.to->getRoom();
-    bool using_2013 = (room->getMode() == "02_1v1" && Config.value("1v1/Rule", "2013").toString() != "Classical");
-    QString flag = using_2013 ? "he" : "hej";
+    const QString flag = chosenCardMoveZones(room->getMode());
     if (effect.from->isDead()||!effect.from->canDiscard(effect.to, flag))
         return;
 
     int card_id = -1;
-    if (!using_2013 || effect.from->getAI())
-        card_id = room->askForCardChosen(effect.from, effect.to, flag, objectName(), false, Card::MethodDiscard);
+    if (flag.contains(QLatin1Char('j')) || effect.from->getAI())
+        card_id = room->askForCardChosen(effect.from, effect.to, flag, objectName(), false, chosenCardMoveMethod());
     else {
         if (effect.to->hasEquip())
-            card_id = room->askForCardChosen(effect.from, effect.to, flag, objectName(), false, Card::MethodDiscard);
+            card_id = room->askForCardChosen(effect.from, effect.to, flag, objectName(), false, chosenCardMoveMethod());
         if (card_id == -1 || effect.to->handCards().contains(card_id)) {
             LogMessage log;
             log.type = "$ViewAllCards";
@@ -1473,7 +1476,7 @@ void Dismantlement::onEffect(CardEffectStruct &effect) const
             log.card_str = ListI2S(effect.to->handCards()).join("+");
             room->sendLog(log, effect.from);
 
-            card_id = room->askForCardChosen(effect.from, effect.to, "h", objectName(), true, Card::MethodDiscard);
+            card_id = room->askForCardChosen(effect.from, effect.to, "h", objectName(), true, chosenCardMoveMethod());
         }
     }
     room->throwCard(card_id, objectName(), room->getCardPlace(card_id) == Player::PlaceDelayedTrick ? nullptr : effect.to, effect.from);
