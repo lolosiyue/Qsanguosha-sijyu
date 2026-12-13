@@ -1,6 +1,7 @@
 #ifndef QSAN_QT_COLLECTION_UTILS_H
 #define QSAN_QT_COLLECTION_UTILS_H
 
+#include <QMultiMap>
 #include <QSet>
 #include <algorithm>
 
@@ -20,6 +21,17 @@ template<typename Container, typename Predicate>
 void qsanRemoveIf(Container &values, Predicate predicate)
 {
     values.erase(std::remove_if(values.begin(), values.end(), predicate), values.end());
+}
+
+// Match unite()'s ordering for equal keys without merging the accumulated map
+// back into each small incoming map.
+template<typename Key, typename Value>
+void qsanPrependMultiMap(QMultiMap<Key, Value> &target, const QMultiMap<Key, Value> &entries)
+{
+    for (auto it = entries.cend(); it != entries.cbegin();) {
+        --it;
+        target.insert(it.key(), it.value());
+    }
 }
 
 #endif

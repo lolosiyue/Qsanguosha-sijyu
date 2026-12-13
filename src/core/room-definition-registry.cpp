@@ -8,6 +8,7 @@
 #include "h-rule-cards.h"
 #include "lua-wrapper.h"
 #include "package.h"
+#include "qt-collection-utils.h"
 
 #include <QDebug>
 #include <QThread>
@@ -165,7 +166,7 @@ void RoomDefinitionRegistry::indexPackage(Package *package)
     const QMap<QString, const CardPattern *> packagePatterns = package->getPatterns();
     for (auto it = packagePatterns.cbegin(); it != packagePatterns.cend(); ++it)
         m_patterns.insert(it.key(), it.value());
-    m_relatedSkills.unite(package->getRelatedSkills());
+    qsanPrependMultiMap(m_relatedSkills, package->getRelatedSkills());
 
     QList<const Skill *> packageSkills = package->getSkills();
     packageSkills << package->findChildren<const Skill *>();
