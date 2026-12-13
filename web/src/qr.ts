@@ -1,8 +1,7 @@
-const ECC_M_TABLE = [
-  0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26
-];
-const SIZE_TABLE = [
-  0, 21, 25, 29, 33, 37, 41, 45, 49, 53, 57
+// EC level M, versions 1-10: [EC codewords per block, blocks, data codewords per block, blocks, data codewords per block]
+const BLOCKS_M = [
+  [], [10, 1, 16, 0, 0], [16, 1, 28, 0, 0], [26, 1, 44, 0, 0], [18, 2, 32, 0, 0], [24, 2, 43, 0, 0],
+  [16, 4, 27, 0, 0], [18, 4, 31, 0, 0], [22, 2, 38, 2, 39], [22, 3, 36, 2, 37], [26, 4, 43, 1, 44]
 ];
 const ALIGN_TABLE: number[][] = [
   [], [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34],
@@ -46,53 +45,39 @@ function reedSolomon(data: number[], ecCount: number): number[] {
   return ecc;
 }
 
-function capacity(version: number): number {
-  const size = SIZE_TABLE[version];
-  let modules = size * size;
-  modules -= 3 * 8 * 8;
-  modules -= 2 * 15;
-  modules -= size * 2 - 16 - 16;
-  if (version >= 2) {
-    const aligns = ALIGN_TABLE[version];
-    const count = aligns.length ** 2 - 3;
-    modules -= count * 25;
-  }
-  if (version >= 7)
-    modules -= 2 * 18;
-  return Math.floor(modules / 8) - ECC_M_TABLE[version];
+// 18-bit version information: 6-bit version + 12-bit BCH remainder (generator 0x1f25).
+function versionInfo(version: number): number {
+  let rem = version;
+  for (let i = 0; i < 12; i++)
+    rem = (rem << 1) ^ ((rem >>> 11) * 0x1f25);
+  return (version << 12) | rem;
 }
 
 export function encodeQrModules(text: string): boolean[][] {
   const bytes = Array.from(new TextEncoder().encode(text));
+  const lengthBits = (v: number) => (v < 10 ? 8 : 16);
+  const dataWords = (v: number) => BLOCKS_M[v][1] * BLOCKS_M[v][2] + BLOCKS_M[v][3] * BLOCKS_M[v][4];
   let version = 1;
-  while (version <= 10 && bytes.length + 2 > capacity(version))
+  while (version <= 10 && 4 + lengthBits(version) + bytes.length * 8 > dataWords(version) * 8)
     version++;
   if (version > 10)
     throw new Error("QR payload too long");
-  const dataCapacity = capacity(version);
   const bits: number[] = [];
   const push = (value: number, length: number) => {
     for (let i = length - 1; i >= 0; i--)
       bits.push((value >> i) & 1);
   };
   push(0b0100, 4);
-  push(bytes.length, version < 10 ? 8 : 16);
+  push(bytes.length, lengthBits(version));
   for (const byte of bytes)
     push(byte, 8);
-  const totalBits = dataCapacity * 8;
-  for (const pad of [0, 1, 0, 0]) {
-    if (bits.length >= totalBits)
-      break;
-    bits.push(pad);
-  }
+  const totalBits = dataWords(version) * 8;
+  for (let i = 0; i < 4 && bits.length < totalBits; i++)
+    bits.push(0);
   while (bits.length % 8)
     bits.push(0);
-  const padBytes = [0xec, 0x11];
-  let padIndex = 0;
-  while (bits.length < totalBits) {
-    push(padBytes[padIndex % 2], 8);
-    padIndex++;
-  }
+  for (let i = 0; bits.length < totalBits; i++)
+    push(i % 2 ? 0x11 : 0xec, 8);
   const data: number[] = [];
   for (let i = 0; i < bits.length; i += 8) {
     let value = 0;
@@ -100,9 +85,24 @@ export function encodeQrModules(text: string): boolean[][] {
       value = (value << 1) | bits[i + j];
     data.push(value);
   }
-  const ecc = reedSolomon(data, ECC_M_TABLE[version]);
-  const code = [...data, ...ecc];
-  const size = SIZE_TABLE[version];
+  // Split into blocks, add EC per block, then interleave data and EC codewords across blocks.
+  const [ecCount, count1, length1, count2, length2] = BLOCKS_M[version];
+  const blocks: number[][] = [];
+  for (let i = 0, pos = 0; i < count1 + count2; i++) {
+    const length = i < count1 ? length1 : length2;
+    blocks.push(data.slice(pos, pos + length));
+    pos += length;
+  }
+  const eccs = blocks.map((block) => reedSolomon(block, ecCount));
+  const code: number[] = [];
+  for (let i = 0; i < Math.max(length1, length2); i++)
+    for (const block of blocks)
+      if (i < block.length)
+        code.push(block[i]);
+  for (let i = 0; i < ecCount; i++)
+    for (const ecc of eccs)
+      code.push(ecc[i]);
+  const size = 17 + version * 4;
   const modules = Array.from({ length: size }, () => new Array<boolean>(size).fill(false));
   const reserved = Array.from({ length: size }, () => new Array<boolean>(size).fill(false));
   const set = (x: number, y: number, dark: boolean, reserve = true) => {
@@ -135,6 +135,14 @@ export function encodeQrModules(text: string): boolean[][] {
         for (let dx = -2; dx <= 2; dx++)
           set(x + dx, y + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
     }
+  if (version >= 7) {
+    const info = versionInfo(version);
+    for (let i = 0; i < 18; i++) {
+      const dark = ((info >> i) & 1) === 1;
+      set(size - 11 + (i % 3), Math.floor(i / 3), dark);
+      set(Math.floor(i / 3), size - 11 + (i % 3), dark);
+    }
+  }
   set(8, size - 8, true);
   for (let i = 0; i < 8; i++) {
     reserved[8][i] = true;
@@ -143,6 +151,7 @@ export function encodeQrModules(text: string): boolean[][] {
     reserved[size - 1 - i][8] = true;
   }
   reserved[8][8] = true;
+  // Data placement; modules left after the last codeword (remainder bits) are 0 before masking.
   let bit = 0;
   const total = code.length * 8;
   for (let col = size - 1; col > 0; col -= 2) {
@@ -153,16 +162,16 @@ export function encodeQrModules(text: string): boolean[][] {
       const y = upward ? size - 1 - rowPass : rowPass;
       for (let dx = 0; dx < 2; dx++) {
         const x = col - dx;
-        if (reserved[y][x] || bit >= total)
+        if (reserved[y][x])
           continue;
-        const byte = code[Math.floor(bit / 8)];
-        const dark = ((byte >> (7 - (bit % 8))) & 1) === 1;
+        const dark = bit < total && ((code[bit >> 3] >> (7 - (bit % 8))) & 1) === 1;
         const mask = ((y + x) % 2) === 0;
         set(x, y, dark !== mask, false);
         bit++;
       }
     }
   }
+  // Format information for EC level M (00) + mask 0 (000), after BCH and the 0x5412 XOR.
   const format = 0b101010000010010;
   const formatBit = (index: number) => ((format >> index) & 1) === 1;
   const writeFormat = (x: number, y: number, index: number) => {
@@ -187,9 +196,11 @@ export function encodeQrModules(text: string): boolean[][] {
 export function drawQr(canvas: HTMLCanvasElement, text: string, maxPx = 180): void {
   const modules = encodeQrModules(text);
   const size = modules.length;
-  const scale = Math.max(2, Math.floor(maxPx / size));
-  canvas.width = (size + 2) * scale;
-  canvas.height = (size + 2) * scale;
+  // Phone cameras need the standard four-module quiet zone on a dark page.
+  const quiet = 4;
+  const scale = Math.max(2, Math.floor(maxPx / (size + quiet * 2)));
+  canvas.width = (size + quiet * 2) * scale;
+  canvas.height = (size + quiet * 2) * scale;
   const context = canvas.getContext("2d");
   if (!context)
     return;
@@ -199,5 +210,5 @@ export function drawQr(canvas: HTMLCanvasElement, text: string, maxPx = 180): vo
   for (let y = 0; y < size; y++)
     for (let x = 0; x < size; x++)
       if (modules[y][x])
-        context.fillRect((x + 1) * scale, (y + 1) * scale, scale, scale);
+        context.fillRect((x + quiet) * scale, (y + quiet) * scale, scale, scale);
 }

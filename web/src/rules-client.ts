@@ -1,7 +1,7 @@
 import { RULES_BRIDGE_SCHEMA, isRulesIdentity, rulesErrorMessage, verifyNativeIdentity, canonical } from "./rules-identity";
 import { installRulesCardCatalog, installRulesTranslations, resetRulesTranslations, validateRulesTranslations } from "./i18n";
 import { Command, asNumber, asString, isObject, type JsonObject } from "./protocol";
-import type { LiveSession } from "./session";
+import { RulesReopen, type LiveSession } from "./session";
 import { gameActionModel, isSharedPresentation, type GameActionModel, type SharedPresentation } from "./game-presentation";
 import { installPackageAssets, resetPackageAssets } from "./package-assets";
 
@@ -102,6 +102,17 @@ const UNBOUND: NativeStatus = { generation: -1, revision: -1, requestId: "",
 // Frames are small and already validated by the native decoder one at a time.
 const FRAME_BATCH = 64;
 const FRAME_BACKLOG = 4096;
+// A load fails only after this long without a Worker progress report.
+const LOAD_IDLE_MS = 90000;
+const PREPARE_TIMEOUT = "WASM 加载超时；请确认 rules 资源已部署";
+
+export interface RulesProgress {
+  stage: string;
+  loaded?: number;
+  total?: number;
+  // "stored" when the stage was served from the Worker's artifact store.
+  note?: string;
+}
 
 // One Engine per connection, fed the exact transport frames in arrival order.
 // Native state is the only rules state: a query carries a selection plus the
@@ -111,6 +122,13 @@ export class RulesController {
   presentation: SharedPresentation | null = null;
   status = "idle";
   error = "";
+  /** Current Worker load stage; null when nothing is loading. */
+  progress: RulesProgress | null = null;
+  /** Completed load stages of the current connection, oldest first. */
+  timings: { stage: string; ms: number; note?: string }[] = [];
+  private stageStarted = 0;
+  // A pre-socket load of cached content, whose failure falls back to the cold path.
+  private cachedLoad = false;
   private worker: Worker | null = null;
   private generation = -1;
   private ready = false;
@@ -140,7 +158,7 @@ export class RulesController {
   private pendingTranslations: unknown = null;
   private prepareWait: { resolve(): void; reject(error: Error): void } | null = null;
 
-  async initialize(session: LiveSession, hello?: JsonObject): Promise<JsonObject | null> {
+  async initialize(session: LiveSession, hello?: JsonObject): Promise<JsonObject | RulesReopen | null> {
     const generation = session.generation;
     session.setNativeSubmitter((requestId, intent) => this.submitSelection(requestId, intent));
     if (!hello) {
@@ -148,57 +166,80 @@ export class RulesController {
       this.session = session;
       this.generation = generation;
       this.error = "";
+      this.timings = [];
       if (this.disposed) throw new Error("rules_reload_required");
       // Capture Hello even while a new content VM is being prepared.
       session.setFrameSink((value, outgoing, frame) => this.observe(value, outgoing, frame));
       await this.prepareWorker();
-      if (generation !== session.generation || generation !== this.generation || this.disposed)
-        throw new Error("rules_reload_required");
+      this.assertLive(session, generation);
       const cached = this.readCache();
       if (cached && cached.identity.code_id === this.code?.code_id) {
-        try {
-          await this.loadContent(cached.identity, cached.content);
-          if (generation !== session.generation || generation !== this.generation || this.disposed)
-            throw new Error("rules_reload_required");
+        this.cachedLoad = true;
+        const loaded = await this.loadContent(cached.identity, cached.content).then(() => true, (error: unknown) => {
+          console.warn("[rules] cached content failed to load:", error instanceof Error ? error.message : String(error));
+          return false;
+        });
+        this.cachedLoad = false;
+        this.assertLive(session, generation);
+        if (loaded) {
           installPackageAssets(cached.content);
           return this.identity;
-        } catch {
-          if (generation !== session.generation || generation !== this.generation || this.disposed)
-            throw new Error("rules_reload_required");
-          this.clearCache();
-          this.releaseWorker();
+        }
+        // Only a missed shortcut: continue on the cold path with this or a fresh Worker.
+        this.clearCache();
+        if (!this.worker) {
           await this.prepareWorker();
+          this.assertLive(session, generation);
         }
       }
       return null;
     }
     const identity = await verifyNativeIdentity(hello.rules_bundle);
-    if (generation !== session.generation || generation !== this.generation || this.disposed)
-      throw new Error("rules_reload_required");
+    this.assertLive(session, generation);
     if (identity.code_id !== this.code?.code_id)
       throw new Error(`rules_version_mismatch: server code ${identity.code_id}, runtime code ${this.code?.code_id}`);
     if (!isObject(hello.rules_content)) throw new Error("rules_content_unsupported");
     const content = hello.rules_content;
     if (!this.ready || this.identity?.bundle_id !== identity.bundle_id
         || canonical(this.content) !== canonical(content)) {
-      if (this.ready || this.status === "failed") {
-        const frames = this.frames;
-        this.releaseWorker();
-        this.frames = frames;
-        await this.prepareWorker();
-        if (generation !== session.generation || generation !== this.generation || this.disposed)
-          throw new Error("rules_reload_required");
-        if (identity.code_id !== this.code?.code_id) throw new Error("rules_version_mismatch");
+      // The second Hello must find exactly what the socket-less load installed.
+      if (session.contentReopened) throw new Error("rules_reload_required");
+      if (!session.isLocal) {
+        // Loading can outlast the server's signup window. Keep the content, let the
+        // session drop this socket, load with none open, then reconnect once.
+        this.saveCache(identity, content);
+        return new RulesReopen(() => this.loadServerContent(session, generation, identity, content, false));
       }
-      await this.loadContent(identity, content);
+      await this.loadServerContent(session, generation, identity, content, true);
     }
-    if (generation !== session.generation || this.disposed) throw new Error("rules_reload_required");
+    this.assertLive(session, generation);
     installPackageAssets(content);
     installRulesTranslations(this.pendingTranslations);
     this.admitted = true;
     this.saveCache(identity, content);
     this.pump();
     return this.identity;
+  }
+
+  private assertLive(session: LiveSession, generation: number): void {
+    if (generation !== session.generation || generation !== this.generation || this.disposed)
+      throw new Error("rules_reload_required");
+  }
+
+  private async loadServerContent(session: LiveSession, generation: number, identity: JsonObject,
+                                  content: JsonObject, keepFrames: boolean): Promise<void> {
+    // After a reopen, the dropped socket's Hello must not precede the next one natively.
+    const frames = keepFrames ? this.frames : [];
+    this.frames = frames;
+    if (this.ready || this.status === "failed" || !this.worker) {
+      this.releaseWorker();
+      this.frames = frames;
+      await this.prepareWorker();
+      this.assertLive(session, generation);
+      if (identity.code_id !== this.code?.code_id) throw new Error("rules_version_mismatch");
+    }
+    await this.loadContent(identity, content);
+    this.assertLive(session, generation);
   }
 
   private prepareWorker(): Promise<void> {
@@ -213,10 +254,23 @@ export class RulesController {
     this.status = "loading";
     return new Promise((resolve, reject) => {
       this.identityWait = { resolve, reject };
-      this.armTimeout(25000, "rules_reload_required");
+      this.armTimeout(LOAD_IDLE_MS, "rules_reload_required");
       this.worker?.postMessage({ schema_version: 1, type: "initialize", generation: this.generation,
         identity, content });
     });
+  }
+
+  private markStage(next: string | null): void {
+    const current = this.progress?.stage;
+    if (current === next) return;
+    const now = performance.now();
+    if (current) {
+      const ms = Math.round(now - this.stageStarted);
+      const note = this.progress?.note;
+      this.timings.push({ stage: current, ms, note });
+      console.info(`[rules] ${current} ${ms} ms${note ? ` (${note})` : ""}`);
+    }
+    this.stageStarted = now;
   }
 
   private readCache(): { identity: JsonObject; content: JsonObject } | null {
@@ -376,7 +430,7 @@ export class RulesController {
         if (this.worker === worker)
           this.fail("无法读取 WASM Worker 回复");
       });
-      this.armTimeout(30000, "WASM 加载超时；请确认 rules 资源已部署");
+      this.armTimeout(LOAD_IDLE_MS, PREPARE_TIMEOUT);
       worker.postMessage({ schema_version: 1, type: "prepare", generation: this.generation });
     } catch (error) {
       this.fail(error instanceof Error ? error.message : String(error), false);
@@ -390,12 +444,28 @@ export class RulesController {
       // Keep the Worker's bounded native log visible when initialization fails.
       console.warn("WASM runtime failure:", asString(message.stage), asString(message.error),
         Array.isArray(message.logs) ? message.logs.join("\n") : "");
-      throw new Error(asString(message.error) || "WASM 规则执行失败");
+      this.fail(asString(message.error) || "WASM 规则执行失败", true, message.recoverable === true);
+      return;
+    }
+    if (message.type === "progress") {
+      if (typeof message.stage !== "string" || !message.stage) return;
+      this.markStage(message.stage);
+      this.progress = { stage: message.stage,
+        loaded: Number.isSafeInteger(message.loaded) ? message.loaded as number : undefined,
+        total: Number.isSafeInteger(message.total) ? message.total as number : undefined,
+        note: typeof message.note === "string" ? message.note : undefined };
+      // Only a pending load is idle-timed; a progress report must never extend a
+      // dispatch deadline sharing the same timer slot.
+      if (this.status === "loading" && this.inFlight === null && (this.prepareWait || this.identityWait))
+        this.armTimeout(LOAD_IDLE_MS, this.prepareWait ? PREPARE_TIMEOUT : "rules_reload_required");
+      return;
     }
     if (message.type === "prepared") {
       if (!this.prepareWait || !isObject(message.code) || typeof message.code.code_id !== "string")
         throw new Error("rules_identity_invalid");
       this.code = message.code;
+      this.markStage(null);
+      this.progress = null;
       this.clearTimeout();
       this.status = "prepared";
       const waiting = this.prepareWait;
@@ -426,6 +496,8 @@ export class RulesController {
       this.pendingTranslations = translations;
       this.registryCount = count;
       this.ready = true;
+      this.markStage(null);
+      this.progress = null;
       this.clearTimeout();
       this.status = "ready";
       const waiting = this.identityWait;
@@ -585,7 +657,24 @@ export class RulesController {
     this.timer = undefined;
   }
 
-  private fail(message: string, notify = true): void {
+  private fail(message: string, notify = true, reusable = false): void {
+    const waiting = this.identityWait;
+    if (this.cachedLoad && waiting) {
+      // The pre-socket cached load is a shortcut; initialize() resumes on the cold
+      // path. A content-stage failure leaves the Worker in its prepared state.
+      this.identityWait = null;
+      this.cachedLoad = false;
+      this.clearTimeout();
+      this.progress = null;
+      if (reusable) {
+        this.content = null;
+        this.status = "prepared";
+      } else {
+        this.releaseWorker();
+      }
+      waiting.reject(new Error(message));
+      return;
+    }
     this.identityWait?.reject(new Error(message));
     this.identityWait = null;
     this.releaseWorker();
@@ -612,6 +701,7 @@ export class RulesController {
     this.identityWait?.reject(new Error("rules_reload_required"));
     this.identityWait = null;
     this.identity = null;
+    this.progress = null;
     this.clearTimeout();
     const old = this.worker;
     this.worker = null;

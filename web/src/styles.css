@@ -108,6 +108,13 @@ body:has(.app.room) { background: var(--scene-bg), var(--bg); background-size: c
 .share-mini { flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: .5rem; margin-left: auto; order: 3; }
 .share-mini canvas { width: 2.6rem; height: 2.6rem; }
 .share-mini button { font-size: .75rem; padding: .4rem .55rem; }
+.load-timings { overflow-wrap: anywhere; }
+.app.host { max-width: 48rem; margin-inline: auto; align-content: center; padding: clamp(1rem, 4vw, 3rem); }
+.host-panel { justify-items: center; text-align: center; }
+.host-qr { width: min(100%, 60vh, 30rem); height: auto; background: #fff; border-radius: .5rem; image-rendering: pixelated; }
+.host-url { font-size: clamp(1.4rem, 4vw, 2.4rem); color: var(--accent); overflow-wrap: anywhere; }
+.host-choices { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem; }
+.host-choices button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .table { grid-area: table; position: relative; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; padding-bottom: calc(30 * var(--gu)); }
 .photos { position: relative; min-height: 0; min-width: 0; flex: 1; }
 .table-center { min-width: 0; min-height: 0; text-align: center; display: flex; flex-direction: column; justify-content: center; gap: .5rem; }

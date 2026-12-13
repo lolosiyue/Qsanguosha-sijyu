@@ -57,6 +57,14 @@ type Listener = () => void;
 // The native rules runtime observes exact transport bytes in arrival order.
 export type FrameSink = (generation: number, outgoing: boolean, frame: string) => void;
 
+// A rules provider's answer to a Hello whose content is not loaded yet: the session
+// drops that socket, awaits load() with none open, and connects once more.
+export class RulesReopen {
+  constructor(readonly load: () => Promise<void>) {}
+}
+
+export type RulesProvider = (session: LiveSession, hello?: JsonObject) => Promise<JsonObject | RulesReopen | null>;
+
 export class LiveSession {
   readonly state = new ClientGameState();
   generation = 0;
@@ -80,7 +88,9 @@ export class LiveSession {
   private submitting: ActiveInteraction | null = null;
   private tableBackground: string | null = null;
   private rulesBundle: JsonObject | null = null;
-  private rulesProvider: ((session: LiveSession, hello?: JsonObject) => Promise<JsonObject | null>) | null = null;
+  private rulesProvider: RulesProvider | null = null;
+  private reopened = false;
+  private startedAt = 0;
   private frameSink: FrameSink | null = null;
   private focusDeadline: number | null = null;
   private focusCommand = Command.MOVE_FOCUS as number;
@@ -103,7 +113,7 @@ export class LiveSession {
     this.frameSink = sink;
   }
 
-  setRulesProvider(provider: (session: LiveSession, hello?: JsonObject) => Promise<JsonObject | null>): void {
+  setRulesProvider(provider: RulesProvider): void {
     this.rulesProvider = provider;
   }
 
@@ -185,6 +195,10 @@ export class LiveSession {
 
   get synchronizing(): boolean { return this.syncActive; }
   get isLocal(): boolean { return this.local; }
+  /** True once this connect() has reopened its socket to load rules content. */
+  get contentReopened(): boolean { return this.reopened; }
+  /** performance.now() of the latest connect(). */
+  get connectStartedAt(): number { return this.startedAt; }
 
   onChange(listener: Listener): () => void {
     this.listeners.add(listener);
@@ -196,9 +210,9 @@ export class LiveSession {
       listener();
   }
 
-  connect(options: SessionOptions): void {
-    this.disconnect();
-    this.local = options.local === true;
+  // Everything scoped to one transport. A content reopen keeps the generation and
+  // the connection values; connect() resets those separately.
+  private resetSocketState(): void {
     this.outgoing = { value: 0n };
     this.lastIncoming = 0n;
     this.signupId = "";
@@ -206,11 +220,21 @@ export class LiveSession {
     this.syncId = "";
     this.transportClosed = false;
     this.nativeCaughtUp = true;
-    this.tableBackground = null;
+    this.deferredTransport = [];
+    this.submitting = null;
+    this.focusDeadline = null;
     this.phase = "connecting";
     this.error = "";
-    this.interaction = null;
-    this.interactionError = "";
+    this.clearInteraction();
+  }
+
+  connect(options: SessionOptions): void {
+    this.disconnect();
+    this.local = options.local === true;
+    this.reopened = false;
+    this.startedAt = performance.now();
+    this.resetSocketState();
+    this.tableBackground = null;
     this.state.reset();
     this.state.setConnectionValue("ws_url", options.wsUrl);
     this.state.setConnectionValue("screen_name", options.screenName);
@@ -259,6 +283,22 @@ export class LiveSession {
       this.transportEnded(socket, "连接已关闭");
     }));
     this.notify();
+  }
+
+  // The server's signup window starts at Hello, so content loads with no socket open
+  // and only the second Hello signs up. The generation stays: the rules Worker is
+  // bound to it. Detaching first makes the old socket's close/error events stale.
+  private async reopenSocket(options: SessionOptions, generation: number, reopen: RulesReopen): Promise<void> {
+    if (this.reopened) throw new Error("rules_reload_required");
+    this.reopened = true;
+    const socket = this.socket;
+    this.socket = null;
+    socket?.close();
+    this.resetSocketState();
+    this.notify();
+    await reopen.load();
+    if (generation === this.generation && this.phase === "connecting" && !this.socket)
+      this.openSocket(options);
   }
 
   disconnect(): void {
@@ -405,6 +445,7 @@ export class LiveSession {
         return this.rulesProvider(this, message.payload);
       }).then(identity => {
         if (generation !== this.generation || this.phase !== "hello") return;
+        if (identity instanceof RulesReopen) return this.reopenSocket(options, generation, identity);
         const compatibility = rulesCompatibilityError(message.payload.rules_bundle, identity);
         if (compatibility) throw new Error(compatibility);
         this.rulesBundle = identity;
@@ -580,12 +621,19 @@ export class LiveSession {
 }
 
 
+let defaultWsPort = 9528;
+
+/** A party host announces its WebSocket port; an explicit ?ws= still wins. */
+export function setDefaultWsPort(port: number): void {
+  defaultWsPort = port;
+}
+
 export function defaultWsUrl(search = window.location.search): string {
   const query = new URLSearchParams(search).get("ws");
   if (query)
     return query;
   const host = window.location.hostname || "127.0.0.1";
-  return `ws://${host}:9528`;
+  return `ws://${host}:${defaultWsPort}`;
 }
 
 export function parseRoute(pathname = window.location.pathname): {

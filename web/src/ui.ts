@@ -1,5 +1,6 @@
 import { Command, asBool, asNumberList, asString, asStringList } from "./protocol";
-import { LiveSession, defaultWsUrl, parseRoute } from "./session";
+import { LiveSession, defaultWsUrl, parseRoute, setDefaultWsPort } from "./session";
+import type { PartyInfo } from "./party";
 import { RulesController } from "./rules-client";
 import { tr } from "./i18n";
 import {
@@ -9,7 +10,7 @@ import {
 } from "./backdrop";
 import { assetImg, fullskinUrls } from "./assets";
 import { cardLabel } from "./ui-cards";
-import { connectForm, sharePanel, waitingRoom } from "./ui-connect";
+import { connectForm, connectProgressText, sharePanel, waitingRoom } from "./ui-connect";
 import { el } from "./ui-dom";
 import { dashboardView, logView, tableView } from "./ui-room";
 import { interactionView } from "./ui-interaction";
@@ -25,6 +26,7 @@ let soloAvailable = false;
 let localWaitingGeneration = -1;
 let disposeBoardLayout = () => {};
 let countdownInterval: ReturnType<typeof setInterval> | undefined;
+let progressInterval: ReturnType<typeof setInterval> | undefined;
 
 const ui: UiState = {
   name: localStorage.getItem("qsan-name") || "web-player",
@@ -199,6 +201,11 @@ function finishRender(shell: HTMLElement, focus: FocusSnapshot | null): void {
     update();
     countdownInterval = setInterval(update, 250);
   }
+  const progress = shell.querySelector<HTMLElement>(".connect-progress");
+  if (progress) {
+    // Worker progress does not re-render: rewriting one line keeps form focus and input.
+    progressInterval = setInterval(() => { progress.textContent = connectProgressText(bind); }, 250);
+  }
   restoreFocus(focus);
 }
 
@@ -335,6 +342,7 @@ export function render(): void {
   disposeBoardLayout();
   disposeBoardLayout = () => {};
   clearInterval(countdownInterval);
+  clearInterval(progressInterval);
   const request = `${session.generation}:${session.interaction?.messageId ?? ""}`;
   if (request !== selectionRequest) {
     selectionRequest = request;
@@ -410,7 +418,11 @@ export function render(): void {
   finishRender(shell, focus);
 }
 
-export function start(): void {
+export function start(party: PartyInfo | null = null): void {
+  if (party) {
+    setDefaultWsPort(party.ws_port);
+    ui.ws = defaultWsUrl();
+  }
   let frame = 0;
   session.onChange(() => {
     if (frame)
@@ -427,6 +439,7 @@ export function start(): void {
   window.addEventListener("pagehide", (event) => {
     disposeBoardLayout();
     clearInterval(countdownInterval);
+    clearInterval(progressInterval);
     solo.terminate();
     // A back/forward-cache restoration resumes this same controller instance.
     if (!event.persisted)
