@@ -463,6 +463,23 @@ bool validateBundleSources(const ReplayDiagnosticExportRequest &request,
             return false;
         }
     }
+
+    // History pages are content-addressed: <sha256>.json directly inside history/.
+    static const QRegularExpression chunkNamePattern(
+        QStringLiteral("^[0-9a-f]{64}\\.json$"));
+    const QString historyDir = QDir(snapshotDir).filePath(QStringLiteral("history"));
+    for (const QString &chunkPath : request.historyChunkPaths) {
+        const QFileInfo chunkInfo(chunkPath);
+        const QString resolvedChunkDir = QFileInfo(
+            chunkInfo.canonicalFilePath()).absolutePath();
+        if (!chunkInfo.exists() || !chunkInfo.isFile() || chunkInfo.isSymLink()
+            || !chunkNamePattern.match(chunkInfo.fileName()).hasMatch()
+            || !pathsReferToSameFile(resolvedChunkDir, historyDir)) {
+            if (error)
+                *error = QStringLiteral("History chunk source is outside the Replay sidecar or has an invalid filename");
+            return false;
+        }
+    }
     return true;
 }
 }
@@ -530,6 +547,7 @@ ReplayDiagnosticExportResult ReplayDiagnosticExporter::exportBundle(
 
     QStringList sourcePaths{request.replayPath, request.manifestPath};
     sourcePaths.append(request.snapshotPaths);
+    sourcePaths.append(request.historyChunkPaths);
     for (const QString &sourcePath : sourcePaths) {
         if (pathsReferToSameFile(outputPath, sourcePath)) {
             result.error = QStringLiteral("Bundle output must not overwrite a source file");
@@ -573,6 +591,18 @@ ReplayDiagnosticExportResult ReplayDiagnosticExporter::exportBundle(
         }
         snapshotNames.insert(name);
         if (!addFile(QStringLiteral("replay.snapshots/") + name, snapshotPath))
+            return result;
+    }
+
+    QSet<QString> chunkNames;
+    for (const QString &chunkPath : request.historyChunkPaths) {
+        const QString name = QFileInfo(chunkPath).fileName();
+        if (name.isEmpty() || chunkNames.contains(name)) {
+            result.error = QStringLiteral("Duplicate or invalid history chunk filename");
+            return result;
+        }
+        chunkNames.insert(name);
+        if (!addFile(QStringLiteral("replay.snapshots/history/") + name, chunkPath))
             return result;
     }
 

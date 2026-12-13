@@ -373,28 +373,11 @@ void Replayer::loadSnapshots()
             return;
         }
 
-        GameSnapshot *snapshot = new GameSnapshot(this);
-        if (!snapshot->load(dir.filePath(file)) || !snapshot->isEligible()
-            || snapshot->getTurnSerial() != turnSerial) {
-            delete snapshot;
-            return;
-        }
-        const GlobalSnapshot state = snapshot->getState();
-        int expectedPlayerTurnCount = 1;
-        bool currentPlayerFound = false;
-        for (const PlayerSnapshot &player : state.players) {
-            if (player.objectName != state.currentPlayer)
-                continue;
-            expectedPlayerTurnCount = player.marks.value(
-                QStringLiteral("Global_TurnCount"), 0) + 1;
-            currentPlayerFound = true;
-            break;
-        }
-        if (!currentPlayerFound || state.currentPlayer != playerName
-            || expectedPlayerTurnCount != playerTurnCount) {
-            delete snapshot;
-            return;
-        }
+        // Opening a replay only proves the file is the one the manifest lists. The
+        // snapshot is parsed and checked against its node (turn serial, current
+        // player, player turn count) when a takeover asks for it: getSnapshot()
+        // does that, and so do the two validations before the takeover Room exists.
+        // Loading every node here made opening a long replay quadratic.
         VerifiedSnapshot verified;
         verified.path = dir.filePath(file);
         verified.sha256 = expectedHash;
@@ -402,7 +385,6 @@ void Replayer::loadSnapshots()
         verified.playerName = playerName;
         verified.playerTurnCount = playerTurnCount;
         verifiedSnapshots.append(verified);
-        delete snapshot;
     }
 
     // Every manifest entry must identify exactly one replay node.  Silently

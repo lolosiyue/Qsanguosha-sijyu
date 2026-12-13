@@ -2,6 +2,10 @@
 
 結算歷史供伺服器規則腳本查詢。資料與查詢契約由 [ResolutionHistoryService](../src/core/resolution-history.h) 定義，Lua 入口為 [Room::queryHistoryFacts](../src/server/room.cpp) 等封裝及 [SWIG 綁定](../swig/resolution-history.i)。
 
+開局移牌會連續產生大量技能事件。記錄器保留每次呼叫的身分、父事件與結果，按連續事件編號建立位置索引，遇到 fact 編號即開始新一段。尚無回合、輪次或階段時，對應範圍為 0。查詢 0 仍逐筆核對原始值，可先用其他條件縮小候選。最新的一頁與快照共用，寫入時分離，換頁後沿用原有的分頁樹。快照格式與游標不變。
+
+記憶體內以小型索引保存事件種類和終止結果，活動中的事件保留空字串與 null 字串的差別。索引只對應既有字串集合。匯入時先檢查種類、狀態與結果的合法組合，查詢與寫檔使用原字串。
+
 ## 驗收分支報告
 
 `tools/autotest/skill_branch_report.py` 的 `evaluate_branches(history_documents, specification)` 以實際匯出的 ResolutionHistory V2 文件，逐 room／generation 評估人工審核的技能分支規格。它只作報告，不推導技能語意，也不執行遊戲。規格必須提供 `reviewed: true` 和 `spec_source`，指出已核對的技能規則來源；未審核或格式錯誤回報 `UNKNOWN`。

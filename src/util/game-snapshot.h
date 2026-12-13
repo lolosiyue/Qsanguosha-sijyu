@@ -20,6 +20,10 @@ namespace GameSnapshotTags {
 // recorded as the single-key marker {"__player": "<objectName>"}, and restore resolves
 // the runtime pointer back by name (takeover-scenario.cpp).
 inline constexpr char PlayerRefKey[] = "__player";
+// A CardUseStruct that is kept in the room tag UseHistory<id> of a delayed trick waiting in
+// a judging area is recorded as the single-key envelope {"__cardUse": {...}}; see
+// CardUseSnapshot.
+inline constexpr char CardUseKey[] = "__cardUse";
 }
 
 // A distinct on-disk contract. Legacy partial snapshots must never be used
@@ -56,6 +60,45 @@ struct SkillInstanceSnapshot
 
     QVariantMap serialize() const;
     static SkillInstanceSnapshot deserialize(const QVariantMap &map);
+};
+
+// The use of a physical delayed trick, as plain values. Players are snapshot objectNames;
+// the card id is the numeric suffix of the UseHistory<id> tag key, so it is not stored.
+// Takeover rebuilds the CardUseStruct from it (takeover-scenario.cpp).
+struct CardUseSnapshot
+{
+    // Which object the struct's card pointer was: the room's wrapper or its inner card.
+    QString cardPart;
+    QString from;
+    QStringList to;
+    QString who;
+    bool ownerUse = true;
+    bool addHistory = true;
+    bool handcard = false;
+    bool validateTargets = false;
+    // Entries are either a "_" token such as _ALL_TARGETS or a player objectName.
+    QStringList nullified;
+    QStringList noRespond;
+    QStringList noOffset;
+    int extraUse = 0;
+    bool bypassCost = false;
+    bool skipEffect = false;
+    bool finished = false;
+    QString revealHistoryKey;
+    qint64 revealEventId = 0;
+
+    // serialize() returns the {"__cardUse": {...}} envelope that deserialize() reads.
+    QVariantMap serialize() const;
+    // Strict: exact key set, exact types and bounded sizes. Numbers read back from JSON
+    // may be integral doubles or qlonglongs, and string lists may be QVariantLists.
+    static bool deserialize(const QVariant &envelope, CardUseSnapshot *out);
+    static bool isEnvelope(const QVariant &value);
+    // The physical card id of a UseHistory<id> tag key; the suffix must be the canonical
+    // decimal id of a card that exists.
+    static bool cardIdFromTagKey(const QString &key, int *cardId);
+
+    bool operator==(const CardUseSnapshot &other) const;
+    bool operator!=(const CardUseSnapshot &other) const { return !(*this == other); }
 };
 
 struct CardSnapshot
@@ -177,8 +220,20 @@ public:
     explicit GameSnapshot(const QString &filepath, QObject *parent = nullptr);
 
     enum class SaveMode { PlatformDefault, Buffered, Streaming };
-    bool save(const QString &filepath, SaveMode mode = SaveMode::PlatformDefault);
+    // With a store the snapshot streams and keeps the resolution history out of
+    // line as <snapshot folder>/history/<sha256>.json (history version 3), and
+    // chunks lists every page file the save referenced or created, also when the
+    // save fails. Without one the history stays inline (version 2).
+    bool save(const QString &filepath, SaveMode mode = SaveMode::PlatformDefault,
+              ResolutionHistoryChunkStore *store = nullptr,
+              QList<ResolutionHistoryChunkRef> *chunks = nullptr);
+    // load() reads the chunk files of a version 3 history from the history/
+    // folder next to the snapshot and verifies them against their file names.
     bool load(const QString &filepath, const QByteArray &expectedSha256 = QByteArray());
+    // Names of the history chunk files one snapshot file refers to, without
+    // loading or validating the snapshot itself.
+    static bool readHistoryChunkNames(const QString &snapshotPath, QStringList *fileNames,
+                                      QString *error = nullptr);
 
     GlobalSnapshot getState() const;
     void setState(const GlobalSnapshot &state);

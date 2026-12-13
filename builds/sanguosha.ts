@@ -8767,6 +8767,10 @@ diagnostics.json：%3
         <source>Save replay record</source>
         <translation>保存录像</translation>
     </message>
+    <message>
+        <source>This turn&apos;s takeover snapshot could not be loaded.</source>
+        <translation>无法载入这一回合的接管快照。</translation>
+    </message>
 </context>
 <context>
     <name>RoomScene</name>

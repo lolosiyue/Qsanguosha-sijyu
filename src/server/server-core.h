@@ -18,6 +18,7 @@ class ServerPlayer;
 class RecordBuffer;
 class BanIpDialog;
 class ServerConnectionContext;
+class GameSnapshotService;
 namespace QSanProtocol { struct SignupRequestPayload; }
 
 class Server : public QObject
@@ -85,6 +86,16 @@ public:
     bool prepareInitialRoomAsync(QString *error = nullptr);
     void setNextGameSessionConfig(const GameSessionConfig &config);
     void signupPlayer(ServerPlayer *player);
+    // Replay snapshot sessions, addressed by player object name. A session outlives its
+    // Room (a Room is retired as soon as its game ends), so the result window and the
+    // GUI auto-save can still write the takeover manifest afterwards. Registration comes
+    // from the Room thread, lookup from the GUI thread; both use a private mutex and
+    // never touch the unsynchronized `players` hash. Only the newest few are kept.
+    void registerReplaySession(const QStringList &playerObjectNames,
+                               const QSharedPointer<GameSnapshotService> &session);
+    // The newest session registered for that player, or an empty pointer.
+    QSharedPointer<const GameSnapshotService> replaySessionForPlayer(
+        const QString &playerObjectName) const;
     void checkUpnpAndListServer();
     void startHeadlessGame();
     void startTestGame(const QString &scenarioFile, bool headless);
@@ -124,6 +135,13 @@ private:
     QHash<QString, ServerPlayer *> players;
     QSet<QString> addresses;
     QMultiHash<QString, QString> name2objname;
+    struct ReplaySessionEntry {
+        QSet<QString> playerObjectNames;
+        QSharedPointer<GameSnapshotService> session;
+    };
+    static const int MaxReplaySessions = 8;
+    mutable QMutex m_replaySessionMutex;
+    QList<ReplaySessionEntry> m_replaySessions;
     // Screen names claimed by connections that have signed up but whose game
     // has not started yet; dropped again when the connection goes away.
     QHash<ClientSocket *, QString> m_lobbyScreenNames;

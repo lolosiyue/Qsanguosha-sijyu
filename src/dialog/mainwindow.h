@@ -86,6 +86,9 @@ public:
 #ifdef QSAN_XP_LEGACY
     LocalServerController *localServerController() const { return localServer; }
 #endif
+    // The in-process server this window started (null when none is running). The
+    // replay controller uses it to reach the local game's snapshot session.
+    Server *localGameServer() const { return server; }
 
     // Observation point for the Linux GUI M1 startup smoke. The HomeScene load
     // result is MainWindow state itself; exposing it here saves tests from duplicating the startup flow.
