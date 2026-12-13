@@ -243,7 +243,6 @@ public:
         slash->setSkillName(objectName());
         return slash;
     }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
     bool pay(Room *room, SkillContext &ctx, const ActiveSkillRequest &) const override
     {
         ServerPlayer *liubei = ctx.invoker;
@@ -1802,7 +1801,6 @@ public:
     {
         return cardSelectionFeasible(request);
     }
-    QString historyKey(const ActiveSkillRequest &) const override { return "ArcheryAttack"; }
 };
 
 class OLLuanji : public TriggerSkillV2
@@ -3870,7 +3868,6 @@ class OLChangbiaoVS : public ViewAsSkillV2
 public:
     OLChangbiaoVS() : ViewAsSkillV2("olchangbiao", 999) { setPhaseName("Play"); }
     LimitScope getLimitScope() const override { return Limit_Phase; }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
     bool canActivate(const ActiveSkillRequest &request) const override
     {
         return request.initiator && request.reason == CardUseStruct::CARD_USE_REASON_PLAY && Slash::IsAvailable(request.initiator);
@@ -5877,7 +5874,6 @@ public:
         card->setSkillName(objectName());
         return card;
     }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Analeptic"; }
     bool pay(Room *, SkillContext &ctx, const ActiveSkillRequest &) const override
     {
         return ctx.initiator && ctx.initiator->isAlive() && ctx.initiator->faceUp();
@@ -7694,7 +7690,6 @@ class OLFuhunVS : public ViewAsSkillV2
 {
 public:
     OLFuhunVS() : ViewAsSkillV2("olfuhun", 2) { response_or_use = true; response_pattern = "slash"; }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
     bool canActivate(const ActiveSkillRequest &request) const override
     {
         if (!request.initiator) return false;

@@ -1679,7 +1679,6 @@ public:
         return slash;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
 };
 
 
@@ -3375,7 +3374,6 @@ public:
         return shortage;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "SupplyShortage"; }
 };
 
 class HSixDragonsSkill : public DistanceSkillV2

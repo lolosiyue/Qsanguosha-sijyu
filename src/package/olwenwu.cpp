@@ -2606,7 +2606,6 @@ class TousuiVs : public ViewAsSkillV2
 {
 public:
     TousuiVs() : ViewAsSkillV2("tousui", 999) { response_or_use = true; }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
     bool canActivate(const ActiveSkillRequest &request) const override
     {
         if (!request.initiator) return false;
@@ -3553,7 +3552,6 @@ public:
         delete card;
         return valid;
     }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Chuqibuyi"; }
 };
 
 class JinPozhu : public TriggerSkillV2

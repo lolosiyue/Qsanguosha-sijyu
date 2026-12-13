@@ -137,7 +137,6 @@ public:
     }
 
     // Conversion still consumes the normal Slash quota/history, not a separate fan use.
-    QString historyKey(const ActiveSkillRequest &) const override { return "FireSlash"; }
 };
 
 class FanSkill : public WeaponSkillV2

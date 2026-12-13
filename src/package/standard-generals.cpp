@@ -1393,7 +1393,6 @@ public:
         return canSelectCard(selection, Sanguosha->getCard(request.selectedCardIds.first()));
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Jink"; }
 
     const Card *createCard(const ActiveSkillRequest &request) const override
     {
@@ -5595,7 +5594,6 @@ public:
         selection.selectedCardIds.clear();
         return canSelectCard(selection, Sanguosha->getCard(request.selectedCardIds.first()));
     }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Indulgence"; }
     const Card *createCard(const ActiveSkillRequest &request) const override
     {
         if (!cardSelectionFeasible(request)) return nullptr;

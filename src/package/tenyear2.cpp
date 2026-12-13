@@ -29662,7 +29662,6 @@ public:
 		slash->setSkillName(objectName());
 		return slash;
 	}
-	QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
 };
 
 class TenyearJueProhibit : public ProhibitSkillV2

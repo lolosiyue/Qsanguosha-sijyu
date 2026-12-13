@@ -730,7 +730,6 @@ public:
         }
         return true;
     }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
 };
 
 static bool lianliHelperMatches(const Player *holder, const QString &skill, int id, const QVariantMap &pair)

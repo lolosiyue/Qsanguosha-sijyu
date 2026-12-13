@@ -3347,7 +3347,6 @@ public:
 		return peach;
 	}
 
-	QString historyKey(const ActiveSkillRequest &) const override { return "Peach"; }
 
 	bool pay(Room *, SkillContext &ctx, const ActiveSkillRequest &) const override
 	{
@@ -4750,7 +4749,6 @@ public:
 		if (!canActivate(request) || !cardSelectionFeasible(request)) return nullptr;
 		Slash *slash = new Slash(Card::NoSuit, 0); slash->setSkillName(objectName()); return slash;
 	}
-	QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
 };
 
 class Cihuai : public TriggerSkillV2
@@ -16398,7 +16396,6 @@ public:
 		return card;
 	}
 
-	QString historyKey(const ActiveSkillRequest &) const override { return "SavageAssault"; }
 };
 
 class SecondMansi : public TriggerSkillV2
@@ -18565,7 +18562,6 @@ public:
 		FireAttack *card = new FireAttack(material->getSuit(), material->getNumber());
 		card->addSubcard(material); card->setSkillName(objectName()); return card;
 	}
-	QString historyKey(const ActiveSkillRequest &) const override { return "FireAttack"; }
 };
 
 JianjieLianhuanCard::JianjieLianhuanCard()
@@ -18603,7 +18599,6 @@ public:
 		IronChain *card = new IronChain(material->getSuit(), material->getNumber());
 		card->addSubcard(material); card->setSkillName(objectName()); return card;
 	}
-	QString historyKey(const ActiveSkillRequest &) const override { return "IronChain"; }
 };
 
 void JianjieYeyanCard::damage(ServerPlayer*shenzhouyu, ServerPlayer*target, int point) const

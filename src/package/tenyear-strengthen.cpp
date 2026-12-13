@@ -2199,7 +2199,6 @@ public:
         ActiveSkillRequest selection = request; selection.selectedCardIds.clear();
         return canSelectCard(selection, Sanguosha->getCard(request.selectedCardIds.first()));
     }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Nullification"; }
     const Card *createCard(const ActiveSkillRequest &request) const override
     {
         if (!cardSelectionFeasible(request)) return nullptr;

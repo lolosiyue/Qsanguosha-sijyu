@@ -1530,7 +1530,6 @@ public:
         return analeptic;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Analeptic"; }
 };
 
 class ThSibao : public TriggerSkillV2
@@ -2300,7 +2299,6 @@ public:
         return card;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "FireAttack"; }
 };
 
 // The color rule for discarding is in FireAttack::onEffect (maneuvering.cpp).

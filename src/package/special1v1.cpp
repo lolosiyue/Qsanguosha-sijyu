@@ -174,7 +174,6 @@ public:
         return jink;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Jink"; }
     bool canActivate(const ActiveSkillRequest &request) const override
     {
         return request.initiator && request.reason != CardUseStruct::CARD_USE_REASON_PLAY
@@ -1126,7 +1125,6 @@ public:
         slash->setSkillName(objectName());
         return slash;
     }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
 };
 
 class Niluan : public TriggerSkillV2

@@ -535,7 +535,6 @@ public:
 		prefix.selectedCardIds.clear();
 		return canSelectCard(prefix, Sanguosha->getCard(request.selectedCardIds.first()));
 	}
-	QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
 	const Card *createCard(const ActiveSkillRequest &request) const override
 	{
 		if (!cardSelectionFeasible(request)) return nullptr;
@@ -4745,7 +4744,6 @@ public:
 	}
 
 	bool willThrowSelectedCards() const override { return false; }
-	QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
 };
 
 class YHShanhai : public TriggerSkillV2

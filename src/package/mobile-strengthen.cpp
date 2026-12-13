@@ -669,7 +669,6 @@ class MobileShuangxiongVS : public ViewAsSkillV2
 {
 public:
     MobileShuangxiongVS() : ViewAsSkillV2("mobileshuangxiong",1) { setResponseOrUse(true); }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Duel"; }
     bool canActivate(const ActiveSkillRequest &request) const override
     {
         return request.initiator && request.activationRef.isValid() && request.reason == CardUseStruct::CARD_USE_REASON_PLAY
@@ -791,7 +790,6 @@ class MobileLuanjiVS : public ViewAsSkillV2
 public:
     MobileLuanjiVS() : ViewAsSkillV2("mobileluanji", 2) { response_or_use = true; }
     LimitScope getLimitScope() const override { return Limit_Custom; }
-    QString historyKey(const ActiveSkillRequest &) const override { return "ArcheryAttack"; }
     QStringList usedSuits(const Player *actor, const SkillInstanceRef &ref) const
     {
         if (!actor || !ref.isValid()) return {};
@@ -1310,7 +1308,6 @@ public:
     {
         response_or_use = true;
     }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Analeptic"; }
     bool canActivate(const ActiveSkillRequest &request) const override
     {
         if (!request.initiator) return false;
@@ -2678,7 +2675,6 @@ class MobileJiushiVS : public ViewAsSkillV2
 {
 public:
     MobileJiushiVS() : ViewAsSkillV2("mobilejiushi") { response_or_use = true; }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Analeptic"; }
     bool canActivate(const ActiveSkillRequest &request) const override
     {
         if (!request.initiator || !request.initiator->faceUp()) return false;

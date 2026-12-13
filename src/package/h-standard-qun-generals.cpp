@@ -82,7 +82,6 @@ public:
         card->setShowSkill(objectName());
         return card;
     }
-    QString historyKey(const ActiveSkillRequest &) const override { return "ArcheryAttack"; }
     LimitScope getLimitScope() const override { return Limit_Custom; }
     bool checkCustomUsage(const SkillContext &ctx) const override
     {

@@ -354,7 +354,6 @@ public:
         return aa;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "ArcheryAttack"; }
 };
 
 class Xueyi : public TriggerSkillV2
@@ -442,7 +441,6 @@ public:
         duel->setSkillName("_shuangxiong");
         return duel;
     }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Duel"; }
 };
 
 class Shuangxiong : public TriggerSkillV2
@@ -604,7 +602,6 @@ public:
         return canSelectCard(selection, Sanguosha->getCard(request.selectedCardIds.first()));
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "IronChain"; }
 
     const Card *createCard(const ActiveSkillRequest &request) const override
     {
@@ -710,7 +707,6 @@ public:
         return canSelectCard(selection, Sanguosha->getCard(request.selectedCardIds.first()));
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "FireAttack"; }
 
     const Card *createCard(const ActiveSkillRequest &request) const override
     {
@@ -805,7 +801,6 @@ public:
         return canSelectCard(selection, Sanguosha->getCard(request.selectedCardIds.first()));
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Nullification"; }
 
     const Card *createCard(const ActiveSkillRequest &request) const override
     {

@@ -547,7 +547,6 @@ public:
         ActiveSkillRequest prefix = request; prefix.selectedCardIds.clear();
         return canSelectCard(prefix, Sanguosha->getCard(request.selectedCardIds.first()));
     }
-    QString historyKey(const ActiveSkillRequest &) const override { return "KeyTrick"; }
     const Card *createCard(const ActiveSkillRequest &request) const override
     {
         if (!cardSelectionFeasible(request)) return nullptr;
@@ -2017,7 +2016,6 @@ public:
     {
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
 
     bool canActivate(const ActiveSkillRequest &request) const override
     {
@@ -2172,7 +2170,6 @@ public:
         response_pattern = "@@youjiao";
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "KeyTrick"; }
 
     bool canActivate(const ActiveSkillRequest &request) const override
     {
@@ -4337,7 +4334,6 @@ class Paojivs : public ViewAsSkillV2
 public:
     Paojivs() : ViewAsSkillV2("paoji", 1) { setPhaseName("Play"); }
     LimitScope getLimitScope() const override { return Limit_Phase; }
-    QString historyKey(const ActiveSkillRequest &) const override { return "ThunderSlash"; }
     bool canActivate(const ActiveSkillRequest &request) const override
     { return request.initiator && request.reason == CardUseStruct::CARD_USE_REASON_PLAY && !request.initiator->isKongcheng(); }
     bool canSelectCard(const ActiveSkillRequest &request, const Card *card) const override

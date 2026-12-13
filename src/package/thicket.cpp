@@ -176,7 +176,6 @@ public:
         return shortage;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "SupplyShortage"; }
 };
 
 class DuanliangTargetMod : public TargetModSkillV2
@@ -1051,7 +1050,6 @@ public:
         return analeptic;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Analeptic"; }
 };
 
 class Roulin : public TriggerSkillV2
