@@ -1,0 +1,184 @@
+{
+  "schemaVersion": 1,
+  "packageID": "table_companion",
+  "id": "table_companion_hero",
+  "name": "無名旅人",
+  "description": "起始能力只增加手牌上限。依本人在正式對局的進攻、防守和救援選擇累積成長。",
+  "version": "1.0.0",
+  "kingdom": "qun",
+  "gender": "female",
+  "maxHP": 4,
+  "startHP": 4,
+  "armor": 0,
+  "implementation": "data",
+  "startSkills": [
+    "table_companion_hero_base"
+  ],
+  "skills": [
+    {
+      "id": "table_companion_hero_base",
+      "name": "整備",
+      "description": "鎖定技，你的手牌上限＋1。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "maxcards",
+          "operation": "increase_hand_limit",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "table_companion_hero_advance",
+      "name": "乘勢",
+      "description": "鎖定技，當你造成傷害後，你摸一張牌。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "trigger",
+          "operation": "draw_after_damage",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "table_companion_hero_initiative",
+      "name": "先行",
+      "description": "出牌階段限一次，你可以摸一張牌。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "active",
+          "operation": "draw_once_at_play",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "table_companion_hero_guard",
+      "name": "應變",
+      "description": "鎖定技，當你完成打出牌的響應後，你摸一張牌。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "trigger",
+          "operation": "draw_after_response",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "table_companion_hero_hold",
+      "name": "備守",
+      "description": "鎖定技，你的手牌上限＋2。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "maxcards",
+          "operation": "increase_hand_limit",
+          "amount": 2
+        }
+      ]
+    },
+    {
+      "id": "table_companion_hero_relief",
+      "name": "回援",
+      "description": "鎖定技，當你令其他角色確實回復體力後，你摸一張牌。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "trigger",
+          "operation": "draw_after_other_recover",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "table_companion_hero_steady",
+      "name": "續陣",
+      "description": "鎖定技，當你受到傷害後，你摸一張牌。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "trigger",
+          "operation": "draw_after_damaged",
+          "amount": 1
+        }
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "id": "attack",
+      "name": "進攻",
+      "description": "有合法替代時，你本人選擇對其他角色使用【殺】，並直接造成實際傷害。",
+      "matchThreshold": 2,
+      "criterion": {
+        "action": "slash_use",
+        "timing": "DamageComplete",
+        "factKind": "actual_damage",
+        "minimumAmount": 1,
+        "recipient": "other",
+        "actorCondition": "any"
+      },
+      "choices": [
+        {
+          "skillID": "table_companion_hero_advance",
+          "effectID": "main"
+        },
+        {
+          "skillID": "table_companion_hero_initiative",
+          "effectID": "main"
+        }
+      ]
+    },
+    {
+      "id": "guard",
+      "name": "防守",
+      "description": "有合法替代時，你本人選擇以【閃】響應，並完成本人響應。",
+      "matchThreshold": 2,
+      "criterion": {
+        "action": "jink_response",
+        "timing": "PostCardResponded",
+        "factKind": "respond_card",
+        "minimumAmount": 1,
+        "recipient": "self",
+        "actorCondition": "any"
+      },
+      "choices": [
+        {
+          "skillID": "table_companion_hero_guard",
+          "effectID": "main"
+        },
+        {
+          "skillID": "table_companion_hero_hold",
+          "effectID": "main"
+        }
+      ]
+    },
+    {
+      "id": "aid",
+      "name": "救援",
+      "description": "有合法替代時，你本人選擇向其他角色使用【桃】，並令對方實際回復。",
+      "matchThreshold": 2,
+      "criterion": {
+        "action": "peach_use",
+        "timing": "CardFinished",
+        "factKind": "actual_recover",
+        "minimumAmount": 1,
+        "recipient": "other",
+        "actorCondition": "any"
+      },
+      "choices": [
+        {
+          "skillID": "table_companion_hero_relief",
+          "effectID": "main"
+        },
+        {
+          "skillID": "table_companion_hero_steady",
+          "effectID": "main"
+        }
+      ]
+    }
+  ]
+}

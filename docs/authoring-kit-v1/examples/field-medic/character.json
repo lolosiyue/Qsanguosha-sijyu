@@ -1,0 +1,134 @@
+{
+  "schemaVersion": 1,
+  "packageID": "field_medic",
+  "id": "field_medic_hero",
+  "name": "杜蘅",
+  "description": "軍醫。輕裝跟隨前軍，按本人的用桃和救援取捨選擇成長方向。",
+  "version": "1.0.0",
+  "kingdom": "shu",
+  "gender": "female",
+  "maxHP": 4,
+  "startHP": 4,
+  "armor": 0,
+  "implementation": "data",
+  "startSkills": [
+    "field_medic_hero_pack"
+  ],
+  "skills": [
+    {
+      "id": "field_medic_hero_pack",
+      "name": "藥囊",
+      "description": "鎖定技，你的手牌上限＋1。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "maxcards",
+          "operation": "increase_hand_limit",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "field_medic_hero_wane",
+      "name": "留膏",
+      "description": "鎖定技，當你令自己實際回復體力後，你摸一張牌。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "trigger",
+          "operation": "draw_after_self_recover",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "field_medic_hero_kit",
+      "name": "分裝",
+      "description": "出牌階段限一次，你可以摸一張牌。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "active",
+          "operation": "draw_once_at_play",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "field_medic_hero_aid",
+      "name": "縫創",
+      "description": "鎖定技，當你令其他角色實際回復體力後，你摸一張牌。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "trigger",
+          "operation": "draw_after_other_recover",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "field_medic_hero_stores",
+      "name": "隨軍藥庫",
+      "description": "鎖定技，你的手牌上限＋2。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "maxcards",
+          "operation": "increase_hand_limit",
+          "amount": 2
+        }
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "id": "self_care",
+      "name": "自救行醫",
+      "description": "有合法替代選項時主動對自己使用【桃】，且自己實際回復。",
+      "matchThreshold": 2,
+      "criterion": {
+        "action": "peach_use",
+        "timing": "CardFinished",
+        "factKind": "actual_recover",
+        "minimumAmount": 1,
+        "recipient": "self",
+        "actorCondition": "any"
+      },
+      "choices": [
+        {
+          "skillID": "field_medic_hero_wane",
+          "effectID": "main"
+        },
+        {
+          "skillID": "field_medic_hero_kit",
+          "effectID": "main"
+        }
+      ]
+    },
+    {
+      "id": "rescue",
+      "name": "陣前急救",
+      "description": "自身受傷時，求桃中可保留桃或救人。本人選擇對他人使用【桃】，且對方實際回復。",
+      "matchThreshold": 2,
+      "criterion": {
+        "action": "peach_use",
+        "timing": "CardFinished",
+        "factKind": "actual_recover",
+        "minimumAmount": 1,
+        "recipient": "other",
+        "actorCondition": "wounded"
+      },
+      "choices": [
+        {
+          "skillID": "field_medic_hero_aid",
+          "effectID": "main"
+        },
+        {
+          "skillID": "field_medic_hero_stores",
+          "effectID": "main"
+        }
+      ]
+    }
+  ]
+}

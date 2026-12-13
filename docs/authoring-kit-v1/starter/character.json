@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "packageID": "your_general",
+  "id": "your_general_hero",
+  "name": "新角色",
+  "description": "修改角色 ID、文字、技能與成長條件。",
+  "version": "1.0.0",
+  "kingdom": "qun",
+  "gender": "female",
+  "maxHP": 4,
+  "startHP": 4,
+  "armor": 0,
+  "implementation": "data",
+  "startSkills": [
+    "your_general_hero_base"
+  ],
+  "skills": [
+    {
+      "id": "your_general_hero_base",
+      "name": "起始技",
+      "description": "鎖定技，你的手牌上限＋1。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "maxcards",
+          "operation": "increase_hand_limit",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "your_general_hero_choice_a",
+      "name": "獎勵甲",
+      "description": "鎖定技，當你造成傷害後，你摸一張牌。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "trigger",
+          "operation": "draw_after_damage",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "your_general_hero_choice_b",
+      "name": "獎勵乙",
+      "description": "出牌階段限一次，你可以摸一張牌。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "active",
+          "operation": "draw_once_at_play",
+          "amount": 1
+        }
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "id": "first_route",
+      "name": "第一條打法",
+      "description": "由本人選擇使用【殺】並造成傷害。",
+      "matchThreshold": 2,
+      "criterion": {
+        "action": "slash_use",
+        "timing": "DamageComplete",
+        "factKind": "actual_damage",
+        "minimumAmount": 1,
+        "recipient": "other",
+        "actorCondition": "any"
+      },
+      "choices": [
+        {
+          "skillID": "your_general_hero_choice_a",
+          "effectID": "main"
+        },
+        {
+          "skillID": "your_general_hero_choice_b",
+          "effectID": "main"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,401 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "個人成長與證據 v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "binding",
+    "evidence"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profileID",
+        "characterID",
+        "definitionVersion",
+        "verifiedAccount"
+      ],
+      "properties": {
+        "profileID": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "characterID": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,95}$"
+        },
+        "definitionVersion": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+        },
+        "verifiedAccount": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "issuer",
+                "accountID",
+                "verificationRef"
+              ],
+              "properties": {
+                "issuer": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "accountID": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "verificationRef": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/evidence"
+      },
+      "minItems": 0
+    },
+    "candidateRoutes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]{0,95}$"
+      },
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "selections": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/selection"
+      },
+      "minItems": 0
+    }
+  },
+  "$defs": {
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "matchID",
+        "characterID",
+        "matchFinalized",
+        "eligibleMatch",
+        "complete",
+        "decision",
+        "settlement",
+        "fact"
+      ],
+      "properties": {
+        "matchID": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "characterID": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,95}$"
+        },
+        "matchFinalized": {
+          "type": "boolean"
+        },
+        "eligibleMatch": {
+          "type": "boolean"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "decision": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "decisionID",
+            "actorProfileID",
+            "controllerPlayerID",
+            "controlledPlayerID",
+            "startedAsBoundPlayer",
+            "origin",
+            "voluntary",
+            "watermark",
+            "legalOptions",
+            "selectedOptionID",
+            "actorWounded"
+          ],
+          "properties": {
+            "decisionID": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,95}$"
+            },
+            "actorProfileID": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "controllerPlayerID": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,95}$"
+            },
+            "controlledPlayerID": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,95}$"
+            },
+            "startedAsBoundPlayer": {
+              "type": "boolean"
+            },
+            "origin": {
+              "enum": [
+                "human",
+                "ai",
+                "timeout",
+                "random",
+                "forced",
+                "unknown"
+              ]
+            },
+            "voluntary": {
+              "type": "boolean"
+            },
+            "watermark": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "legalOptions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "action",
+                  "targetPlayerID"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]{0,95}$"
+                  },
+                  "action": {
+                    "enum": [
+                      "peach_use",
+                      "slash_use",
+                      "jink_response",
+                      "self_move",
+                      "pass",
+                      "other"
+                    ]
+                  },
+                  "targetPlayerID": {
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9_]{0,95}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              },
+              "minItems": 1
+            },
+            "selectedOptionID": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,95}$"
+            },
+            "actorWounded": {
+              "oneOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "settlement": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "timing",
+            "watermark",
+            "attributionComplete",
+            "causeDecisionID",
+            "causeEventID"
+          ],
+          "properties": {
+            "timing": {
+              "enum": [
+                "CardFinished",
+                "PostCardResponded",
+                "DamageComplete",
+                "CardsMoveOneTime"
+              ]
+            },
+            "watermark": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "attributionComplete": {
+              "type": "boolean"
+            },
+            "causeDecisionID": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,95}$"
+            },
+            "causeEventID": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,95}$"
+            }
+          }
+        },
+        "fact": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "sequence",
+                "causeEventID",
+                "fromPlayerID",
+                "toPlayerID",
+                "amount"
+              ],
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "actual_recover",
+                    "actual_damage",
+                    "move",
+                    "use_card"
+                  ]
+                },
+                "sequence": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "causeEventID": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{0,95}$"
+                },
+                "fromPlayerID": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{0,95}$"
+                },
+                "toPlayerID": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{0,95}$"
+                },
+                "amount": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "sequence",
+                "causeEventID",
+                "fromPlayerID",
+                "responderPlayerID",
+                "amount"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "respond_card"
+                },
+                "sequence": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "causeEventID": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{0,95}$"
+                },
+                "fromPlayerID": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{0,95}$"
+                },
+                "amount": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "responderPlayerID": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{0,95}$"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "selection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "routeID",
+        "actorProfileID",
+        "origin",
+        "presentedSkillIDs",
+        "skillID"
+      ],
+      "properties": {
+        "routeID": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,95}$"
+        },
+        "actorProfileID": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "origin": {
+          "const": "human"
+        },
+        "presentedSkillIDs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,95}$"
+          },
+          "minItems": 2,
+          "maxItems": 5,
+          "uniqueItems": true
+        },
+        "skillID": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,95}$"
+        }
+      }
+    }
+  }
+}

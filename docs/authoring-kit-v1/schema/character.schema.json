@@ -1,0 +1,377 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "自創武將定義 v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "packageID",
+    "id",
+    "name",
+    "description",
+    "version",
+    "kingdom",
+    "gender",
+    "maxHP",
+    "startHP",
+    "armor",
+    "implementation",
+    "startSkills",
+    "skills",
+    "routes"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "packageID": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,95}$"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,95}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "kingdom": {
+      "enum": [
+        "wei",
+        "shu",
+        "wu",
+        "qun"
+      ]
+    },
+    "gender": {
+      "enum": [
+        "male",
+        "female"
+      ]
+    },
+    "maxHP": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 20
+    },
+    "startHP": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 20
+    },
+    "armor": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 20
+    },
+    "implementation": {
+      "enum": [
+        "data",
+        "lua",
+        "hybrid"
+      ]
+    },
+    "startSkills": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]{0,95}$"
+      },
+      "minItems": 1,
+      "maxItems": 4,
+      "uniqueItems": true
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/skill"
+      },
+      "minItems": 3,
+      "maxItems": 24
+    },
+    "routes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/route"
+      },
+      "minItems": 1,
+      "maxItems": 10
+    }
+  },
+  "$defs": {
+    "skill": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "description",
+        "effects"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,95}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "effects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/effect"
+          },
+          "minItems": 1,
+          "maxItems": 6
+        }
+      }
+    },
+    "effect": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "kind",
+            "operation",
+            "amount"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,95}$"
+            },
+            "kind": {
+              "const": "trigger"
+            },
+            "operation": {
+              "enum": [
+                "draw_after_self_recover",
+                "draw_after_other_recover",
+                "draw_after_damaged",
+                "draw_after_damage",
+                "draw_after_response"
+              ]
+            },
+            "amount": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "kind",
+            "operation",
+            "amount"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,95}$"
+            },
+            "kind": {
+              "const": "maxcards"
+            },
+            "operation": {
+              "const": "increase_hand_limit"
+            },
+            "amount": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "kind",
+            "operation",
+            "amount"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,95}$"
+            },
+            "kind": {
+              "const": "active"
+            },
+            "operation": {
+              "const": "draw_once_at_play"
+            },
+            "amount": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "kind",
+            "amount",
+            "implementation"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,95}$"
+            },
+            "kind": {
+              "enum": [
+                "trigger",
+                "maxcards"
+              ]
+            },
+            "amount": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            "implementation": {
+              "const": "lua"
+            }
+          }
+        }
+      ]
+    },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "description",
+        "matchThreshold",
+        "criterion",
+        "choices"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,95}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "matchThreshold": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 50
+        },
+        "criterion": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "timing",
+            "factKind",
+            "minimumAmount",
+            "recipient",
+            "actorCondition"
+          ],
+          "properties": {
+            "action": {
+              "enum": [
+                "peach_use",
+                "slash_use",
+                "jink_response",
+                "self_move"
+              ]
+            },
+            "timing": {
+              "enum": [
+                "CardFinished",
+                "PostCardResponded",
+                "DamageComplete",
+                "CardsMoveOneTime"
+              ]
+            },
+            "factKind": {
+              "enum": [
+                "actual_recover",
+                "actual_damage",
+                "move",
+                "use_card",
+                "respond_card"
+              ]
+            },
+            "minimumAmount": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20
+            },
+            "recipient": {
+              "enum": [
+                "self",
+                "other"
+              ]
+            },
+            "actorCondition": {
+              "enum": [
+                "any",
+                "wounded",
+                "healthy"
+              ]
+            }
+          }
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "skillID",
+              "effectID"
+            ],
+            "properties": {
+              "skillID": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,95}$"
+              },
+              "effectID": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,95}$"
+              }
+            }
+          },
+          "minItems": 2,
+          "maxItems": 5,
+          "uniqueItems": true
+        }
+      }
+    }
+  }
+}
