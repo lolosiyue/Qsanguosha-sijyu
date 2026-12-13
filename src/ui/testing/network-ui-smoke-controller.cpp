@@ -6,6 +6,7 @@
 #include "client.h"
 #include "clientplayer.h"
 #include "clientstruct.h"
+#include "core/client-core.h"
 #include "dashboard.h"
 #include "engine.h"
 #include "local-response-ui-probe.h"
@@ -310,12 +311,24 @@ void NetworkUiSmokeController::onGameStarted()
         return;
     m_gameStarted = true;
     if (!m_generalSelected) {
-        // The general-selection prompt always happens before the game starts; a missing reply record means the UI never answered.
-        failStage(QLatin1String(NetworkUiSmokeReport::StageGeneralSelected),
-            QStringLiteral("the game started without the client replying to a "
-                           "general-selection request"),
-            NetworkUiSmokeReport::GeneralSelectionFailed);
-        return;
+        const bool reconnected = ClientInstance != nullptr
+            && ClientInstance->interactionCore() != nullptr
+            && ClientInstance->interactionCore()->state() != nullptr
+            && ClientInstance->interactionCore()->state()->connectionValue(QStringLiteral("reconnected")).toBool();
+        const QString restoredGeneral = Self ? Self->getGeneralName() : QString();
+        if (reconnected && !restoredGeneral.isEmpty()) {
+            m_generalSelected = true;
+            emitStage(QLatin1String(NetworkUiSmokeReport::StageGeneralSelected), true, QJsonObject{
+                {QStringLiteral("general"), restoredGeneral},
+                {QStringLiteral("reconnected"), true}
+            });
+        } else {
+            failStage(QLatin1String(NetworkUiSmokeReport::StageGeneralSelected),
+                QStringLiteral("the game started without the client replying to a "
+                               "general-selection request"),
+                NetworkUiSmokeReport::GeneralSelectionFailed);
+            return;
+        }
     }
     QJsonObject details;
     details.insert(QStringLiteral("game_mode"), ServerInfo.GameMode);

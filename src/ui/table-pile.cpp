@@ -6,6 +6,33 @@
 #include "effects/effects-policy.h"
 #include "table-decks.h"
 #include <QAbstractAnimation>
+#include <QParallelAnimationGroup>
+
+TablePile::~TablePile()
+{
+	if (m_timer != 0) {
+		killTimer(m_timer);
+		m_timer = 0;
+	}
+
+	QList<QPointer<QParallelAnimationGroup> > fadingGroups;
+	_m_mutex_pileCards.lock();
+	fadingGroups.swap(m_fadingGroups);
+	m_fadingCards.clear();
+	m_visibleCards.clear();
+	m_convertedCards.clear();
+	_m_mutex_pileCards.unlock();
+
+	_stopTrackedMoveGroups();
+	for (const QPointer<QParallelAnimationGroup> &group : fadingGroups) {
+		if (!group)
+			continue;
+		QObject::disconnect(group.data(), nullptr, this, nullptr);
+		QObject::disconnect(group.data(), &QAbstractAnimation::finished, nullptr, nullptr);
+		group->stop();
+		delete group.data();
+	}
+}
 
 QList<CardItem *> TablePile::removeCardItems(const QList<int> &card_ids, Player::Place)
 {
@@ -91,13 +118,30 @@ void TablePile::clear(bool delayRequest)
 void TablePile::resetForManagedSync()
 {
 	QList<CardItem *> oldCards;
+	QList<QPointer<QParallelAnimationGroup> > fadingGroups;
 	_m_mutex_pileCards.lock();
 	oldCards.swap(m_visibleCards);
+	const int visibleCount = int(oldCards.size());
+	const int fadingCount = int(m_fadingCards.size());
 	m_convertedCards.clear();
 	for (const QPointer<CardItem> &fading : m_fadingCards)
 		if (fading) oldCards.append(fading.data());
 	m_fadingCards.clear();
+	fadingGroups.swap(m_fadingGroups);
 	_m_mutex_pileCards.unlock();
+
+	const int moveGroupCount = _trackedMoveGroupCount();
+	qInfo("[TablePile] resetForManagedSync: visible=%d fading=%d fadingGroups=%d moveGroups=%d",
+		visibleCount, fadingCount, int(fadingGroups.size()), moveGroupCount);
+	_stopTrackedMoveGroups();
+	for (const QPointer<QParallelAnimationGroup> &group : fadingGroups) {
+		if (!group)
+			continue;
+		QObject::disconnect(group.data(), nullptr, this, nullptr);
+		QObject::disconnect(group.data(), &QAbstractAnimation::finished, nullptr, nullptr);
+		group->stop();
+		delete group.data();
+	}
 	for (CardItem *item : oldCards) {
 		if (!item) continue;
 		if (QAbstractAnimation *animation = item->getCurrentAnimation(false))
@@ -151,9 +195,7 @@ void TablePile::_fadeOutCardsLocked(const QList<CardItem *> &cards)
 		}
 		// getGoBackAnimation() scales the duration itself; do not scale it a second time here.
 		QAbstractAnimation *fade = toRemove->getGoBackAnimation(true, false, duration);
-		// The group owns the animation; let the card forget it before the group deletes it,
-		// and delete the card only once the fade has played.
-		connect(fade, SIGNAL(destroyed()), toRemove, SLOT(currentAnimationDestroyed()));
+		// CardItem::getGoBackAnimation() connects the fade's destruction to the card.
 		group->addAnimation(fade);
 		connect(group, &QAbstractAnimation::finished, toRemove, &QObject::deleteLater);
 		m_fadingCards.append(toRemove);
@@ -161,12 +203,16 @@ void TablePile::_fadeOutCardsLocked(const QList<CardItem *> &cards)
 	QList<QPointer<CardItem> > batch;
 	foreach (CardItem *card, cards)
 		batch.append(card);
-	connect(group, &QAbstractAnimation::finished, this, [this, batch]() {
+	const QPointer<QParallelAnimationGroup> groupRef(group);
+	connect(group, &QAbstractAnimation::finished, this, [this, groupRef, batch]() {
+		// start() can emit finished synchronously on the GUI thread while the caller holds the mutex.
+		m_fadingGroups.removeAll(groupRef);
 		for (const QPointer<CardItem> &card : batch)
 			m_fadingCards.removeAll(card);
 		emit cardsSettled();
 	});
 	G_EFFECTS.note(VisualEffectsPolicy::AnimationsStarted);
+	m_fadingGroups.append(group);
 	group->start(QAbstractAnimation::DeleteWhenStopped);
 }
 
@@ -283,11 +329,9 @@ void TablePile::adjustCards()
 		return;
 	}
 
-	QParallelAnimationGroup *animation = new QParallelAnimationGroup;
-	foreach(CardItem *card_item, m_visibleCards){
+	QParallelAnimationGroup *animation = new QParallelAnimationGroup(this);
+	foreach (CardItem *card_item, m_visibleCards) {
 		animation->addAnimation(card_item->getGoBackAnimation(true));
 	}
-	connect(animation, SIGNAL(finished()), this, SLOT(onAnimationFinished()));
-	G_EFFECTS.note(VisualEffectsPolicy::AnimationsStarted);
-	animation->start();
+	_startTrackedMoveGroup(animation);
 }

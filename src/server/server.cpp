@@ -8,6 +8,7 @@
 #include "settings.h"
 #include "room.h"
 #include "game-session-controller.h"
+#include "game-snapshot-service.h"
 #include "headless-replay-session.h"
 #include "record-buffer.h"
 #include "runtime-paths.h"
@@ -2793,6 +2794,44 @@ void Server::signupPlayer(ServerPlayer *player)
 {
 	name2objname.insert(player->screenName(), player->objectName());
 	players.insert(player->objectName(), player);
+}
+
+void Server::registerReplaySession(const QStringList &playerObjectNames,
+	const QSharedPointer<GameSnapshotService> &session)
+{
+	if (!session || playerObjectNames.isEmpty())
+		return;
+	// The session outlives its Room: gameOver() retires the Room as soon as the
+	// game ends, but the result window saves the replay (and its takeover
+	// manifest) afterwards. Holding the session here keeps the snapshot files and
+	// the manifest writer reachable until a few newer games have replaced it.
+	// A dropped entry may be the last owner; it is released after unlocking
+	// because the service deletes its unsaved snapshot files when it dies.
+	QList<ReplaySessionEntry> dropped;
+	{
+		QMutexLocker lock(&m_replaySessionMutex);
+		for (int i = m_replaySessions.size() - 1; i >= 0; --i) {
+			if (m_replaySessions.at(i).session == session)
+				dropped << m_replaySessions.takeAt(i);
+		}
+		ReplaySessionEntry entry;
+		entry.playerObjectNames = QSet<QString>(playerObjectNames.cbegin(), playerObjectNames.cend());
+		entry.session = session;
+		m_replaySessions.append(entry);
+		while (m_replaySessions.size() > MaxReplaySessions)
+			dropped << m_replaySessions.takeFirst();
+	}
+}
+
+QSharedPointer<const GameSnapshotService> Server::replaySessionForPlayer(
+	const QString &playerObjectName) const
+{
+	QMutexLocker lock(&m_replaySessionMutex);
+	for (int i = m_replaySessions.size() - 1; i >= 0; --i) {
+		if (m_replaySessions.at(i).playerObjectNames.contains(playerObjectName))
+			return m_replaySessions.at(i).session;
+	}
+	return QSharedPointer<const GameSnapshotService>();
 }
 
 void Server::gameOver()

@@ -1109,7 +1109,7 @@ Room::Room(QObject*parent, const QString&mode, const GameSessionConfig &sessionC
 		*this, *m_runtime, *m_notifier, *m_aiDecisions, *m_cardMovement,
 		static_cast<EventDispatcher &>(*this))),
 	m_cardState(std::make_unique<CardStateService>(*m_notifier)),
-	m_snapshotService(std::make_unique<GameSnapshotService>(*this)),
+	m_snapshotService(QSharedPointer<GameSnapshotService>::create(*this)),
 	m_roster(std::make_unique<RoomRoster>()),
 	m_playerLifecycle(std::make_unique<PlayerLifecycleService>(
 		*this, *m_roster, *m_skillRuntime, *m_cardMovement, *m_notifier,
@@ -1124,6 +1124,8 @@ Room::Room(QObject*parent, const QString&mode, const GameSessionConfig &sessionC
 	scenario(Sanguosha->getScenario(mode)), m_surrenderRequestReceived(false), _virtual(false),
 	m_sessionConfig(sessionConfig)
 {
+	// m_sessionConfig is initialized after m_snapshotService, so the flag is set here.
+	m_snapshotService->setTakeoverSession(m_sessionConfig.takeover);
 	m_hybrid50Selected = useJevHybrid50(mode, Config.EnableAI,
 		Config.value("JevHybrid50P", false).toBool(), m_sessionConfig.takeover)
 		&& !m_sessionConfig.hybridGameId.isEmpty();
@@ -1208,6 +1210,9 @@ bool Room::completeRuntimeInitialization(bool runtimeReady, const QString &runti
 
 Room::~Room()
 {
+	// The snapshot service outlives this Room (the Server keeps it by player id);
+	// cut its pointer back to the Room before anything below is torn down.
+	m_snapshotService->detachRoom();
     traceRoomWorkers("dtor_enter", this, {thread_3v3.data(), thread_xmode.data(),
 		thread_1v1.data(), thread_hegemony.data(), thread, this});
     globalCardLifetimeManager().releaseVariantTags(this);
@@ -1217,6 +1222,9 @@ Room::~Room()
 			.arg(getId()).arg(stopped ? "true" : "false");
 	if (!stopped)
 		qFatal("Room worker did not stop before runtime destruction");
+	// No worker can save a snapshot any more; drop the journal pages the snapshot
+	// service pinned for reuse so none outlives this Room.
+	m_snapshotService->releaseHistoryPages();
     // No worker can now restore or append another terminal projection. The
     // private FIFO saver seals active only after its queued DB writes caught up.
     if (m_statisticsStarted)
@@ -7629,6 +7637,10 @@ bool Room::finalizeSnapshotManifest(const QString &replayPath, QString *error) c
 
 void Room::initializeReplayRecordPath()
 {
+	// A takeover game runs both TakeoverRule and GameRule, and each calls this.
+	// The second call must not move the path the first one already published.
+	if (!getReplayPath().isEmpty())
+		return;
 	if (!Config.value("recorder/autosave", true).toBool())
 		return;
 
@@ -7656,6 +7668,16 @@ void Room::initializeReplayRecordPath()
 #endif
 		+ QStringLiteral(".txt");
 	setReplayPath(replayPath);
+
+	// Hand the service to the Server by player id. The GUI looks it up after this
+	// Room has been retired to write the takeover manifest next to the replay.
+	// The Server is the Room's QObject parent, as in GameSessionController's signup.
+	if (Server *server = qobject_cast<Server *>(parent())) {
+		QStringList playerNames;
+		foreach (ServerPlayer *player, getPlayers())
+			playerNames << player->objectName();
+		server->registerReplaySession(playerNames, m_snapshotService);
+	}
 }
 
 void Room::registerTestOverride(ServerPlayer *player, const QString &queryType, const QString &key, const QVariant &answer)

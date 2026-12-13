@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "engine_api": 1,
+  "id": "steppe_rider",
+  "version": "1.0.0",
+  "dependencies": [],
+  "assets": {},
+  "extensions": [
+    {
+      "name": "steppe_rider",
+      "script": "lua/character.lua",
+      "dependencies": [],
+      "libs": [
+        "lua/skills.lua"
+      ],
+      "lang": [],
+      "ai": []
+    }
+  ],
+  "files": [
+    {
+      "path": "lua/character.lua",
+      "role": "rules",
+      "size": 1127,
+      "sha256": "27889fd5216a5f1d56b70c797fc2feb16276378a48083f3966aa99501e232e75"
+    },
+    {
+      "path": "lua/skills.lua",
+      "role": "rules",
+      "size": 4805,
+      "sha256": "504133e528cfabb35dd3957956e7fd11bc52d06c0b16bf91121bc40ebe17bdf1"
+    }
+  ]
+}

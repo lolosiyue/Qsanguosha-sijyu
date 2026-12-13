@@ -6,6 +6,35 @@ import { defaultWsUrl, roomShareUrl } from "./session";
 import { el } from "./ui-dom";
 import type { UiBind } from "./ui-types";
 
+const LOAD_STAGE_TEXT: Record<string, string> = {
+  download: "下载规则",
+  verify: "校验规则",
+  compile: "编译规则引擎",
+  fetch_content: "下载内容",
+  install_content: "安装内容",
+  verify_content: "核对内容",
+  engine: "初始化规则引擎"
+};
+
+function stageText(stage: string): string {
+  return LOAD_STAGE_TEXT[stage] ?? "加载规则";
+}
+
+export function connectProgressText({ session, rules }: UiBind): string {
+  const progress = rules.progress;
+  let text = "正在连接服务器";
+  if (progress) {
+    text = stageText(progress.stage) + (progress.note === "stored" ? "（本地）" : "");
+    const { loaded = 0, total } = progress;
+    if (total !== undefined && total > 0)
+      text += progress.stage === "download" ? ` ${Math.min(100, Math.floor(loaded * 100 / total))}%` : ` ${loaded}/${total}`;
+    else if (progress.stage === "download" && loaded > 0)
+      text += ` ${(loaded / 1048576).toFixed(1)} MB`;
+  }
+  const elapsed = Math.max(0, Math.floor((performance.now() - session.connectStartedAt) / 1000));
+  return `${text} · 已用 ${elapsed} 秒`;
+}
+
 export function connectForm(bind: UiBind): HTMLElement {
   const { session, ui, route } = bind;
   const form = el("form", { class: "form connect-form", "aria-labelledby": "connect-heading" });
@@ -32,9 +61,15 @@ export function connectForm(bind: UiBind): HTMLElement {
     submit
   );
   if (session.phase === "connecting")
-    form.append(el("p", { class: "status" }, ["正在加载并核对规则版本…"]));
+    form.append(el("p", { class: "status connect-progress" }, [connectProgressText(bind)]));
   if (session.error)
     form.append(el("p", { class: "error" }, [session.error]));
+  // Where a failed load spent its time, readable on a phone without a console.
+  if (session.phase === "failed" && bind.rules.timings.length)
+    form.append(el("small", { class: "load-timings" }, [
+      `加载耗时：${bind.rules.timings.map(({ stage, ms, note }) =>
+        `${stageText(stage)}${note === "stored" ? "（本地）" : ""} ${ms} ms`).join(" · ")}`
+    ]));
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     ui.name = name.value.trim() || "web-player";
@@ -61,9 +96,26 @@ export function sharePanel(bind: UiBind, compact = false): HTMLElement {
     return box;
   const url = roomShareUrl(roomId);
   const copy = el("button", {}, [compact ? "复制网址" : "复制链接"]);
-  copy.addEventListener("click", async () => {
-    await navigator.clipboard.writeText(url);
-    copy.textContent = "已复制";
+  // Plain-HTTP LAN origins have no Clipboard API: show and select the address instead.
+  const selectUrl = () => {
+    let text = box.querySelector("code");
+    if (!text) {
+      text = el("code", {}, [url]);
+      box.append(text);
+    }
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    copy.textContent = "请手动复制";
+  };
+  copy.addEventListener("click", () => {
+    const clipboard = navigator.clipboard;
+    if (!clipboard || typeof clipboard.writeText !== "function") {
+      selectUrl();
+      return;
+    }
+    void clipboard.writeText(url).then(() => { copy.textContent = "已复制"; }, selectUrl);
   });
   const canvas = el("canvas");
   try {

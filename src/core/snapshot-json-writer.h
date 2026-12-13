@@ -168,6 +168,41 @@ inline bool SnapshotJsonWriter::field(const QString &name, const QVariant &value
 
 inline bool SnapshotJsonWriter::writeString(const QString &value)
 {
+    // Keys and identifiers are ASCII and make up almost every string of a snapshot.
+    // Escape them here with the same output Qt's JSON writer produces; building a
+    // QJsonDocument per string made a turn snapshot take seconds to write.
+    bool ascii = true;
+    for (const QChar ch : value) {
+        if (ch.unicode() >= 0x80) { ascii = false; break; }
+    }
+    if (ascii) {
+        static const char hex[] = "0123456789abcdef";
+        QByteArray out;
+        out.reserve(int(value.size()) + 2);
+        out.append('"');
+        for (const QChar ch : value) {
+            const char c = static_cast<char>(ch.unicode());
+            switch (c) {
+            case '"': out.append("\\\""); break;
+            case '\\': out.append("\\\\"); break;
+            case '\b': out.append("\\b"); break;
+            case '\f': out.append("\\f"); break;
+            case '\n': out.append("\\n"); break;
+            case '\r': out.append("\\r"); break;
+            case '\t': out.append("\\t"); break;
+            default:
+                if (static_cast<uchar>(c) < 0x20) {
+                    out.append("\\u00");
+                    out.append(hex[(c >> 4) & 0xf]);
+                    out.append(hex[c & 0xf]);
+                } else {
+                    out.append(c);
+                }
+            }
+        }
+        out.append('"');
+        return writeRaw(out);
+    }
     if (!writeRaw(QByteArrayLiteral("\""))) return false;
     // Escape small UTF-16 chunks; never split a surrogate pair between chunks.
     for (int offset = 0; offset < value.size();) {

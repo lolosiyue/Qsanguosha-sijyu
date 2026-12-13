@@ -219,6 +219,149 @@ const QStringList &volatilePlayerTags()
     return names;
 }
 
+// Event payload structs describe one resolution (a card use, a damage, a judge ...) and
+// carry raw Card/ServerPlayer pointers. The engine and Lua skills stash them in tags as
+// context for the query that follows, and nothing clears them afterwards: GameRule keeps
+// UseHistory<card> for every used card, CardUseService keeps TrickEffectData/SlashData,
+// the damage flow keeps HpChangedData, and extensions keep their own (for example
+// damage_caused_<card>). A snapshot is only captured at the top-level turn boundary,
+// where no resolution is in flight, so such a value is left over from a finished
+// resolution. Capture omits it instead of rejecting the node; a skill that reads one
+// across the boundary sees an empty struct after takeover. Only a top-level tag value of
+// exactly these types qualifies. Anything else that is not JSON-safe, including these
+// structs nested in a list or map, still makes the snapshot ineligible.
+bool isResolutionContextValue(const QVariant &value)
+{
+    static const QSet<int> types{
+        qMetaTypeId<DamageStruct>(), qMetaTypeId<PlayerNumStruct>(),
+        qMetaTypeId<CardEffectStruct>(), qMetaTypeId<SlashEffectStruct>(),
+        qMetaTypeId<CardUseStruct>(), qMetaTypeId<CardsMoveStruct>(),
+        qMetaTypeId<CardsMoveOneTimeStruct>(), qMetaTypeId<DyingStruct>(),
+        qMetaTypeId<DeathStruct>(), qMetaTypeId<RecoverStruct>(),
+        qMetaTypeId<PhaseChangeStruct>(), qMetaTypeId<CardResponseStruct>(),
+        qMetaTypeId<JudgeStruct *>(), qMetaTypeId<PindianStruct *>(),
+        qMetaTypeId<MarkStruct>(), qMetaTypeId<HpLostStruct>(),
+        qMetaTypeId<MaxHpStruct>(), qMetaTypeId<DrawStruct>()};
+    return types.contains(value.userType());
+}
+
+// The one resolution struct that is still read across the turn boundary: the use of a
+// physical delayed trick that is waiting in a judging area. Judgement asks for
+// nullification with that use's response limits, and skills look up who used the card.
+// Capture keeps it as a CardUseSnapshot (see snapshotPendingDelayedTrickUses); a use that
+// cannot be recorded losslessly stays a struct and makes the node ineligible.
+// Only the key and the card place are inspected; the struct is never dereferenced.
+bool isPendingDelayedTrickUse(Room *room, const QString &key, const QVariant &value)
+{
+    int id = -1;
+    return value.userType() == qMetaTypeId<CardUseStruct>()
+        && CardUseSnapshot::cardIdFromTagKey(key, &id)
+        && room->getCardPlace(id) == Player::PlaceDelayedTrick;
+}
+
+void dropResolutionContextTags(Room *room, QVariantMap &tags)
+{
+    for (auto it = tags.begin(); it != tags.end();) {
+        if (isResolutionContextValue(it.value())
+            && !isPendingDelayedTrickUse(room, it.key(), it.value()))
+            it = tags.erase(it);
+        else
+            ++it;
+    }
+}
+
+// The pointers of a stale use may dangle, so they are only compared with the room's own
+// objects and never dereferenced. A use whose card, players or continuation state cannot
+// be named in the snapshot is not convertible.
+bool captureCardUse(Room *room, int cardId, const CardUseStruct &use, CardUseSnapshot *result)
+{
+    const Card *wrapper = room->getCard(cardId);
+    if (!wrapper || !use.card)
+        return false;
+    CardUseSnapshot snapshot;
+    if (use.card == wrapper)
+        snapshot.cardPart = QStringLiteral("wrapper");
+    else if (use.card == wrapper->getRealCard())
+        snapshot.cardPart = QStringLiteral("inner");
+    else
+        return false;
+
+    if (use.whocard || use.hasSkillActivationRequest || use.isAcceptedSkillEffectCard()
+        || use.skillExecutionID != 0
+        || use.sourceRef != SkillInstanceRef() || use.activationRef != SkillInstanceRef()
+        || use.physicalEquipSource != PhysicalEquipSource()
+        || !use.targetModReveal.sources.isEmpty() || !use.targetModReveal.roots.isEmpty()
+        || !use.targetModReveal.owner.isEmpty() || !use.targetModReveal.options.isEmpty())
+        return false;
+
+    const QList<ServerPlayer *> players = room->getPlayers();
+    QSet<QString> names;
+    for (const ServerPlayer *player : players)
+        names.insert(player->objectName());
+    const auto nameOf = [&players](ServerPlayer *player, QString *name) {
+        if (!player)
+            return true;
+        if (!players.contains(player))
+            return false;
+        *name = player->objectName();
+        return true;
+    };
+    const auto namesOf = [&names](const QStringList &list) {
+        for (const QString &entry : list) {
+            if (!entry.startsWith(QLatin1Char('_')) && !names.contains(entry))
+                return false;
+        }
+        return true;
+    };
+    if (!nameOf(use.from, &snapshot.from) || !nameOf(use.who, &snapshot.who))
+        return false;
+    for (ServerPlayer *target : use.to) {
+        QString name;
+        if (!target || !nameOf(target, &name))
+            return false;
+        snapshot.to << name;
+    }
+    if (!namesOf(use.nullified_list) || !namesOf(use.no_respond_list)
+        || !namesOf(use.no_offset_list))
+        return false;
+
+    snapshot.ownerUse = use.m_isOwnerUse;
+    snapshot.addHistory = use.m_addHistory;
+    snapshot.handcard = use.m_isHandcard;
+    snapshot.validateTargets = use.m_validateTargets;
+    snapshot.nullified = use.nullified_list;
+    snapshot.noRespond = use.no_respond_list;
+    snapshot.noOffset = use.no_offset_list;
+    snapshot.extraUse = use.extra_use;
+    snapshot.bypassCost = use.bypass_cost;
+    snapshot.skipEffect = use.skipSkillEffect;
+    snapshot.finished = use.cardFinished;
+    snapshot.revealHistoryKey = use.targetModReveal.historyKey;
+    snapshot.revealEventId = use.targetModReveal.useHistoryEventId;
+
+    // Only a use that survives the round trip is recorded in place of the struct.
+    CardUseSnapshot readBack;
+    if (!CardUseSnapshot::deserialize(snapshot.serialize(), &readBack) || readBack != snapshot)
+        return false;
+    *result = snapshot;
+    return true;
+}
+
+void snapshotPendingDelayedTrickUses(Room *room, QVariantMap &tags)
+{
+    for (auto it = tags.begin(); it != tags.end(); ++it) {
+        int id = -1;
+        if (!isPendingDelayedTrickUse(room, it.key(), it.value())
+            || !CardUseSnapshot::cardIdFromTagKey(it.key(), &id))
+            continue;
+        // Read in place: copying a CardUseStruct would retain its card pointers.
+        const CardUseStruct &use = *static_cast<const CardUseStruct *>(it.value().constData());
+        CardUseSnapshot snapshot;
+        if (captureCardUse(room, id, use, &snapshot))
+            it.value() = snapshot.serialize();
+    }
+}
+
 bool isJsonInteger(const QJsonValue &value)
 {
     if (!value.isDouble())
@@ -920,6 +1063,7 @@ bool capturePlayer(ServerPlayer *player, PlayerSnapshot *snapshot, QString *erro
     // would be left with only the first node.
     for (const QString &volatileTag : volatilePlayerTags())
         snapshot->tags.remove(volatileTag);
+    dropResolutionContextTags(player->getRoom(), snapshot->tags);
     snapshot->tags = normalizeTagMap(snapshot->tags);
     if (!checkMap(snapshot->tags, QStringLiteral("player.%1.tags").arg(snapshot->objectName), error))
         return false;
@@ -1040,6 +1184,203 @@ SkillInstanceSnapshot SkillInstanceSnapshot::deserialize(const QVariantMap &map)
     result.publicStateKeys = map.value(QStringLiteral("publicStateKeys")).toStringList();
     result.correctState = map.value(QStringLiteral("correctState")).toMap();
     return result;
+}
+
+namespace {
+
+constexpr int CardUseMaxListEntries = 256;
+constexpr int CardUseMaxStringLength = 256;
+constexpr int CardUseMaxExtraUse = 1000;
+
+bool readCardUseString(const QVariant &value, QString *out)
+{
+    if (value.userType() != QMetaType::QString)
+        return false;
+    const QString text = value.toString();
+    if (text.size() > CardUseMaxStringLength)
+        return false;
+    *out = text;
+    return true;
+}
+
+bool readCardUseStringList(const QVariant &value, QStringList *out)
+{
+    QStringList list;
+    if (value.userType() == QMetaType::QStringList) {
+        list = value.toStringList();
+    } else if (value.userType() == QMetaType::QVariantList) {
+        for (const QVariant &item : value.toList()) {
+            if (item.userType() != QMetaType::QString)
+                return false;
+            list << item.toString();
+        }
+    } else {
+        return false;
+    }
+    if (list.size() > CardUseMaxListEntries)
+        return false;
+    for (const QString &text : list) {
+        if (text.size() > CardUseMaxStringLength)
+            return false;
+    }
+    *out = list;
+    return true;
+}
+
+bool readCardUseBool(const QVariant &value, bool *out)
+{
+    if (value.userType() != QMetaType::Bool)
+        return false;
+    *out = value.toBool();
+    return true;
+}
+
+// JSON numbers come back as qlonglong or double, so any integral number in range is valid.
+bool readCardUseInteger(const QVariant &value, int minimum, int maximum, int *out)
+{
+    qlonglong number = 0;
+    switch (value.userType()) {
+    case QMetaType::Int:
+    case QMetaType::UInt:
+    case QMetaType::LongLong:
+        number = value.toLongLong();
+        break;
+    case QMetaType::ULongLong: {
+        const qulonglong unsignedNumber = value.toULongLong();
+        if (unsignedNumber > static_cast<qulonglong>(maximum))
+            return false;
+        number = static_cast<qlonglong>(unsignedNumber);
+        break;
+    }
+    case QMetaType::Double: {
+        const double real = value.toDouble();
+        if (!std::isfinite(real) || std::floor(real) != real
+            || real < minimum || real > maximum)
+            return false;
+        number = static_cast<qlonglong>(real);
+        break;
+    }
+    default:
+        return false;
+    }
+    if (number < minimum || number > maximum)
+        return false;
+    *out = static_cast<int>(number);
+    return true;
+}
+
+}
+
+QVariantMap CardUseSnapshot::serialize() const
+{
+    const QVariantMap body{
+        {QStringLiteral("cardPart"), cardPart}, {QStringLiteral("from"), from},
+        {QStringLiteral("to"), to}, {QStringLiteral("who"), who},
+        {QStringLiteral("ownerUse"), ownerUse}, {QStringLiteral("addHistory"), addHistory},
+        {QStringLiteral("handcard"), handcard},
+        {QStringLiteral("validateTargets"), validateTargets},
+        {QStringLiteral("nullified"), nullified}, {QStringLiteral("noRespond"), noRespond},
+        {QStringLiteral("noOffset"), noOffset}, {QStringLiteral("extraUse"), extraUse},
+        {QStringLiteral("bypassCost"), bypassCost}, {QStringLiteral("skipEffect"), skipEffect},
+        {QStringLiteral("finished"), finished},
+        {QStringLiteral("revealHistoryKey"), revealHistoryKey},
+        {QStringLiteral("revealEventId"), QString::number(revealEventId)}};
+    return {{QString::fromLatin1(GameSnapshotTags::CardUseKey), QVariant(body)}};
+}
+
+bool CardUseSnapshot::isEnvelope(const QVariant &value)
+{
+    if (value.userType() != QMetaType::QVariantMap)
+        return false;
+    const QVariantMap map = value.toMap();
+    return map.size() == 1 && map.contains(QString::fromLatin1(GameSnapshotTags::CardUseKey));
+}
+
+bool CardUseSnapshot::deserialize(const QVariant &envelope, CardUseSnapshot *out)
+{
+    if (!isEnvelope(envelope))
+        return false;
+    const QVariant inner = envelope.toMap().value(QString::fromLatin1(GameSnapshotTags::CardUseKey));
+    if (inner.userType() != QMetaType::QVariantMap)
+        return false;
+    const QVariantMap map = inner.toMap();
+    static const QStringList keys = {
+        QStringLiteral("cardPart"), QStringLiteral("from"), QStringLiteral("to"),
+        QStringLiteral("who"), QStringLiteral("ownerUse"), QStringLiteral("addHistory"),
+        QStringLiteral("handcard"), QStringLiteral("validateTargets"),
+        QStringLiteral("nullified"), QStringLiteral("noRespond"), QStringLiteral("noOffset"),
+        QStringLiteral("extraUse"), QStringLiteral("bypassCost"), QStringLiteral("skipEffect"),
+        QStringLiteral("finished"), QStringLiteral("revealHistoryKey"),
+        QStringLiteral("revealEventId")
+    };
+    if (map.size() != keys.size())
+        return false;
+    for (const QString &key : keys) {
+        if (!map.contains(key))
+            return false;
+    }
+
+    CardUseSnapshot result;
+    if (!readCardUseString(map.value(QStringLiteral("cardPart")), &result.cardPart)
+        || (result.cardPart != QLatin1String("wrapper") && result.cardPart != QLatin1String("inner"))
+        || !readCardUseString(map.value(QStringLiteral("from")), &result.from)
+        || !readCardUseStringList(map.value(QStringLiteral("to")), &result.to)
+        || !readCardUseString(map.value(QStringLiteral("who")), &result.who)
+        || !readCardUseBool(map.value(QStringLiteral("ownerUse")), &result.ownerUse)
+        || !readCardUseBool(map.value(QStringLiteral("addHistory")), &result.addHistory)
+        || !readCardUseBool(map.value(QStringLiteral("handcard")), &result.handcard)
+        || !readCardUseBool(map.value(QStringLiteral("validateTargets")), &result.validateTargets)
+        || !readCardUseStringList(map.value(QStringLiteral("nullified")), &result.nullified)
+        || !readCardUseStringList(map.value(QStringLiteral("noRespond")), &result.noRespond)
+        || !readCardUseStringList(map.value(QStringLiteral("noOffset")), &result.noOffset)
+        || !readCardUseInteger(map.value(QStringLiteral("extraUse")), 0, CardUseMaxExtraUse,
+                               &result.extraUse)
+        || !readCardUseBool(map.value(QStringLiteral("bypassCost")), &result.bypassCost)
+        || !readCardUseBool(map.value(QStringLiteral("skipEffect")), &result.skipEffect)
+        || !readCardUseBool(map.value(QStringLiteral("finished")), &result.finished)
+        || !readCardUseString(map.value(QStringLiteral("revealHistoryKey")),
+                              &result.revealHistoryKey))
+        return false;
+
+    QString eventId;
+    bool eventIdOk = false;
+    if (!readCardUseString(map.value(QStringLiteral("revealEventId")), &eventId))
+        return false;
+    result.revealEventId = eventId.toLongLong(&eventIdOk);
+    if (!eventIdOk || result.revealEventId < 0
+        || QString::number(result.revealEventId) != eventId)
+        return false;
+
+    if (out)
+        *out = result;
+    return true;
+}
+
+bool CardUseSnapshot::cardIdFromTagKey(const QString &key, int *cardId)
+{
+    static const QString prefix = QStringLiteral("UseHistory");
+    if (!key.startsWith(prefix))
+        return false;
+    bool ok = false;
+    const QString suffix = key.mid(prefix.size());
+    const int id = suffix.toInt(&ok);
+    if (!ok || id < 0 || QString::number(id) != suffix || id >= Sanguosha->getCardCount())
+        return false;
+    if (cardId)
+        *cardId = id;
+    return true;
+}
+
+bool CardUseSnapshot::operator==(const CardUseSnapshot &other) const
+{
+    return cardPart == other.cardPart && from == other.from && to == other.to
+        && who == other.who && ownerUse == other.ownerUse && addHistory == other.addHistory
+        && handcard == other.handcard && validateTargets == other.validateTargets
+        && nullified == other.nullified && noRespond == other.noRespond
+        && noOffset == other.noOffset && extraUse == other.extraUse
+        && bypassCost == other.bypassCost && skipEffect == other.skipEffect
+        && finished == other.finished && revealHistoryKey == other.revealHistoryKey
+        && revealEventId == other.revealEventId;
 }
 
 QVariantMap CardSnapshot::serialize() const
@@ -1379,8 +1720,14 @@ GameSnapshot::GameSnapshot(Room *room, QObject *parent)
         markInvalid(m_state, QStringLiteral("resolution history is missing or incomplete"));
 
     stateError.clear();
-    m_state.roomTags = normalizeTagMap(room->getAllTags());
-    m_state.roomTags.remove(QStringLiteral("ReplaySnapshotTurnSerial"));
+    QVariantMap capturedRoomTags = room->getAllTags();
+    capturedRoomTags.remove(QStringLiteral("ReplaySnapshotTurnSerial"));
+    // A pending delayed trick keeps its UseHistory entry as plain values; if the use
+    // cannot be recorded, the struct stays and the node is ineligible while the trick
+    // waits in a judging area. See isPendingDelayedTrickUse().
+    dropResolutionContextTags(room, capturedRoomTags);
+    snapshotPendingDelayedTrickUses(room, capturedRoomTags);
+    m_state.roomTags = normalizeTagMap(capturedRoomTags);
     const bool safeRoomTags = checkMap(m_state.roomTags, QStringLiteral("roomTags"), &stateError);
     if (!safeRoomTags) {
         markInvalid(m_state, stateError);
@@ -1428,9 +1775,13 @@ GameSnapshot::GameSnapshot(const QString &filepath, QObject *parent)
     load(filepath);
 }
 
-bool GameSnapshot::save(const QString &filepath, SaveMode mode)
+bool GameSnapshot::save(const QString &filepath, SaveMode mode,
+                        ResolutionHistoryChunkStore *store,
+                        QList<ResolutionHistoryChunkRef> *chunks)
 {
     m_error.clear();
+    if (chunks)
+        chunks->clear();
     if (m_snapshotType != QStringLiteral("turn")) {
         m_error = QStringLiteral("snapshot is not a resumable turn boundary");
         return false;
@@ -1447,8 +1798,18 @@ bool GameSnapshot::save(const QString &filepath, SaveMode mode)
         return false;
     }
     // Win32 avoids simultaneously materializing the journal, JSON tree and bytes.
-    if (mode == SaveMode::Streaming
+    // Chunked history only exists in the streaming writer.
+    if (store || mode == SaveMode::Streaming
         || (mode == SaveMode::PlatformDefault && sizeof(void *) == 4)) {
+        // The store keeps the pages of the previous save until this one is known
+        // to have been committed.
+        struct ChunkSaveScope {
+            explicit ChunkSaveScope(ResolutionHistoryChunkStore *chunkStore)
+                : store(chunkStore), committed(false) {}
+            ~ChunkSaveScope() { if (store) store->finishSave(committed); }
+            ResolutionHistoryChunkStore *store;
+            bool committed;
+        } chunkScope(store);
         const QFileInfo info(filepath);
         if (!QDir().mkpath(info.absolutePath())) {
             m_error = QStringLiteral("cannot create snapshot directory");
@@ -1514,7 +1875,16 @@ bool GameSnapshot::save(const QString &filepath, SaveMode mode)
         writer.field(QStringLiteral("pendingExtraTurns"), m_state.pendingExtraTurns);
         writer.field(QStringLiteral("luaTakeoverState"), m_state.luaTakeoverState);
         writer.key(QStringLiteral("resolutionHistory"));
-        m_state.resolutionHistory.writeJson(writer);
+        if (store) {
+            QString historyError;
+            if (!m_state.resolutionHistory.writeJsonChunked(writer, *store, chunks, &historyError)) {
+                m_error = historyError;
+                file.cancelWriting();
+                return false;
+            }
+        } else {
+            m_state.resolutionHistory.writeJson(writer);
+        }
         writer.field(QStringLiteral("unsupportedState"), m_state.unsupportedState);
         writer.field(QStringLiteral("eligible"), m_state.eligible);
         writer.field(QStringLiteral("ineligibleReason"), m_state.ineligibleReason);
@@ -1529,6 +1899,7 @@ bool GameSnapshot::save(const QString &filepath, SaveMode mode)
             m_error = file.errorString();
             return false;
         }
+        chunkScope.committed = true;
         return true;
     }
     QVariantMap root;
@@ -1591,7 +1962,7 @@ bool GameSnapshot::load(const QString &filepath, const QByteArray &expectedSha25
         m_error = QStringLiteral("invalid snapshot JSON: %1").arg(parseError.errorString());
         return false;
     }
-    const QJsonObject object = document.object();
+    QJsonObject object = document.object();
     if (object.value(QStringLiteral("format")).type() != QJsonValue::String
         || object.value(QStringLiteral("format")).toString() != takeoverFormat()) {
         m_error = QStringLiteral("unsupported snapshot format");
@@ -1607,6 +1978,20 @@ bool GameSnapshot::load(const QString &filepath, const QByteArray &expectedSha25
     if (object.value(QStringLiteral("state")).type() != QJsonValue::Object) {
         m_error = QStringLiteral("snapshot state is missing or not an object");
         return false;
+    }
+    // A chunked history is made inline here, so the validation and the
+    // deserialization below only ever see the version 2 form.
+    {
+        QJsonObject stateObject = object.value(QStringLiteral("state")).toObject();
+        QJsonObject historyObject = stateObject.value(QStringLiteral("resolutionHistory")).toObject();
+        if (ResolutionHistorySnapshot::isChunkedJson(historyObject)) {
+            if (!ResolutionHistorySnapshot::expandChunkedJson(
+                    &historyObject, QFileInfo(filepath).absolutePath() + QStringLiteral("/history"),
+                    &m_error))
+                return false;
+            stateObject.insert(QStringLiteral("resolutionHistory"), historyObject);
+            object.insert(QStringLiteral("state"), stateObject);
+        }
     }
     const QVariantMap root = object.toVariantMap();
     const QVariantMap stateMap = root.value(QStringLiteral("state")).toMap();
@@ -1665,6 +2050,36 @@ bool GameSnapshot::load(const QString &filepath, const QByteArray &expectedSha25
         return false;
     }
     m_turnCount = m_state.turnCount;
+    return true;
+}
+
+bool GameSnapshot::readHistoryChunkNames(const QString &snapshotPath, QStringList *fileNames,
+                                         QString *error)
+{
+    const auto fail = [error](const QString &message) {
+        if (error)
+            *error = message;
+        return false;
+    };
+    if (!fileNames)
+        return fail(QStringLiteral("no output list"));
+    fileNames->clear();
+    QFile file(snapshotPath);
+    if (!file.open(QIODevice::ReadOnly))
+        return fail(file.errorString());
+    QJsonParseError parseError;
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !document.isObject())
+        return fail(QStringLiteral("invalid snapshot JSON: %1").arg(parseError.errorString()));
+    const QJsonValue state = document.object().value(QStringLiteral("state"));
+    const QJsonValue history = state.toObject().value(QStringLiteral("resolutionHistory"));
+    if (!state.isObject() || !history.isObject())
+        return fail(QStringLiteral("snapshot has no resolution history"));
+    QString namesError;
+    if (!ResolutionHistorySnapshot::chunkFileNames(history.toObject(), fileNames, &namesError)) {
+        fileNames->clear();
+        return fail(namesError);
+    }
     return true;
 }
 
@@ -1785,7 +2200,16 @@ bool GameSnapshot::validateRuntimeCompatibility(const GlobalSnapshot &state,
                 if (!ref.isEmpty() && !providerNames.contains(ref.value("owner").toString()))
                     return fail(QStringLiteral("broken applied skill grant provider"));
             }
+            // The parent key mirrors the parent reference even when the parent belongs
+            // to another player, so only a same-player parent is looked up here.
+            const bool hasParentRef = !instance.parentRefOwner.isEmpty();
+            if (hasParentRef
+                && (instance.parentSkillName != instance.parentRefSkillName
+                    || instance.parentInstanceID != instance.parentRefInstanceID)) {
+                return fail(QStringLiteral("broken local skill instance parent"));
+            }
             if (!instance.parentSkillName.isEmpty()
+                && (!hasParentRef || instance.parentRefOwner == player.objectName)
                 && !instances.value(player.objectName).contains(
                     instanceToken(instance.parentSkillName, instance.parentInstanceID))) {
                 return fail(QStringLiteral("broken local skill instance parent"));
@@ -1797,6 +2221,34 @@ bool GameSnapshot::validateRuntimeCompatibility(const GlobalSnapshot &state,
                 return fail(QStringLiteral("broken cross-player skill instance parent"));
             }
         }
+    }
+
+    // Every UseHistory envelope must be a well-formed use that names only seats of this
+    // snapshot; the same shape under any other key is refused.
+    const auto knownPlayer = [&providerNames](const QString &name, bool mayBeEmpty) {
+        return name.isEmpty() ? mayBeEmpty : providerNames.contains(name);
+    };
+    const auto knownEntries = [&providerNames](const QStringList &list) {
+        for (const QString &entry : list) {
+            if (!entry.startsWith(QLatin1Char('_')) && !providerNames.contains(entry))
+                return false;
+        }
+        return true;
+    };
+    for (auto tag = state.roomTags.constBegin(); tag != state.roomTags.constEnd(); ++tag) {
+        if (!CardUseSnapshot::isEnvelope(tag.value()))
+            continue;
+        int cardId = -1;
+        CardUseSnapshot use;
+        bool valid = CardUseSnapshot::cardIdFromTagKey(tag.key(), &cardId)
+            && CardUseSnapshot::deserialize(tag.value(), &use)
+            && knownPlayer(use.from, true) && knownPlayer(use.who, true)
+            && knownEntries(use.nullified) && knownEntries(use.noRespond)
+            && knownEntries(use.noOffset);
+        for (int i = 0; valid && i < use.to.size(); ++i)
+            valid = knownPlayer(use.to.at(i), false);
+        if (!valid)
+            return fail(QStringLiteral("invalid delayed trick use in room tag %1").arg(tag.key()));
     }
     return true;
 }

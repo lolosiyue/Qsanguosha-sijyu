@@ -10,6 +10,7 @@ RoomState::~RoomState()
 
 void RoomState::clear()
 {
+    m_projectableCardIds.clear();
     CardLifetimeManager &manager = globalCardLifetimeManager();
     foreach(Card *card, m_cards.values()) {
         manager.observeCard(card, true);
@@ -24,8 +25,21 @@ void RoomState::clear()
 bool RoomState::isProjectableCard(const Card *card) const
 {
     // Compare identities before dereferencing a possibly retired history pointer.
-    for (const WrappedCard *wrapper : m_cards) {
-        if (wrapper && (card == wrapper || card == wrapper->getRealCard())) return true;
+    if (!card) return false;
+    const auto matches = [card](const WrappedCard *wrapper) {
+        return wrapper && (card == wrapper || card == wrapper->getRealCard());
+    };
+    const auto cached = m_projectableCardIds.constFind(card);
+    if (cached != m_projectableCardIds.cend() && matches(m_cards.value(cached.value())))
+        return true;
+    for (auto it = m_cards.cbegin(); it != m_cards.cend(); ++it) {
+        if (!matches(it.value())) continue;
+        // Filter skills can replace a face repeatedly while keeping the same ID.
+        // Bound stale hints without retaining any card or dereferencing a retired face.
+        if (m_projectableCardIds.size() >= 2 * m_cards.size())
+            m_projectableCardIds.clear();
+        m_projectableCardIds.insert(card, it.key());
+        return true;
     }
     return false;
 }
@@ -76,7 +90,8 @@ void RoomState::resetCard(int cardId) const
 void RoomState::reset()
 {
     clear();
-    for (int i = 0; i < Sanguosha->getCardCount(); i++) {
+    const int count = Sanguosha->getCardCount();
+    for (int i = 0; i < count; i++) {
         const Card *engineCard = Sanguosha->getEngineCard(i);
         if (!engineCard)
             continue;

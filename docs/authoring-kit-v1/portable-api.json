@@ -1,0 +1,287 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "cb7f04ec4437c4c8dd65d2afc871388a8b110669",
+  "rebuild": "python tools/authoring/build_portable_authoring_api.py",
+  "sources": {
+    "lua/sanguosha.lua": "fb7ac93090859f607f17158ea9a9ad92c86479457f5193de8c3486d606c5e601",
+    "lua/sgs_ex.lua": "fcc29ed44d03504661a6d4f2f38c6c926c523dbea58844d64dd3428b7da5a9e9",
+    "lua/skill_assembly.lua": "66ae6c76bf0e7b9d0c9ba76f0976b6db7fb10efd0580d79ea9e1a297faabedb4",
+    "src/server/damage-resolution-service.cpp": "3e682814657f77de5c6c13ab09b9458281551910156a0b079aa08d8202022c4d",
+    "src/server/gamerule.cpp": "cc6f95bfb0b297c79dea4ab7fd20ade853481065d762d9a12dc8555ecff8d811",
+    "src/server/player-decision-service.cpp": "c49680bd7a4370d92489863f0559103aa2b57ffe7edb8c8f90e1cd80d4f938f3",
+    "swig/qvariant.i": "5280d3f2756b8436cfd6509d1362de28648f4cb8ee49a118160731a0a2b25c8b",
+    "swig/sanguosha.i": "4d01b790595eedc9744948e787b83d7c2b31c3934bab5e246d7823fe8b13b294"
+  },
+  "references": {
+    "Assembly.create": {
+      "path": "lua/skill_assembly.lua",
+      "line": 177,
+      "text": "function M.create(spec)"
+    },
+    "assembly:register": {
+      "path": "lua/skill_assembly.lua",
+      "line": 119,
+      "text": "function Assembly:register(extension, general)"
+    },
+    "assembly:effectRef": {
+      "path": "lua/skill_assembly.lua",
+      "line": 156,
+      "text": "function Assembly:effectRef(owner, rootInstanceID, id)"
+    },
+    "require": {
+      "path": "lua/sanguosha.lua",
+      "line": 29,
+      "text": "rawset(env, \"require\", function(name)"
+    },
+    "sgs.RequirePackage": {
+      "path": "lua/sanguosha.lua",
+      "line": 43,
+      "text": "function sgs.RequirePackage(id, name)"
+    },
+    "sgs.Package": {
+      "path": "swig/sanguosha.i",
+      "line": 1928,
+      "text": "Package(const char*name, Type pack_type = GeneralPack);"
+    },
+    "sgs.General": {
+      "path": "swig/sanguosha.i",
+      "line": 200,
+      "text": "explicit General(Package*package, const char*name, const char*kingdom,"
+    },
+    "sgs.LoadTranslationTable": {
+      "path": "lua/sgs_ex.lua",
+      "line": 1215,
+      "text": "function sgs.LoadTranslationTable(t)"
+    },
+    "sgs.Skill_Compulsory": {
+      "path": "lua/sgs_ex.lua",
+      "line": 456,
+      "text": "local skill = sgs.LuaMaxCardsSkillV2(spec.name, spec.frequency or sgs.Skill_Compulsory)"
+    },
+    "CreateTriggerSkillV2": {
+      "path": "lua/sgs_ex.lua",
+      "line": 107,
+      "text": "function sgs.CreateTriggerSkillV2(spec)"
+    },
+    "CreateMaxCardsSkillV2": {
+      "path": "lua/sgs_ex.lua",
+      "line": 454,
+      "text": "function sgs.CreateMaxCardsSkillV2(spec)"
+    },
+    "isAlive": {
+      "path": "swig/sanguosha.i",
+      "line": 373,
+      "text": "bool isAlive() const;"
+    },
+    "hasSkill": {
+      "path": "swig/sanguosha.i",
+      "line": 406,
+      "text": "bool hasSkill(const char*skill_name, bool include_lose = false) const;"
+    },
+    "objectName": {
+      "path": "swig/sanguosha.i",
+      "line": 146,
+      "text": "QString objectName() const;"
+    },
+    "getEffectiveAmount": {
+      "path": "swig/sanguosha.i",
+      "line": 2401,
+      "text": "int getEffectiveAmount(const SkillContext&ctx) const;"
+    },
+    "drawCards": {
+      "path": "swig/sanguosha.i",
+      "line": 723,
+      "text": "void drawCards(int n, const char*reason = nullptr, bool isTop = true, bool visible = false);"
+    },
+    "isWounded": {
+      "path": "swig/sanguosha.i",
+      "line": 318,
+      "text": "bool isWounded() const;"
+    },
+    "getHp": {
+      "path": "swig/sanguosha.i",
+      "line": 313,
+      "text": "int getHp() const;"
+    },
+    "toDamage": {
+      "path": "swig/qvariant.i",
+      "line": 30,
+      "text": "DamageStruct toDamage() const{"
+    },
+    "ctx.original_data": {
+      "path": "swig/sanguosha.i",
+      "line": 2172,
+      "text": "QVariant* original_data;"
+    },
+    "damage.to": {
+      "path": "swig/sanguosha.i",
+      "line": 970,
+      "text": "ServerPlayer*to;"
+    },
+    "Damage": {
+      "path": "swig/sanguosha.i",
+      "line": 1314,
+      "text": "ConfirmDamage,    // confirm the damage's count and damage's nature"
+    },
+    "Damaged": {
+      "path": "swig/sanguosha.i",
+      "line": 1322,
+      "text": "Damaged,          // the moment for -- yiji.."
+    },
+    "PostCardResponded": {
+      "path": "swig/sanguosha.i",
+      "line": 1361,
+      "text": "PostCardResponded,"
+    },
+    "CardFinished": {
+      "path": "swig/sanguosha.i",
+      "line": 1375,
+      "text": "CardFinished,"
+    },
+    "DamageComplete": {
+      "path": "swig/sanguosha.i",
+      "line": 1323,
+      "text": "DamageComplete,   // the moment for trigger iron chain"
+    },
+    "CardsMoveOneTime": {
+      "path": "swig/sanguosha.i",
+      "line": 1364,
+      "text": "CardsMoveOneTime,"
+    },
+    "owner_deals_damage": {
+      "path": "src/server/damage-resolution-service.cpp",
+      "line": 705,
+      "text": "m_room.thread->trigger(Damage, &m_room, damage.from, data);"
+    },
+    "owner_takes_damage": {
+      "path": "src/server/damage-resolution-service.cpp",
+      "line": 709,
+      "text": "m_room.thread->trigger(Damaged, &m_room, damage.to, data);"
+    },
+    "owner_responds": {
+      "path": "src/server/player-decision-service.cpp",
+      "line": 2138,
+      "text": "m_eventDispatcher.dispatch(PostCardResponded, player, askedData);"
+    },
+    "response_initiator": {
+      "path": "src/server/player-decision-service.cpp",
+      "line": 2084,
+      "text": "responseFact.insert(QStringLiteral(\"from\"), responseHistoryData.value(QStringLiteral(\"from\")));"
+    },
+    "response_performer": {
+      "path": "src/server/player-decision-service.cpp",
+      "line": 2085,
+      "text": "responseFact.insert(QStringLiteral(\"player\"), player->objectName());"
+    },
+    "single_peach_uses_card": {
+      "path": "src/server/gamerule.cpp",
+      "line": 1182,
+      "text": "if (!room->useCard(CardUseStruct(peach,player,dying.who)))"
+    }
+  },
+  "diyWorkbenchReferenceOnly": {
+    "path": "src/dialog/authoring/context.json",
+    "sha256": "4f536f012b5ca85bf5032c43602f904dd6060572fe7a0bb59dd65294cabc0e30",
+    "scope": "MVP: local CreateTriggerSkillV2 definitions only. No generic upstream APIs; no convenience helpers from feature/lua-state-convenience. Unsupported skills require manual authoring or a future verified contract expansion.",
+    "globals": [
+      "CreateTriggerSkillV2",
+      "EventPhaseStart",
+      "EventPhaseEnd",
+      "GameStart",
+      "TurnStart",
+      "DamageCaused",
+      "DamageInflicted",
+      "Damaged",
+      "Damage",
+      "Skill_NotFrequent",
+      "Skill_Frequent",
+      "Skill_Compulsory",
+      "Player_Start",
+      "Player_Draw",
+      "Player_Play",
+      "Player_Finish",
+      "Player_NotActive"
+    ],
+    "methods": [
+      "objectName",
+      "getHp",
+      "getMaxHp",
+      "getLostHp",
+      "isWounded",
+      "getPhase",
+      "isAlive",
+      "isDead",
+      "hasSkill",
+      "getMark",
+      "getRole",
+      "drawCards",
+      "askForSkillInvoke",
+      "askForChoice",
+      "sendCompulsoryTriggerLog",
+      "broadcastSkillInvoke",
+      "setPlayerMark",
+      "loseHp",
+      "getAlivePlayers",
+      "length",
+      "toDamage",
+      "toInt",
+      "toBool",
+      "setValue"
+    ]
+  },
+  "events": [
+    "Damage",
+    "Damaged",
+    "PostCardResponded"
+  ],
+  "methods": [
+    "isAlive",
+    "hasSkill",
+    "objectName",
+    "getEffectiveAmount",
+    "drawCards",
+    "isWounded",
+    "getHp",
+    "toDamage"
+  ],
+  "members": {
+    "ctx": [
+      "original_data"
+    ],
+    "damage": [
+      "to"
+    ]
+  },
+  "effects": {
+    "trigger": {
+      "id": "id",
+      "kind": "kind",
+      "base_amount": "amount",
+      "frequency": "frequency",
+      "events": "events",
+      "can_trigger": [
+        "self",
+        "event",
+        "room",
+        "player",
+        "data"
+      ],
+      "on_effect": [
+        "self",
+        "event",
+        "room",
+        "player",
+        "ctx"
+      ]
+    },
+    "maxcards": {
+      "id": "id",
+      "kind": "kind",
+      "base_amount": "amount",
+      "correct_func": [
+        "self",
+        "ctx"
+      ]
+    }
+  }
+}

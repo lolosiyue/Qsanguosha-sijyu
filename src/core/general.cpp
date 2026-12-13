@@ -185,11 +185,19 @@ int General::getStartHujia() const
     return start_hujia;
 }
 
+bool General::rememberSkillName(const QString &skillName)
+{
+    if (m_skillNames.contains(skillName))
+        return false;
+    m_skillNames.insert(skillName);
+    skillname_list.append(skillName);
+    return true;
+}
+
 void General::addSkill(Skill *skill)
 {
     if (skill) {
-		if(skillname_list.contains(skill->objectName())) return;
-		skillname_list << skill->objectName();
+		if (!rememberSkillName(skill->objectName())) return;
 		skill->setParent(this);
 		if(skill->getWakedSkills().isEmpty()) return;
 		related_skills << skill->getWakedSkills().split(",");
@@ -204,14 +212,13 @@ void General::addSkill(Skill *skill)
 
 void General::addSkill(const QString &skill_name)
 {
-    if(skillname_list.contains(skill_name)) return;
-	skillname_list << skill_name;
-	extra_set.insert(skill_name);
+    if (rememberSkillName(skill_name))
+        extra_set.insert(skill_name);
 }
 
 bool General::hasSkill(const QString &skill_name, bool related) const
 {
-	return skillname_list.contains(skill_name)
+	return m_skillNames.contains(skill_name)
 		||(related&&related_skills.contains(skill_name));
 }
 

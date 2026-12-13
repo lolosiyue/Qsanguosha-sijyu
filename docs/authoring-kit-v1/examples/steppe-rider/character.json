@@ -1,0 +1,140 @@
+{
+  "schemaVersion": 1,
+  "packageID": "steppe_rider",
+  "id": "steppe_rider_hero",
+  "name": "閻飛",
+  "description": "游騎。擅長應變，按實際進攻與退讓取捨選擇披掛。",
+  "version": "1.0.0",
+  "kingdom": "qun",
+  "gender": "male",
+  "maxHP": 4,
+  "startHP": 4,
+  "armor": 0,
+  "implementation": "hybrid",
+  "startSkills": [
+    "steppe_rider_hero_rein"
+  ],
+  "skills": [
+    {
+      "id": "steppe_rider_hero_rein",
+      "name": "橫韁",
+      "description": "鎖定技，你的手牌上限＋1。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "maxcards",
+          "amount": 1,
+          "operation": "increase_hand_limit"
+        }
+      ]
+    },
+    {
+      "id": "steppe_rider_hero_pursuit",
+      "name": "追燼",
+      "description": "鎖定技，當你造成傷害後，若你的體力比受傷角色少，你摸兩張牌。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "trigger",
+          "amount": 2,
+          "implementation": "lua"
+        }
+      ]
+    },
+    {
+      "id": "steppe_rider_hero_stride",
+      "name": "踏風",
+      "description": "鎖定技，完成打出牌的響應後，若你已受傷，你摸一張牌。手牌上限＋1。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "trigger",
+          "amount": 1,
+          "implementation": "lua"
+        },
+        {
+          "id": "stores",
+          "kind": "maxcards",
+          "implementation": "lua",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "steppe_rider_hero_fall",
+      "name": "斜身",
+      "description": "鎖定技，當你受到傷害後，若你的體力值不高於一，你摸兩張牌。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "trigger",
+          "amount": 2,
+          "implementation": "lua"
+        }
+      ]
+    },
+    {
+      "id": "steppe_rider_hero_wheel",
+      "name": "旋擊",
+      "description": "鎖定技，當你造成傷害後，若你未受傷，你摸兩張牌。",
+      "effects": [
+        {
+          "id": "main",
+          "kind": "trigger",
+          "amount": 2,
+          "implementation": "lua"
+        }
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "id": "harry",
+      "name": "突騎",
+      "description": "有合法替代選項時對他人使用【殺】，並直接造成實際傷害。",
+      "matchThreshold": 3,
+      "criterion": {
+        "action": "slash_use",
+        "timing": "DamageComplete",
+        "factKind": "actual_damage",
+        "minimumAmount": 1,
+        "recipient": "other",
+        "actorCondition": "any"
+      },
+      "choices": [
+        {
+          "skillID": "steppe_rider_hero_pursuit",
+          "effectID": "main"
+        },
+        {
+          "skillID": "steppe_rider_hero_stride",
+          "effectID": "main"
+        }
+      ]
+    },
+    {
+      "id": "evade",
+      "name": "迴騎",
+      "description": "有合法替代選項時選擇以【閃】回應，並完成該次響應。",
+      "matchThreshold": 2,
+      "criterion": {
+        "action": "jink_response",
+        "timing": "PostCardResponded",
+        "factKind": "respond_card",
+        "minimumAmount": 1,
+        "recipient": "self",
+        "actorCondition": "any"
+      },
+      "choices": [
+        {
+          "skillID": "steppe_rider_hero_fall",
+          "effectID": "main"
+        },
+        {
+          "skillID": "steppe_rider_hero_wheel",
+          "effectID": "main"
+        }
+      ]
+    }
+  ]
+}

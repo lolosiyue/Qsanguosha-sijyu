@@ -199,26 +199,44 @@ export function validateContentManifest(value: unknown): ContentManifest {
 
 export type ContentFetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
-export async function fetchContent(manifestValue: unknown, fetcher: ContentFetcher = fetch, includeAi = false): Promise<Map<string, Uint8Array>> {
+const FETCH_CONCURRENCY = 6;
+
+async function fetchEntry(fetcher: ContentFetcher, entry: ContentEntry): Promise<Uint8Array> {
+  let response: Response;
+  try {
+    response = await fetcher(`/rules/content/${entry.sha256}`, {
+      cache: "force-cache", credentials: "omit", redirect: "error"
+    });
+  } catch { throw new Error("rules_reload_required"); }
+  if (!response.ok || response.redirected) throw new Error("rules_reload_required");
+  let bytes: Uint8Array;
+  try { bytes = new Uint8Array(await response.arrayBuffer()); }
+  catch { throw new Error("rules_reload_required"); }
+  if (bytes.length !== entry.size || await sha256(bytes) !== entry.sha256)
+    throw new Error("rules_reload_required");
+  return bytes;
+}
+
+export async function fetchContent(manifestValue: unknown, fetcher: ContentFetcher = fetch, includeAi = false,
+                                   onProgress?: (done: number, total: number) => void): Promise<Map<string, Uint8Array>> {
   const manifest = validateContentManifest(manifestValue);
-  const result = new Map<string, Uint8Array>();
-  for (const entry of manifest.files) {
-    if (entry.role === "ai" && !includeAi) continue;
-    let response: Response;
-    try {
-      response = await fetcher(`/rules/content/${entry.sha256}`, {
-        cache: "force-cache", credentials: "omit", redirect: "error"
-      });
-    } catch { throw new Error("rules_reload_required"); }
-    if (!response.ok || response.redirected) throw new Error("rules_reload_required");
-    let bytes: Uint8Array;
-    try { bytes = new Uint8Array(await response.arrayBuffer()); }
-    catch { throw new Error("rules_reload_required"); }
-    if (bytes.length !== entry.size || await sha256(bytes) !== entry.sha256)
-      throw new Error("rules_reload_required");
-    result.set(entry.path, bytes);
-  }
-  return result;
+  const entries = manifest.files.filter(entry => includeAi || entry.role !== "ai");
+  const files: Uint8Array[] = [];
+  let next = 0;
+  let done = 0;
+  let failed = false;
+  onProgress?.(0, entries.length);
+  const lane = async (): Promise<void> => {
+    // The first failure stops scheduling; Promise.all surfaces that first error.
+    while (!failed && next < entries.length) {
+      const index = next++;
+      try { files[index] = await fetchEntry(fetcher, entries[index]); }
+      catch (error) { failed = true; throw error; }
+      onProgress?.(++done, entries.length);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(FETCH_CONCURRENCY, entries.length) }, lane));
+  return new Map(entries.map((entry, index) => [entry.path, files[index]]));
 }
 
 export interface ContentFs {

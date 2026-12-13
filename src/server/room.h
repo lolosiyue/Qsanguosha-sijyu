@@ -1205,7 +1205,9 @@ private:
     bool m_resolvingLinkedCards = false;
     void notifyLinkedHandCard(const ServerPlayer *owner, int cardId, bool visible,
                               ServerPlayer *receiver = nullptr);
-    std::unique_ptr<GameSnapshotService> m_snapshotService;
+    // Shared with Server's replay-session registry so the GUI can write the takeover
+    // manifest after this Room has been retired.
+    QSharedPointer<GameSnapshotService> m_snapshotService;
     std::unique_ptr<RoomRoster> m_roster;
     std::unique_ptr<PlayerLifecycleService> m_playerLifecycle;
     std::unique_ptr<DamageResolutionService> m_damageResolution;

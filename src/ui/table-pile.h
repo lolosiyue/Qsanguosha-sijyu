@@ -10,6 +10,7 @@
 #include <QPointer>
 
 class CardItem;
+class QParallelAnimationGroup;
 class TableDecks;
 struct CardsMoveStruct;
 
@@ -22,6 +23,7 @@ public:
     {
         m_timer = startTimer(S_CLEARANCE_UPDATE_INTERVAL_MSEC);
     }
+    ~TablePile() override;
     virtual QList<CardItem *> removeCardItems(const QList<int> &card_ids, Player::Place place);
     inline void setSize(QSize newSize)
     {
@@ -75,6 +77,7 @@ protected:
     QMap<int, QPair<QString, QString> > m_convertedCards;
     const TableDecks *m_decks = nullptr;
     QList<QPointer<CardItem> > m_fadingCards;
+    QList<QPointer<QParallelAnimationGroup> > m_fadingGroups;
 };
 
 #endif

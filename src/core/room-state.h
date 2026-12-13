@@ -97,6 +97,8 @@ public:
 
 protected:
     QHash<int, WrappedCard *> m_cards;
+    // A hint only. Revalidate the current wrapper/face before following a history pointer.
+    mutable QHash<const Card *, int> m_projectableCardIds;
     bool m_isClient;
     QThread *m_ownerThread;
     std::function<void()> m_identityChanged;

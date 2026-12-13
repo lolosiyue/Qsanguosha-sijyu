@@ -1,11 +1,21 @@
 #include "resolution-history.h"
 #include "snapshot-json-writer.h"
 
+#include <QBuffer>
+#include <QCryptographicHash>
 #include <QDataStream>
 #include <QDebug>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
 #include <QList>
 #include <QQueue>
+#include <QSaveFile>
 #include <QSet>
 #include <QSharedPointer>
 #include <QStringList>
@@ -31,8 +41,11 @@ template<typename T> class Records {
         std::shared_ptr<QVector<T>> page;
     };
     std::shared_ptr<Node> root;
+    // The newest page receives almost every append and completion. Keep
+    // it outside the tree until full, sharing it with immutable snapshots.
+    std::shared_ptr<QVector<T>> tail;
     qsizetype count = 0;
-    QVector<T> &writablePage(qsizetype index)
+    Node &writableLeaf(qsizetype index)
     {
         // Root uniqueness alone is insufficient: descendants may still belong
         // to a retained snapshot after an earlier path was detached.
@@ -42,37 +55,66 @@ template<typename T> class Records {
             if (!*link) *link = std::make_shared<Node>();
             else if (!link->unique()) *link = std::make_shared<Node>(**link);
             Node &node = **link;
-            if (bit < 0) {
-                if (!node.page) {
-                    node.page = std::make_shared<QVector<T>>();
-                    node.page->reserve(PageSize);
-                } else if (!node.page.unique()) {
-                    node.page = std::make_shared<QVector<T>>(*node.page);
-                }
-                // QVector detaches its implicitly shared storage on mutation.
-                return *node.page;
-            }
+            if (bit < 0) return node;
             link = ((pageId >> bit) & 1) ? &node.right : &node.left;
         }
     }
-    const QVector<T> *pageAt(qsizetype index) const
+    const Node *nodeAt(qsizetype index) const
     {
         const Node *node = root.get();
         const quint64 pageId = quint64(index / PageSize);
         for (int bit = 31; bit >= 0 && node; --bit)
             node = ((pageId >> bit) & 1) ? node->right.get() : node->left.get();
+        return node;
+    }
+    bool isTail(qsizetype page) const
+    {
+        return count && page == (count - 1) / PageSize;
+    }
+    const QVector<T> *pageAt(qsizetype index) const
+    {
+        if (isTail(index / PageSize)) return tail.get();
+        const Node *node = nodeAt(index);
         return node ? node->page.get() : nullptr;
     }
+    static QVector<T> &detachPage(std::shared_ptr<QVector<T>> &page)
+    {
+        if (!page.unique()) page = std::make_shared<QVector<T>>(*page);
+        // QVector's implicitly shared storage detaches on actual mutation.
+        return *page;
+    }
 public:
+    qsizetype pageCount() const { return (count + PageSize - 1) / PageSize; }
+    // Records the page at pageIndex holds; only the last page can be short.
+    qsizetype pageRecordCount(qsizetype pageIndex) const
+    {
+        return qMin<qsizetype>(PageSize, count - pageIndex * PageSize);
+    }
+    // A page is never changed in place while anyone else holds this pointer, and
+    // a held page cannot be freed, so its address identifies its content.
+    std::shared_ptr<QVector<T>> sharedPage(qsizetype pageIndex) const
+    {
+        if (isTail(pageIndex)) return tail;
+        const Node *node = nodeAt(pageIndex * PageSize);
+        return node ? node->page : std::shared_ptr<QVector<T>>();
+    }
     qsizetype size() const { return count; }
     const T &at(qsizetype index) const { return pageAt(index)->at(index % PageSize); }
-    void set(qsizetype index, const T &value)
+    T &writableAt(qsizetype index)
     {
-        writablePage(index)[index % PageSize] = value;
+        auto &page = isTail(index / PageSize) ? tail : writableLeaf(index).page;
+        return detachPage(page)[index % PageSize];
     }
+    void set(qsizetype index, const T &value) { writableAt(index) = value; }
     void append(const T &value)
     {
-        writablePage(count).append(value);
+        if (count % PageSize == 0) {
+            auto next = std::make_shared<QVector<T>>();
+            next->reserve(PageSize);
+            if (count) writableLeaf(count - 1).page = std::move(tail);
+            tail = std::move(next);
+        }
+        detachPage(tail).append(value);
         ++count;
     }
     struct Iterator {
@@ -95,19 +137,57 @@ public:
     Iterator cend() const { return end(); }
 };
 
+// These are closed vocabularies. Store the labels once, with the most
+// frequent value first. The indices never cross a query or save boundary.
+static const QString eventNames[] = {
+    QStringLiteral("skill"), QStringLiteral("game"), QStringLiteral("round"),
+    QStringLiteral("turn"), QStringLiteral("phase"), QStringLiteral("use_card"),
+    QStringLiteral("respond_card"), QStringLiteral("damage"), QStringLiteral("move_cards"),
+    QStringLiteral("extra_turn"), QStringLiteral("death"), QStringLiteral("dying"),
+    QStringLiteral("pindian"), QStringLiteral("recover"), QStringLiteral("draw"),
+    QStringLiteral("judge"), QStringLiteral("player_state"), QStringLiteral("lose_hp"),
+    QStringLiteral("show_cards")
+};
+static const QString terminalNames[] = {
+    QStringLiteral("completed"), QStringLiteral("cancelled"), QStringLiteral("skipped"),
+    QStringLiteral("broken"), QStringLiteral("interrupted"), QStringLiteral("aborted"),
+    QStringLiteral("pay_failed"), QStringLiteral("prevented")
+};
+static constexpr quint8 InvalidLabel = 255;
+
+template<std::size_t Size>
+static quint8 labelIndex(const QString &name, const QString (&labels)[Size])
+{
+    static_assert(Size < InvalidLabel, "history label index overflow");
+    for (std::size_t i = 0; i < Size; ++i)
+        if (name == labels[i]) return quint8(i);
+    return InvalidLabel;
+}
+
 struct EventRecord {
     qint64 id = 0;
     qint64 parentId = 0;
-    QString kind;
     qint64 roundId = 0;
     qint64 turnId = 0;
     qint64 phaseId = 0;
-    QString status = QStringLiteral("active");
-    QString outcome;
+    quint8 kindIndex = InvalidLabel;
+    quint8 resultIndex = InvalidLabel;
+    bool emptyOutcome = false;
     QVariantMap data;
+
+    const QString &kindName() const { return eventNames[kindIndex]; }
+    bool active() const { return resultIndex == InvalidLabel; }
+    QString statusName() const { return active() ? QStringLiteral("active") : QStringLiteral("finished"); }
+    QString outcomeName() const
+    {
+        // Imported active records can have either a null or an empty string.
+        if (active()) return emptyOutcome ? QStringLiteral("") : QString();
+        return terminalNames[resultIndex];
+    }
 };
 
 struct FactRecord {
+    const QString &kindName() const { return kind; }
     qint64 id = 0;
     qint64 sequence = 0;
     qint64 eventId = 0;
@@ -183,13 +263,11 @@ static bool parseId(const QVariant &value, qint64 *id)
 
 static const QSet<QString> &eventKinds()
 {
-    static const QSet<QString> kinds = {QStringLiteral("game"), QStringLiteral("round"),
-        QStringLiteral("turn"), QStringLiteral("phase"), QStringLiteral("skill"),
-        QStringLiteral("use_card"), QStringLiteral("respond_card"), QStringLiteral("damage"),
-        QStringLiteral("move_cards"), QStringLiteral("extra_turn"), QStringLiteral("death"),
-        QStringLiteral("dying"), QStringLiteral("pindian"), QStringLiteral("recover"),
-        QStringLiteral("draw"), QStringLiteral("judge"), QStringLiteral("player_state"), QStringLiteral("lose_hp"),
-        QStringLiteral("show_cards")};
+    static const QSet<QString> kinds = [] {
+        QSet<QString> names;
+        for (const QString &item : eventNames) names.insert(item);
+        return names;
+    }();
     return kinds;
 }
 
@@ -239,10 +317,7 @@ static bool queryCovered(const QVariantMap &filter, const QSet<QString> &covered
 
 static bool terminalOutcome(const QString &outcome)
 {
-    static const QSet<QString> outcomes = {QStringLiteral("cancelled"), QStringLiteral("skipped"),
-        QStringLiteral("broken"), QStringLiteral("interrupted"), QStringLiteral("completed"),
-        QStringLiteral("aborted"), QStringLiteral("pay_failed"), QStringLiteral("prevented")};
-    return outcomes.contains(outcome);
+    return labelIndex(outcome, terminalNames) != InvalidLabel;
 }
 
 static bool pureValue(const QVariant &value, QVariant *result, int depth = 0)
@@ -293,6 +368,16 @@ static bool pureValue(const QVariant &value, QVariant *result, int depth = 0)
 
 static QVariantMap cleanMap(const QVariantMap &source, bool *valid = nullptr)
 {
+    // Flat scalar metadata (including legacy skill entries) is already
+    // canonical. Complex payloads still take the complete recursive validator.
+    const bool scalar = std::all_of(source.cbegin(), source.cend(), [](const QVariant &v) {
+        const int type = v.userType();
+        return type == QMetaType::QString || type == QMetaType::Int || type == QMetaType::Bool;
+    });
+    if (scalar) {
+        if (valid) *valid = true;
+        return source;
+    }
     QVariant clean;
     const bool ok = pureValue(source, &clean);
     if (valid) *valid = ok;
@@ -313,6 +398,7 @@ class PayloadCache {
 
     QHash<QByteArray, QVariantMap> entries;
     QQueue<QByteArray> insertionOrder;
+    QHash<QString, QByteArray> recentSkillKeys;
     int keyBytes = 0;
     const bool enabled = qgetenv("QSAN_HISTORY_PAYLOAD_SHARING") != QByteArrayLiteral("0");
 
@@ -362,6 +448,7 @@ class PayloadCache {
         }
         case QMetaType::QVariantMap: {
             const QVariantMap a = left.toMap(), b = right.toMap();
+            if (a.isSharedWith(b)) return true;
             if (a.size() != b.size()) return false;
             auto bi = b.cbegin();
             for (auto ai = a.cbegin(); ai != a.cend(); ++ai, ++bi)
@@ -383,14 +470,34 @@ public:
     QVariantMap intern(const QVariantMap &clean)
     {
         if (!enabled || clean.isEmpty()) return clean;
+        // A seat broadcast repeats the same legacy payload for many skills.
+        // A name only suggests an existing entry. Check every typed field,
+        // including nullness and double bits, before reusing the stored map.
+        const QVariant skill = clean.value(QStringLiteral("skill_name"));
+        const QString name = skill.userType() == QMetaType::QString ? skill.toString() : QString();
+        const QVariantMap *previous = nullptr;
+        if (!name.isEmpty()) {
+            const auto recent = recentSkillKeys.constFind(name);
+            if (recent != recentSkillKeys.cend()) {
+                const auto entry = entries.constFind(recent.value());
+                if (entry != entries.cend()) previous = &entry.value();
+            }
+        }
+        // A shared QMap already passed the bounded check on insertion.
+        if (previous && previous->isSharedWith(clean)) return clean;
         int nodes = 0, stringUnits = 0;
         if (!fits(clean, nodes, stringUnits)) return clean;
+        if (previous && sameValue(clean, *previous)) return *previous;
         QByteArray key;
         QDataStream stream(&key, QIODevice::WriteOnly);
         stream.setVersion(QDataStream::Qt_5_6);
         stream.setFloatingPointPrecision(QDataStream::DoublePrecision);
         stream << clean;
         if (stream.status() != QDataStream::Ok || key.size() > MaxKeyBytes) return clean;
+        if (!name.isEmpty()) {
+            if (recentSkillKeys.size() >= 512) recentSkillKeys.clear();
+            recentSkillKeys.insert(name, key);
+        }
         const auto found = entries.constFind(key);
         if (found != entries.cend()) {
             // Typed bytes and a full equality check both have to agree. Never
@@ -413,6 +520,7 @@ public:
     {
         entries.clear();
         insertionOrder.clear();
+        recentSkillKeys.clear();
         keyBytes = 0;
     }
 };
@@ -422,12 +530,12 @@ static QVariantMap eventMap(const EventRecord &event)
     QVariantMap result;
     result.insert(QStringLiteral("id"), idString(event.id));
     result.insert(QStringLiteral("parent_id"), idString(event.parentId));
-    result.insert(QStringLiteral("kind"), event.kind);
+    result.insert(QStringLiteral("kind"), event.kindName());
     result.insert(QStringLiteral("round_id"), idString(event.roundId));
     result.insert(QStringLiteral("turn_id"), idString(event.turnId));
     result.insert(QStringLiteral("phase_id"), idString(event.phaseId));
-    result.insert(QStringLiteral("status"), event.status);
-    result.insert(QStringLiteral("outcome"), event.outcome);
+    result.insert(QStringLiteral("status"), event.statusName());
+    result.insert(QStringLiteral("outcome"), event.outcomeName());
     result.insert(QStringLiteral("data"), event.data);
     return result;
 }
@@ -446,17 +554,52 @@ static QVariantMap factMap(const FactRecord &fact)
     return result;
 }
 
+// Event IDs increase strictly, with gaps occupied by facts. Store a new
+// run only at a gap. Restored journals use the same validated ordering.
+// This avoids a hash entry for every seat's identical skill notification.
+class EventPositions {
+    struct Run { qint64 first; qsizetype position; };
+    QVector<Run> runs;
+    qsizetype count = 0;
+
+public:
+    void append(qint64 id)
+    {
+        if (runs.isEmpty() || id - runs.constLast().first != count - runs.constLast().position)
+            runs.append(Run{id, count});
+        ++count;
+    }
+
+    qsizetype position(qint64 id) const
+    {
+        if (runs.isEmpty() || id < runs.constFirst().first) return -1;
+        if (id >= runs.constLast().first) {
+            const auto &run = runs.constLast();
+            const qint64 offset = id - run.first;
+            return offset < count - run.position ? run.position + qsizetype(offset) : -1;
+        }
+        const auto next = std::upper_bound(runs.cbegin(), runs.cend(), id,
+            [](qint64 key, const Run &run) { return key < run.first; });
+        const auto &run = *(next - 1);
+        const qint64 offset = id - run.first;
+        return offset < next->position - run.position ? run.position + qsizetype(offset) : -1;
+    }
+};
+
 struct Index {
-    QHash<qint64, qsizetype> byId;
+    EventPositions byId;
     QHash<QString, QVector<qsizetype>> byKind;
     QHash<qint64, QVector<qsizetype>> byRound, byTurn, byPhase, byEvent;
-    template<typename T> void add(const T &record, qsizetype position, qint64 eventId) {
-        byId.insert(record.id, position);
-        byKind[record.kind].append(position);
-        byRound[record.roundId].append(position);
-        byTurn[record.turnId].append(position);
-        byPhase[record.phaseId].append(position);
-        byEvent[eventId].append(position);
+    template<typename T> void add(const T &record, qsizetype position, qint64 eventId = 0) {
+        if (eventId) byEvent[eventId].append(position);
+        else byId.append(record.id);
+        byKind[record.kindName()].append(position);
+        // An opening broadcast precedes all three scopes. Queries for a
+        // zero scope still match the stored row, using another index or the
+        // journal directly instead of retaining three copies of every offset.
+        if (record.roundId) byRound[record.roundId].append(position);
+        if (record.turnId) byTurn[record.turnId].append(position);
+        if (record.phaseId) byPhase[record.phaseId].append(position);
     }
 };
 
@@ -464,19 +607,19 @@ static Scope scopeFor(const Journal &journal, const Index &index)
 {
     Scope scope;
     if (journal.contextEventId) {
-        const auto found = index.byId.constFind(journal.contextEventId);
-        if (found != index.byId.cend()) {
-            const EventRecord &event = journal.events.at(found.value());
+        const auto position = index.byId.position(journal.contextEventId);
+        if (position >= 0) {
+            const EventRecord &event = journal.events.at(position);
             scope = {event.roundId, event.turnId, event.phaseId};
         }
     }
     for (qint64 id : journal.active) {
-        const auto found = index.byId.constFind(id);
-        if (found == index.byId.cend()) continue;
-        const EventRecord &event = journal.events.at(found.value());
-        if (event.kind == QLatin1String("round")) scope.roundId = id;
-        if (event.kind == QLatin1String("turn")) { scope.turnId = id; scope.phaseId = 0; }
-        if (event.kind == QLatin1String("phase")) scope.phaseId = id;
+        const auto position = index.byId.position(id);
+        if (position < 0) continue;
+        const EventRecord &event = journal.events.at(position);
+        if (event.kindName() == QLatin1String("round")) scope.roundId = id;
+        if (event.kindName() == QLatin1String("turn")) { scope.turnId = id; scope.phaseId = 0; }
+        if (event.kindName() == QLatin1String("phase")) scope.phaseId = id;
     }
     if (!journal.contextEventId && journal.roundScopeId) scope.roundId = journal.roundScopeId;
     return scope;
@@ -540,21 +683,20 @@ static bool validateJournal(const Journal &journal, QString *error)
     QHash<qint64, qint64> nearestTurns;
     qint64 previousId = 0, maxId = 0;
     for (const EventRecord &event : journal.events) {
-        if (event.id <= previousId || !eventKind(event.kind)
-            || (event.status != QLatin1String("active") && event.status != QLatin1String("finished"))
-            || (event.status == QLatin1String("active") ? !event.outcome.isEmpty() : !terminalOutcome(event.outcome)))
+        if (event.id <= previousId || event.kindIndex >= std::size(eventNames)
+            || (!event.active() && event.resultIndex >= std::size(terminalNames)))
             return fail("invalid event identity, order or status");
         if (event.parentId && (event.parentId >= event.id || !events.contains(event.parentId)))
             return fail("invalid event ancestry");
         events.insert(event.id, &event);
-        nearestTurns.insert(event.id, event.kind == QLatin1String("turn")
+        nearestTurns.insert(event.id, event.kindName() == QLatin1String("turn")
             ? event.id : nearestTurns.value(event.parentId));
         previousId = event.id;
         maxId = event.id;
     }
     auto validScope = [&events](qint64 id, const char *kind) {
         const auto it = events.constFind(id);
-        return id == 0 || (it != events.cend() && it.value()->kind == QLatin1String(kind));
+        return id == 0 || (it != events.cend() && it.value()->kindName() == QLatin1String(kind));
     };
     auto scopes = [&validScope](qint64 round, qint64 turn, qint64 phase) {
         return validScope(round, "round") && validScope(turn, "turn") && validScope(phase, "phase");
@@ -562,36 +704,36 @@ static bool validateJournal(const Journal &journal, QString *error)
     QSet<qint64> active;
     for (qint64 id : journal.active) {
         const auto it = events.constFind(id);
-        if (active.contains(id) || it == events.cend() || it.value()->kind != QLatin1String("round")
-            || it.value()->status != QLatin1String("active")) return fail("unsafe active scope");
+        if (active.contains(id) || it == events.cend() || it.value()->kindName() != QLatin1String("round")
+            || !it.value()->active()) return fail("unsafe active scope");
         active.insert(id);
     }
     if (journal.roundScopeId) {
         const auto it = events.constFind(journal.roundScopeId);
-        if (it == events.cend() || it.value()->kind != QLatin1String("round")
-            || it.value()->status != QLatin1String("active")) return fail("invalid round scope");
+        if (it == events.cend() || it.value()->kindName() != QLatin1String("round")
+            || !it.value()->active()) return fail("invalid round scope");
     }
     for (const EventRecord &event : journal.events) {
         if (!validEventReferences(event.data, events) || !scopes(event.roundId, event.turnId, event.phaseId)
             || event.turnId > event.id || event.phaseId > event.id
-            || (event.kind != QLatin1String("turn") && event.roundId > event.id)
-            || (event.kind == QLatin1String("round") && event.roundId != event.id)
-            || (event.kind == QLatin1String("turn") && event.turnId != event.id)
-            || (event.kind == QLatin1String("phase") && event.phaseId != event.id))
+            || (event.kindName() != QLatin1String("turn") && event.roundId > event.id)
+            || (event.kindName() == QLatin1String("round") && event.roundId != event.id)
+            || (event.kindName() == QLatin1String("turn") && event.turnId != event.id)
+            || (event.kindName() == QLatin1String("phase") && event.phaseId != event.id))
             return fail("invalid event scope references");
         const EventRecord *parent = events.value(event.parentId, nullptr);
-        if (event.kind == QLatin1String("turn")) {
+        if (event.kindName() == QLatin1String("turn")) {
             // Inserted turns keep causal ancestry but start their own range.
             if (event.phaseId != 0) return fail("turn cannot inherit a phase");
-        } else if (event.kind == QLatin1String("phase")) {
+        } else if (event.kindName() == QLatin1String("phase")) {
             if (event.turnId != nearestTurns.value(event.parentId))
                 return fail("phase belongs to a different turn");
-        } else if (event.kind != QLatin1String("round")) {
+        } else if (event.kindName() != QLatin1String("round")) {
             if (event.turnId != (parent ? parent->turnId : 0)
                 || event.phaseId != (parent ? parent->phaseId : 0))
                 return fail("event does not inherit its parent scope");
         }
-        if (event.status == QLatin1String("active") && !active.contains(event.id)
+        if (event.active() && !active.contains(event.id)
             && event.id != journal.roundScopeId) return fail("untracked active event");
     }
     previousId = 0;
@@ -656,6 +798,35 @@ static QVariantList recordsToVariant(const Records<EventRecord> &events)
     return result;
 }
 
+static bool writeEventRecord(SnapshotJsonWriter &writer, const EventRecord &event)
+{
+    return writer.beginObject()
+        && writer.field(QStringLiteral("id"), idString(event.id))
+        && writer.field(QStringLiteral("parent_id"), idString(event.parentId))
+        && writer.field(QStringLiteral("kind"), event.kindName())
+        && writer.field(QStringLiteral("round_id"), idString(event.roundId))
+        && writer.field(QStringLiteral("turn_id"), idString(event.turnId))
+        && writer.field(QStringLiteral("phase_id"), idString(event.phaseId))
+        && writer.field(QStringLiteral("status"), event.statusName())
+        && writer.field(QStringLiteral("outcome"), event.outcomeName())
+        && writer.field(QStringLiteral("data"), persistentPayload(event.data))
+        && writer.endObject();
+}
+
+static bool writeFactRecord(SnapshotJsonWriter &writer, const FactRecord &fact)
+{
+    return writer.beginObject()
+        && writer.field(QStringLiteral("id"), idString(fact.id))
+        && writer.field(QStringLiteral("sequence"), idString(fact.sequence))
+        && writer.field(QStringLiteral("event_id"), idString(fact.eventId))
+        && writer.field(QStringLiteral("kind"), fact.kind)
+        && writer.field(QStringLiteral("round_id"), idString(fact.roundId))
+        && writer.field(QStringLiteral("turn_id"), idString(fact.turnId))
+        && writer.field(QStringLiteral("phase_id"), idString(fact.phaseId))
+        && writer.field(QStringLiteral("data"), persistentPayload(fact.data))
+        && writer.endObject();
+}
+
 static void remapPlayers(QVariant &value, const QMap<QString, QString> &mapping, const QString &key = QString())
 {
     if (value.userType() == QMetaType::QVariantMap) {
@@ -697,7 +868,7 @@ struct ResolutionHistoryService::Data : public QSharedData {
     Data(const Data &other) : QSharedData(other), journal(QSharedPointer<Journal>::create(*other.journal)), events(other.events), facts(other.facts) {}
     void rebuild() {
         events = Index(); facts = Index();
-        for (qsizetype i = 0; i < journal->events.size(); ++i) events.add(journal->events.at(i), i, journal->events.at(i).id);
+        for (qsizetype i = 0; i < journal->events.size(); ++i) events.add(journal->events.at(i), i);
         for (qsizetype i = 0; i < journal->facts.size(); ++i) facts.add(journal->facts.at(i), i, journal->facts.at(i).eventId);
     }
 };
@@ -750,36 +921,352 @@ bool ResolutionHistorySnapshot::writeJson(SnapshotJsonWriter &writer) const
         || !writer.field(QStringLiteral("next_sequence"), idString(d->journal->nextSequence))
         || !writer.field(QStringLiteral("round_scope_id"), idString(d->journal->roundScopeId))) return false;
     if (!writer.key(QStringLiteral("events")) || !writer.beginArray()) return false;
-    for (const EventRecord &event : d->journal->events) {
-        if (!writer.beginObject()
-            || !writer.field(QStringLiteral("id"), idString(event.id))
-            || !writer.field(QStringLiteral("parent_id"), idString(event.parentId))
-            || !writer.field(QStringLiteral("kind"), event.kind)
-            || !writer.field(QStringLiteral("round_id"), idString(event.roundId))
-            || !writer.field(QStringLiteral("turn_id"), idString(event.turnId))
-            || !writer.field(QStringLiteral("phase_id"), idString(event.phaseId))
-            || !writer.field(QStringLiteral("status"), event.status)
-            || !writer.field(QStringLiteral("outcome"), event.outcome)
-            || !writer.field(QStringLiteral("data"), persistentPayload(event.data))
-            || !writer.endObject()) return false;
-    }
+    for (const EventRecord &event : d->journal->events)
+        if (!writeEventRecord(writer, event)) return false;
     if (!writer.endArray() || !writer.key(QStringLiteral("facts")) || !writer.beginArray()) return false;
-    for (const FactRecord &fact : d->journal->facts) {
-        if (!writer.beginObject()
-            || !writer.field(QStringLiteral("id"), idString(fact.id))
-            || !writer.field(QStringLiteral("sequence"), idString(fact.sequence))
-            || !writer.field(QStringLiteral("event_id"), idString(fact.eventId))
-            || !writer.field(QStringLiteral("kind"), fact.kind)
-            || !writer.field(QStringLiteral("round_id"), idString(fact.roundId))
-            || !writer.field(QStringLiteral("turn_id"), idString(fact.turnId))
-            || !writer.field(QStringLiteral("phase_id"), idString(fact.phaseId))
-            || !writer.field(QStringLiteral("data"), persistentPayload(fact.data))
-            || !writer.endObject()) return false;
-    }
+    for (const FactRecord &fact : d->journal->facts)
+        if (!writeFactRecord(writer, fact)) return false;
     if (!writer.endArray() || !writer.key(QStringLiteral("active")) || !writer.beginArray()) return false;
     for (qint64 id : d->journal->active)
         if (!writer.value(idString(id))) return false;
     return writer.endArray() && writer.endObject();
+}
+
+struct ResolutionHistoryChunkStore::Data {
+    struct Entry {
+        // Pins the page: a page that is still referenced is never modified in
+        // place and its address is never reused, so the pointer keys its bytes.
+        std::shared_ptr<const void> page;
+        QString sha256;
+        qint64 bytes = 0;
+        int count = 0;
+    };
+    QString directory;
+    QHash<const void *, Entry> cache;
+    QHash<const void *, Entry> pending;
+    // Chunk files this store wrote, whether or not that save succeeded.
+    QSet<QString> created;
+};
+
+namespace {
+
+constexpr int MaxChunkCount = 65536;
+constexpr int MaxChunkRecords = 65536;
+constexpr qint64 MaxChunkBytes = 32 * 1024 * 1024;
+constexpr qint64 MaxTotalChunkBytes = qint64(1024) * 1024 * 1024;
+
+QString chunkPath(const QString &directory, const QString &sha256)
+{
+    return directory + QLatin1Char('/') + sha256 + QStringLiteral(".json");
+}
+
+bool isLowerHexSha256(const QString &text)
+{
+    if (text.size() != 64) return false;
+    for (QChar ch : text) {
+        const ushort code = ch.unicode();
+        if (!((code >= '0' && code <= '9') || (code >= 'a' && code <= 'f'))) return false;
+    }
+    return true;
+}
+
+QString sha256Of(const QByteArray &bytes)
+{
+    return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+}
+
+// Makes <sha256>.json exist with exactly these bytes. A file that is already
+// there and hashes to its own name is reused untouched.
+bool ensureChunkFile(const QString &directory, const QString &sha256, const QByteArray &bytes,
+                     bool *wrote, QString *error)
+{
+    const QString path = chunkPath(directory, sha256);
+    const QFileInfo existing(path);
+    if (existing.exists()) {
+        if (existing.isFile() && !existing.isSymLink() && existing.size() == bytes.size()) {
+            QFile file(path);
+            if (file.open(QIODevice::ReadOnly) && sha256Of(file.readAll()) == sha256) return true;
+        }
+    } else if (!QDir().mkpath(directory)) {
+        *error = QStringLiteral("cannot create history chunk directory");
+        return false;
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+        *error = QStringLiteral("cannot write history chunk: %1").arg(file.errorString());
+        return false;
+    }
+    *wrote = true;
+    return true;
+}
+
+// Stores every page of one record list, in order. refs and the shared chunks
+// list grow page by page so a failure still reports what was written.
+template<typename T, typename WriteRecord>
+bool storeRecordPages(const Records<T> &records, ResolutionHistoryChunkStore::Data &store,
+                      WriteRecord writeRecord, QList<ResolutionHistoryChunkRef> *chunks,
+                      QList<ResolutionHistoryChunkRef> *refs, QString *error)
+{
+    for (qsizetype index = 0; index < records.pageCount(); ++index) {
+        const std::shared_ptr<QVector<T>> page = records.sharedPage(index);
+        if (!page || qsizetype(page->size()) != records.pageRecordCount(index)) {
+            *error = QStringLiteral("inconsistent resolution history page");
+            return false;
+        }
+        ResolutionHistoryChunkStore::Data::Entry entry;
+        const auto hit = store.cache.constFind(page.get());
+        if (hit != store.cache.constEnd() && QFileInfo::exists(chunkPath(store.directory, hit->sha256))) {
+            entry = hit.value();
+        } else {
+            QBuffer buffer;
+            buffer.open(QIODevice::WriteOnly);
+            SnapshotJsonWriter writer(buffer);
+            bool ok = writer.beginArray();
+            for (const T &record : *page) {
+                if (!ok) break;
+                ok = writeRecord(writer, record);
+            }
+            if (!ok || !writer.endArray() || !writer.finish()) {
+                *error = writer.error().isEmpty()
+                    ? QStringLiteral("cannot serialize resolution history page") : writer.error();
+                return false;
+            }
+            const QByteArray &bytes = buffer.data();
+            if (bytes.size() > MaxChunkBytes) {
+                *error = QStringLiteral("resolution history page is too large");
+                return false;
+            }
+            entry.page = page;
+            entry.sha256 = sha256Of(bytes);
+            entry.bytes = bytes.size();
+            entry.count = int(page->size());
+            bool wrote = false;
+            if (!ensureChunkFile(store.directory, entry.sha256, bytes, &wrote, error)) return false;
+            if (wrote) store.created.insert(entry.sha256);
+        }
+        store.pending.insert(page.get(), entry);
+        ResolutionHistoryChunkRef ref;
+        ref.sha256 = entry.sha256;
+        ref.bytes = entry.bytes;
+        ref.count = entry.count;
+        ref.created = store.created.contains(entry.sha256);
+        if (chunks) chunks->append(ref);
+        refs->append(ref);
+    }
+    return true;
+}
+
+bool writeChunkList(SnapshotJsonWriter &writer, const QString &key,
+                    const QList<ResolutionHistoryChunkRef> &refs)
+{
+    if (!writer.key(key) || !writer.beginArray()) return false;
+    for (const ResolutionHistoryChunkRef &ref : refs) {
+        if (!writer.beginObject()
+            || !writer.field(QStringLiteral("sha256"), ref.sha256)
+            || !writer.field(QStringLiteral("count"), ref.count)
+            || !writer.endObject()) return false;
+    }
+    return writer.endArray();
+}
+
+} // namespace
+
+ResolutionHistoryChunkStore::ResolutionHistoryChunkStore(const QString &directory) : d(new Data)
+{
+    d->directory = directory;
+}
+
+ResolutionHistoryChunkStore::~ResolutionHistoryChunkStore() = default;
+
+QString ResolutionHistoryChunkStore::directory() const { return d->directory; }
+
+void ResolutionHistoryChunkStore::finishSave(bool succeeded)
+{
+    if (succeeded) d->cache.swap(d->pending);
+    d->pending.clear();
+}
+
+void ResolutionHistoryChunkStore::releasePages()
+{
+    d->cache.clear();
+    d->pending.clear();
+}
+
+bool ResolutionHistorySnapshot::writeJsonChunked(SnapshotJsonWriter &writer,
+                                                 ResolutionHistoryChunkStore &store,
+                                                 QList<ResolutionHistoryChunkRef> *chunks,
+                                                 QString *error) const
+{
+    QString localError;
+    if (!error) error = &localError;
+    if (!d || !d->journal) return writeJson(writer);
+    const Journal &journal = *d->journal;
+    ResolutionHistoryChunkStore::Data &state = *store.d;
+    state.pending.clear();
+    QList<ResolutionHistoryChunkRef> eventRefs, factRefs;
+    if (!storeRecordPages(journal.events, state, writeEventRecord, chunks, &eventRefs, error)
+        || !storeRecordPages(journal.facts, state, writeFactRecord, chunks, &factRefs, error))
+        return false;
+    if (!writer.beginObject()
+        || !writer.field(QStringLiteral("version"), ChunkedHistoryVersion)
+        || !writer.field(QStringLiteral("coverage"), coverageMap(journal))
+        || !writer.field(QStringLiteral("complete"), isComplete())
+        || !writer.field(QStringLiteral("next_id"), idString(journal.nextId))
+        || !writer.field(QStringLiteral("next_sequence"), idString(journal.nextSequence))
+        || !writer.field(QStringLiteral("round_scope_id"), idString(journal.roundScopeId))
+        || !writeChunkList(writer, QStringLiteral("event_chunks"), eventRefs)
+        || !writeChunkList(writer, QStringLiteral("fact_chunks"), factRefs)
+        || !writer.key(QStringLiteral("active")) || !writer.beginArray()) {
+        *error = writer.error();
+        return false;
+    }
+    for (qint64 id : journal.active) {
+        if (!writer.value(idString(id))) { *error = writer.error(); return false; }
+    }
+    if (!writer.endArray() || !writer.endObject()) { *error = writer.error(); return false; }
+    return true;
+}
+
+namespace {
+
+struct ChunkSpec {
+    QString sha256;
+    int count = 0;
+};
+
+bool readChunkList(const QJsonObject &history, const QString &key, QList<ChunkSpec> *specs,
+                   QString *error)
+{
+    const QJsonValue value = history.value(key);
+    if (!value.isArray()) {
+        *error = QStringLiteral("history %1 is missing or not an array").arg(key);
+        return false;
+    }
+    const QJsonArray array = value.toArray();
+    if (array.size() > MaxChunkCount) {
+        *error = QStringLiteral("history %1 lists too many chunks").arg(key);
+        return false;
+    }
+    for (const QJsonValue &item : array) {
+        const QJsonObject object = item.toObject();
+        const QJsonValue sha = object.value(QStringLiteral("sha256"));
+        const QJsonValue count = object.value(QStringLiteral("count"));
+        if (!item.isObject() || object.size() != 2 || !sha.isString() || !count.isDouble()
+            || !isLowerHexSha256(sha.toString())
+            || std::floor(count.toDouble()) != count.toDouble()
+            || count.toDouble() < 1 || count.toDouble() > MaxChunkRecords) {
+            *error = QStringLiteral("history %1 has a malformed chunk entry").arg(key);
+            return false;
+        }
+        ChunkSpec spec;
+        spec.sha256 = sha.toString();
+        spec.count = int(count.toDouble());
+        specs->append(spec);
+    }
+    return true;
+}
+
+// Appends the verified records of every listed chunk to out.
+bool readChunks(const QList<ChunkSpec> &specs, const QString &chunkDir, qint64 *totalBytes,
+                QJsonArray *out, QString *error)
+{
+    for (const ChunkSpec &spec : specs) {
+        const QString path = chunkPath(chunkDir, spec.sha256);
+        const QFileInfo info(path);
+        if (!info.isFile() || info.isSymLink()) {
+            *error = QStringLiteral("history chunk %1 is missing or not a regular file").arg(spec.sha256);
+            return false;
+        }
+        if (info.size() > MaxChunkBytes || *totalBytes + info.size() > MaxTotalChunkBytes) {
+            *error = QStringLiteral("history chunk %1 exceeds the size limit").arg(spec.sha256);
+            return false;
+        }
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            *error = QStringLiteral("history chunk %1 cannot be read").arg(spec.sha256);
+            return false;
+        }
+        const QByteArray bytes = file.readAll();
+        if (file.error() != QFileDevice::NoError || bytes.size() != info.size()) {
+            *error = QStringLiteral("history chunk %1 cannot be read").arg(spec.sha256);
+            return false;
+        }
+        *totalBytes += bytes.size();
+        if (sha256Of(bytes) != spec.sha256) {
+            *error = QStringLiteral("history chunk %1 failed hash verification").arg(spec.sha256);
+            return false;
+        }
+        QJsonParseError parseError;
+        const QJsonDocument document = QJsonDocument::fromJson(bytes, &parseError);
+        if (parseError.error != QJsonParseError::NoError || !document.isArray()) {
+            *error = QStringLiteral("history chunk %1 is not a JSON array").arg(spec.sha256);
+            return false;
+        }
+        const QJsonArray records = document.array();
+        if (records.size() != spec.count) {
+            *error = QStringLiteral("history chunk %1 holds %2 records, expected %3")
+                .arg(spec.sha256).arg(records.size()).arg(spec.count);
+            return false;
+        }
+        for (const QJsonValue &record : records) out->append(record);
+    }
+    return true;
+}
+
+} // namespace
+
+bool ResolutionHistorySnapshot::isChunkedJson(const QJsonObject &history)
+{
+    const QJsonValue version = history.value(QStringLiteral("version"));
+    return version.isDouble() && version.toDouble() == ChunkedHistoryVersion;
+}
+
+bool ResolutionHistorySnapshot::expandChunkedJson(QJsonObject *history, const QString &chunkDir,
+                                                  QString *error)
+{
+    QString localError;
+    if (!error) error = &localError;
+    if (!history || !isChunkedJson(*history)) return true;
+    if (history->contains(QStringLiteral("events")) || history->contains(QStringLiteral("facts"))) {
+        *error = QStringLiteral("chunked history must not carry inline records");
+        return false;
+    }
+    QList<ChunkSpec> eventSpecs, factSpecs;
+    if (!readChunkList(*history, QStringLiteral("event_chunks"), &eventSpecs, error)
+        || !readChunkList(*history, QStringLiteral("fact_chunks"), &factSpecs, error))
+        return false;
+    qint64 totalBytes = 0;
+    QJsonArray events, facts;
+    if (!readChunks(eventSpecs, chunkDir, &totalBytes, &events, error)
+        || !readChunks(factSpecs, chunkDir, &totalBytes, &facts, error))
+        return false;
+    history->remove(QStringLiteral("event_chunks"));
+    history->remove(QStringLiteral("fact_chunks"));
+    history->insert(QStringLiteral("version"), 2);
+    history->insert(QStringLiteral("events"), events);
+    history->insert(QStringLiteral("facts"), facts);
+    return true;
+}
+
+bool ResolutionHistorySnapshot::chunkFileNames(const QJsonObject &history, QStringList *fileNames,
+                                               QString *error)
+{
+    QString localError;
+    if (!error) error = &localError;
+    if (!fileNames) return false;
+    fileNames->clear();
+    if (!isChunkedJson(history)) return true;
+    QList<ChunkSpec> specs;
+    if (!readChunkList(history, QStringLiteral("event_chunks"), &specs, error)
+        || !readChunkList(history, QStringLiteral("fact_chunks"), &specs, error))
+        return false;
+    QSet<QString> seen;
+    for (const ChunkSpec &spec : specs) {
+        if (seen.contains(spec.sha256)) continue;
+        seen.insert(spec.sha256);
+        fileNames->append(spec.sha256 + QStringLiteral(".json"));
+    }
+    return true;
 }
 
 bool ResolutionHistorySnapshot::deserialize(const QVariantMap &serialized, ResolutionHistorySnapshot *snapshot, QString *error)
@@ -852,9 +1339,14 @@ bool ResolutionHistorySnapshot::deserialize(const QVariantMap &serialized, Resol
             || map.value(QStringLiteral("outcome")).userType() != QMetaType::QString
             || map.value(QStringLiteral("data")).userType() != QMetaType::QVariantMap)
             return fail("invalid event fields");
-        record.kind = map.value(QStringLiteral("kind")).toString();
-        record.status = map.value(QStringLiteral("status")).toString();
-        record.outcome = map.value(QStringLiteral("outcome")).toString();
+        record.kindIndex = labelIndex(map.value(QStringLiteral("kind")).toString(), eventNames);
+        const QString status = map.value(QStringLiteral("status")).toString();
+        const QString outcome = map.value(QStringLiteral("outcome")).toString();
+        if (record.kindIndex == InvalidLabel || (status != QLatin1String("active") && status != QLatin1String("finished"))
+            || (status == QLatin1String("active") ? !outcome.isEmpty() : !terminalOutcome(outcome)))
+            return fail("invalid event identity, order or status");
+        record.emptyOutcome = outcome.isEmpty() && !outcome.isNull();
+        if (status == QLatin1String("finished")) record.resultIndex = labelIndex(outcome, terminalNames);
         bool valid = false;
         record.data = cleanMap(map.value(QStringLiteral("data")).toMap(), &valid);
         if (!valid) return fail("invalid event payload");
@@ -894,7 +1386,7 @@ bool ResolutionHistorySnapshot::isComplete() const
     if (!d || !d->journal || !d->journal->complete || d->journal->contextEventId) return false;
     for (qint64 activeId : d->journal->active) {
         auto it = std::find_if(d->journal->events.cbegin(), d->journal->events.cend(), [activeId](const EventRecord &event) { return event.id == activeId; });
-        if (it == d->journal->events.cend() || it->kind != QLatin1String("round")) return false;
+        if (it == d->journal->events.cend() || it->kindName() != QLatin1String("round")) return false;
     }
     return true;
 }
@@ -922,14 +1414,15 @@ qint64 ResolutionHistoryService::beginEvent(const QString &kind, const QVariantM
     const Scope scope = scopeFor(j, d->events);
     bool valid = false;
     const QVariantMap clean = cleanMap(data, &valid);
-    if (!valid || !eventKind(kind) || j.nextId == std::numeric_limits<qint64>::max()) {
+    const auto kindIndex = labelIndex(kind, eventNames);
+    if (!valid || kindIndex == InvalidLabel || j.nextId == std::numeric_limits<qint64>::max()) {
         markJournalIncomplete(j, "beginEvent", QStringLiteral("kind=%1 clean=%2").arg(kind).arg(valid));
         return 0;
     }
     EventRecord event;
     event.id = j.nextId++;
     event.parentId = j.active.isEmpty() ? 0 : j.active.constLast();
-    event.kind = kind;
+    event.kindIndex = kindIndex;
     event.roundId = scope.roundId;
     event.turnId = scope.turnId;
     event.phaseId = scope.phaseId;
@@ -937,7 +1430,7 @@ qint64 ResolutionHistoryService::beginEvent(const QString &kind, const QVariantM
     if (kind == QLatin1String("round")) event.roundId = event.id;
     if (kind == QLatin1String("turn")) { event.turnId = event.id; event.phaseId = 0; }
     if (kind == QLatin1String("phase")) event.phaseId = event.id;
-    d->events.add(event, j.events.size(), event.id);
+    d->events.add(event, j.events.size());
     j.events.append(event);
     if (activate) j.active.append(event.id);
     return event.id;
@@ -945,15 +1438,16 @@ qint64 ResolutionHistoryService::beginEvent(const QString &kind, const QVariantM
 
 void ResolutionHistoryService::finishEvent(qint64 id, const QString &outcome)
 {
-    if (!terminalOutcome(outcome)) return;
+    const auto resultIndex = labelIndex(outcome, terminalNames);
+    if (resultIndex == InvalidLabel) return;
     d.detach(); Journal &j = *d->journal;
-    const auto found = d->events.byId.constFind(id);
-    if (found == d->events.byId.cend()) return;
-    EventRecord record = j.events.at(found.value());
-    if (record.status != QLatin1String("active")) return;
-    record.status = QStringLiteral("finished"); record.outcome = outcome;
-    j.events.set(found.value(), record);
-    j.active.removeAll(id);
+    const auto position = d->events.byId.position(id);
+    if (position < 0) return;
+    if (!j.events.at(position).active()) return;
+    EventRecord &record = j.events.writableAt(position);
+    record.resultIndex = resultIndex;
+    if (!j.active.isEmpty() && j.active.constLast() == id) j.active.removeLast();
+    else j.active.removeAll(id);
     if (j.roundScopeId == id) j.roundScopeId = 0;
 }
 
@@ -965,19 +1459,19 @@ void ResolutionHistoryService::updateEvent(qint64 id, const QVariantMap &data)
         markJournalIncomplete(*d->journal, "updateEvent", QStringLiteral("event=%1").arg(id));
         return;
     }
-    const auto found = d->events.byId.constFind(id);
-    if (found == d->events.byId.cend()) return;
-    EventRecord record = d->journal->events.at(found.value());
+    const auto position = d->events.byId.position(id);
+    if (position < 0) return;
+    EventRecord record = d->journal->events.at(position);
     for (auto it = clean.cbegin(); it != clean.cend(); ++it) record.data.insert(it.key(), it.value());
-    if (record.kind == QLatin1String("skill")) record.data = d->payloadCache.intern(record.data);
-    d->journal->events.set(found.value(), record);
+    if (record.kindName() == QLatin1String("skill")) record.data = d->payloadCache.intern(record.data);
+    d->journal->events.set(position, record);
 }
 
 qint64 ResolutionHistoryService::appendFact(qint64 eventId, const QString &kind, const QVariantMap &data)
 {
     d.detach();
     Journal &j = *d->journal;
-    if (!d->events.byId.contains(eventId)) return 0;
+    if (d->events.byId.position(eventId) < 0) return 0;
     bool valid = false;
     const QVariantMap clean = cleanMap(data, &valid);
     if (!valid || !factKind(kind) || j.nextId == std::numeric_limits<qint64>::max()
@@ -1016,20 +1510,20 @@ qint64 ResolutionHistoryService::beginRound(const QVariantMap &data)
     EventRecord round;
     round.id = j.nextId++;
     round.parentId = j.active.isEmpty() ? 0 : j.active.constLast();
-    round.kind = QStringLiteral("round");
+    round.kindIndex = labelIndex(QStringLiteral("round"), eventNames);
     round.roundId = round.id;
     round.data = clean;
-    d->events.add(round, j.events.size(), round.id);
+    d->events.add(round, j.events.size());
     j.events.append(round);
     j.roundScopeId = round.id;
     // Round boundaries occur inside the first turn. Only its header changes;
     // previously emitted facts retain the scope in which they occurred.
     const Scope scope = scopeFor(j, d->events);
     if (scope.turnId) {
-        const qsizetype position = d->events.byId.value(scope.turnId);
+        const qsizetype position = d->events.byId.position(scope.turnId);
         EventRecord turn = j.events.at(position);
-        if (turn.status == QLatin1String("active")) {
-            d->events.byRound[turn.roundId].removeAll(position);
+        if (turn.active()) {
+            if (turn.roundId) d->events.byRound[turn.roundId].removeAll(position);
             turn.roundId = round.id;
             auto &positions = d->events.byRound[round.id];
             positions.insert(std::lower_bound(positions.begin(), positions.end(), position), position);
@@ -1050,8 +1544,8 @@ qint64 ResolutionHistoryService::currentEventId() const { return d->journal->act
 
 QVariantMap ResolutionHistoryService::event(qint64 id) const
 {
-    const auto found = d->events.byId.constFind(id);
-    return found == d->events.byId.cend() ? QVariantMap() : eventMap(d->journal->events.at(found.value()));
+    const auto position = d->events.byId.position(id);
+    return position < 0 ? QVariantMap() : eventMap(d->journal->events.at(position));
 }
 
 QVariantMap ResolutionHistoryService::findParent(qint64 id, const QString &kind, bool includeSelf) const
@@ -1059,10 +1553,10 @@ QVariantMap ResolutionHistoryService::findParent(qint64 id, const QString &kind,
     qint64 current = id;
     bool first = true;
     while (current) {
-        const auto found = d->events.byId.constFind(current);
-        if (found == d->events.byId.cend()) return {};
-        const EventRecord &record = d->journal->events.at(found.value());
-        if ((!first || includeSelf) && record.kind == kind) return eventMap(record);
+        const auto position = d->events.byId.position(current);
+        if (position < 0) return {};
+        const EventRecord &record = d->journal->events.at(position);
+        if ((!first || includeSelf) && record.kindName() == kind) return eventMap(record);
         first = false;
         current = record.parentId;
     }
@@ -1124,6 +1618,7 @@ static const QVector<qsizetype> *queryCandidates(const Index &index, const QVari
     for (const auto &scope : scopes) {
         if (!filter.contains(scope.first)) continue;
         qint64 id = 0; parseScopeId(filter.value(scope.first), &id);
+        if (!id) continue; // Zero scopes are unindexed. runQuery rechecks every requested field.
         auto it = scope.second->constFind(id);
         consider(it == scope.second->cend() ? &empty : &it.value());
     }
@@ -1170,7 +1665,7 @@ static QVariantMap runQuery(const Records<T> &records, const Index &index,
     for (qsizetype i = low; i < size; ++i) {
         const auto &record = records.at(candidates ? candidates->at(i) : i);
         if (cursor(record) > query.watermark) break;
-        if (!matchText(filter, QStringLiteral("kind"), record.kind)
+        if (!matchText(filter, QStringLiteral("kind"), record.kindName())
             || !matchScope(filter, QStringLiteral("round_id"), record.roundId)
             || !matchScope(filter, QStringLiteral("turn_id"), record.turnId)
             || !matchScope(filter, QStringLiteral("phase_id"), record.phaseId)) continue;
@@ -1263,8 +1758,7 @@ ResolutionHistoryContextGuard::ResolutionHistoryContextGuard(ResolutionHistorySe
 {
     if (!enabled) return;
     service.d.detach();
-    const auto found = service.d->events.byId.constFind(eventId);
-    if (found == service.d->events.byId.cend()) return;
+    if (service.d->events.byId.position(eventId) < 0) return;
     d = std::make_unique<Data>();
     d->journal = service.d->journal;
     d->previousActive = d->journal->active;
@@ -1285,7 +1779,7 @@ ResolutionHistoryContextGuard::~ResolutionHistoryContextGuard() noexcept
         QString context;
         for (const EventRecord &record : d->journal->events)
             if (record.id == d->journal->contextEventId) {
-                context = record.kind + QLatin1Char('/') + record.status;
+                context = record.kindName() + QLatin1Char('/') + record.statusName();
                 break;
             }
         qWarning().noquote() << "[HISTORY] context guard ended unbalanced: active="

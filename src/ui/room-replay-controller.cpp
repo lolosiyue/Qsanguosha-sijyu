@@ -4,7 +4,9 @@
 #include "clientplayer.h"
 #include "dashboard.h"
 #include "engine.h"
+#include "game-snapshot-service.h"
 #include "game-snapshot.h"
+#include "mainwindow.h"
 #include "qsanbutton.h"
 #include "recorder.h"
 #include "replay-diagnostic-exporter.h"
@@ -13,11 +15,11 @@
 #include "room.h"
 #include "roomscene.h"
 #include "runtime-paths.h"
+#include "server-core.h"
 #include "settings.h"
 #include "theme-pack.h"
 #ifdef QSAN_XP_LEGACY
 #include "local-server-controller.h"
-#include "mainwindow.h"
 #endif
 
 #include <QApplication>
@@ -30,11 +32,13 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGraphicsProxyWidget>
+#include <QHostAddress>
 #include <QLabel>
 #include <QMainWindow>
 #include <QMessageBox>
 #include <QPalette>
 #include <QPushButton>
+#include <QSet>
 #include <QStandardItemModel>
 #include <QStandardPaths>
 #include <QTimer>
@@ -194,9 +198,15 @@ void ReplayerControlBar::requestTakeover()
 		return;
 
 	const int nodeIndex = replayer->getNearestTakeoverNodeAtOrBeforeCurrent();
-	auto snapshot = replayer->getSnapshot(nodeIndex);
-	if (nodeIndex < 0 || !snapshot)
+	if (nodeIndex < 0)
 		return;
+	// Opening the replay only hashes its snapshot files, so a damaged one shows up here.
+	auto snapshot = replayer->getSnapshot(nodeIndex);
+	if (!snapshot) {
+		QMessageBox::warning(QApplication::activeWindow(), tr("Take over"),
+			tr("This turn's takeover snapshot could not be loaded."));
+		return;
+	}
 
 	const GlobalSnapshot state = snapshot->getState();
 	QList<int> aliveRows;
@@ -448,13 +458,34 @@ void RoomReplayController::finishReplayDiagnosticExport(const QJsonObject &state
 		request.replayPath = replayer->getPath();
 		request.manifestPath = replayer->getTakeoverManifestPath();
 		request.snapshotPaths = replayer->getTakeoverSnapshotPaths();
+		// Each snapshot keeps its resolution history in content-addressed page
+		// files; consecutive snapshots share most of them.
+		const QString historyDir = QDir(GameSnapshot::getSnapshotDir(request.replayPath))
+			.filePath(QStringLiteral("history"));
+		QSet<QString> chunkNames;
+		QString chunkError;
+		for (const QString &snapshotPath : request.snapshotPaths) {
+			QStringList names;
+			if (!GameSnapshot::readHistoryChunkNames(snapshotPath, &names, &chunkError))
+				break;
+			for (const QString &name : names) {
+				if (chunkNames.contains(name))
+					continue;
+				chunkNames.insert(name);
+				request.historyChunkPaths << QDir(historyDir).filePath(name);
+			}
+		}
 		request.includeStateNow = includeStateNow;
 		request.stateNow = stateNow;
 		request.stateNowOmission = stateNowOmission;
 		request.includeDiagnostics = true;
 		request.diagnostics = ReplayDiagnosticExporter::createDiagnostics(*replayer);
-		result = ReplayDiagnosticExporter::exportBundle(
-			m_pendingReplayBundlePath, request);
+		if (chunkError.isEmpty()) {
+			result = ReplayDiagnosticExporter::exportBundle(
+				m_pendingReplayBundlePath, request);
+		} else {
+			result.error = chunkError;
+		}
 	}
 
 	const quint64 requestId = m_pendingReplayCaptureId;
@@ -557,12 +588,36 @@ void RoomReplayController::saveReplayRecord()
 	}
 #endif
 
-	Room *room = Sanguosha->currentRoom();
-	if (room && !filename.endsWith(QStringLiteral(".png"), Qt::CaseInsensitive)) {
+	const auto session = localReplaySession();
+	if (session && session->publishedSnapshotCount() > 0
+		&& !filename.endsWith(QStringLiteral(".png"), Qt::CaseInsensitive)) {
 		QString error;
-		if (!room->finalizeSnapshotManifest(filename, &error))
+		if (!session->finalizeManifest(filename, &error))
 			qWarning().noquote() << "Replay snapshot manifest was not saved:" << error;
 	}
+}
+
+QSharedPointer<const GameSnapshotService> RoomReplayController::localReplaySession() const
+{
+	MainWindow *window = qobject_cast<MainWindow *>(m_mainWindow);
+	Server *server = window ? window->localGameServer() : nullptr;
+	if (!Self || !server)
+		return QSharedPointer<const GameSnapshotService>();
+
+	// Player ids are only unique within one server. If a local server is running but
+	// this client joined a remote one, a remote player could share an id with a local
+	// player and would pick up an unrelated session, so only a local connection counts.
+	QString host = Config.HostAddress.trimmed();
+	if (host.startsWith(QLatin1Char('['))) {
+		host = host.mid(1, host.indexOf(QLatin1Char(']')) - 1);
+	} else if (host.count(QLatin1Char(':')) == 1) {
+		host = host.left(host.indexOf(QLatin1Char(':')));
+	}
+	if (host.compare(QStringLiteral("localhost"), Qt::CaseInsensitive) != 0
+		&& !QHostAddress(host).isLoopback())
+		return QSharedPointer<const GameSnapshotService>();
+
+	return server->replaySessionForPlayer(Self->objectName());
 }
 
 void RoomReplayController::recorderAutoSave()
@@ -570,13 +625,18 @@ void RoomReplayController::recorderAutoSave()
 	if(ClientInstance->getReplayer()||!Config.value("recorder/autosave",true).toBool())
 		return;
 
-	Room *room = Sanguosha->currentRoom();
-	bool takeoverSession = room && room->isTakeoverSession();
+	const auto session = localReplaySession();
+	bool takeoverSession = session && session->isTakeoverSession();
 #ifdef QSAN_XP_LEGACY
 	LocalServerController *owner = localReplayController();
 	if (owner) takeoverSession = owner->takeoverSession();
 #endif
-	if(Config.value("recorder/networkonly",true).toBool() && !takeoverSession){
+	const bool localRecording = session && session->publishedSnapshotCount() > 0;
+	// When the local server already wrote takeover snapshots for this game, the replay
+	// and its manifest must be saved together even with networkonly set. Snapshots
+	// without the matching replay and manifest can never be loaded, and would only
+	// be deleted again when the session is released.
+	if(Config.value("recorder/networkonly",true).toBool() && !takeoverSession && !localRecording){
 		bool is_network = false;
 		foreach(const ClientPlayer*player,ClientInstance->getPlayers()){
 			is_network = player!=Self&&player->getState()!="robot";
@@ -587,8 +647,8 @@ void RoomReplayController::recorderAutoSave()
 	}
 
 	QString filename;
-	if (room && !room->getReplayPath().isEmpty())
-		filename = room->getReplayPath();
+	if (session && !session->getReplayPath().isEmpty())
+		filename = session->getReplayPath();
 	else {
 #ifdef QSAN_XP_LEGACY
 		// Stable ASCII paths also keep the XP snapshot sidecar portable across locales.
@@ -610,9 +670,9 @@ void RoomReplayController::recorderAutoSave()
 	}
 #endif
 
-	if (room) {
+	if (localRecording) {
 		QString error;
-		if (!room->finalizeSnapshotManifest(filename, &error))
+		if (!session->finalizeManifest(filename, &error))
 			qWarning().noquote() << "Replay snapshot manifest was not saved:" << error;
 	}
 }

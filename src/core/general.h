@@ -101,6 +101,8 @@ public slots:
     void lastWord() const;
 
 private:
+    bool rememberSkillName(const QString &skillName);
+
     QString kingdom;
     QString subordinate_kingdom;
     int max_hp;
@@ -109,6 +111,7 @@ private:
     Gender gender;
     bool lord;
     QSet<QString> extra_set;
+    QSet<QString> m_skillNames;
     QStringList skillname_list, related_skills, preselection_skills;
     bool hidden;
     bool never_shown;

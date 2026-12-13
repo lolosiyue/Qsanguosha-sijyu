@@ -1139,10 +1139,9 @@ void CardLifetimeManager::retainEventPayload(const void *owner,
             tokens.push_back(token);
     }
     QList<std::shared_ptr<const CardLifetimeToken>> replaced;
-    {
+    if (!tokens.isEmpty()) {
         std::lock_guard<ProfiledMutex> lock(m_mutex);
-        if (!tokens.isEmpty())
-            replaced = replaceEventPayloadLocked(owner, std::move(tokens));
+        replaced = replaceEventPayloadLocked(owner, std::move(tokens));
     }
     for (const auto &token : replaced)
         releaseNativeLease(token);
@@ -1302,10 +1301,9 @@ bool CardLifetimeManager::retainVariantPayload(const void *owner, const QVariant
         tokens.push_back(token);
     }
     QList<std::shared_ptr<const CardLifetimeToken>> replaced;
-    {
+    if (!tokens.isEmpty()) {
         std::lock_guard<ProfiledMutex> lock(m_mutex);
-        if (!tokens.isEmpty())
-            replaced = replaceEventPayloadLocked(owner, std::move(tokens));
+        replaced = replaceEventPayloadLocked(owner, std::move(tokens));
     }
     for (const auto &token : replaced)
         releaseNativeLease(token);

@@ -69,6 +69,7 @@ class SpineGlItem;
 class PlayerCardBox;
 class DesktopGamePresentation;
 class LargeRoomOverview;
+class QAbstractAnimation;
 class QMovie;
 class RoomInputRouter;
 class RoomChatController;
@@ -302,6 +303,9 @@ private:
     QList<bool> m_photoEnabledBeforeSuspend;
     QList<QPointer<QAbstractAnimation>> m_appPausedAnimations;
     QList<QPointer<QMovie>> m_appPausedMovies;
+    void trackTransientAnimation(QAbstractAnimation *animation);
+    void stopTransientAnimations();
+    QList<QPointer<QAbstractAnimation> > m_transientAnimations;
     QMenu *miscellaneous_menu, *change_general_menu;
     Window *prompt_box, *pindian_box;
     CardItem *pindian_from_card, *pindian_to_card;

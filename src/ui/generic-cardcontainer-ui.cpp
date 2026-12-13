@@ -24,6 +24,7 @@
 #include <QImage>
 #include <QJsonDocument>
 #include <QMutexLocker>
+#include <QParallelAnimationGroup>
 #include <QTimer>
 
 using namespace QSanProtocol;
@@ -190,9 +191,7 @@ qint64 g_skipCardMoveAnimUntilMs = 0;
 
 bool shouldSkipCardMoveAnimation()
 {
-    // NONE profile is not "set duration to 0": a zero-duration animation emits
-    // finished() synchronously inside start(), letting _destroyCard() reenter
-    // before the group is assembled. Instead, take the pre-existing skip branch: cards jump straight to final position and opacity.
+    // With the NONE profile, cards jump straight to their final position and opacity.
     return !G_EFFECTS.animationsEnabled()
         || Config.value("NoCardMoveAnim", false).toBool()
         || currentCardMoveMonitorMs() < g_skipCardMoveAnimUntilMs;
@@ -451,6 +450,11 @@ QMap<int, int> getEquipDisplaySlotsById(const ClientPlayer *player,
 
 }
 
+GenericCardContainer::~GenericCardContainer()
+{
+    _stopTrackedMoveGroups();
+}
+
 QList<CardItem *> GenericCardContainer::cloneCardItems(QList<int> card_ids)
 {
     return _createCards(card_ids);
@@ -470,13 +474,6 @@ CardItem *GenericCardContainer::_createCard(int card_id)
     item->setParentItem(this);
     item->setOpacity(0);
     return item;
-}
-
-void GenericCardContainer::_destroyCard()
-{
-    CardItem *card = (CardItem *)sender();
-    card->setVisible(false);
-    card->deleteLater();
 }
 
 bool GenericCardContainer::_horizontalPosLessThan(const CardItem *card1, const CardItem *card2)
@@ -518,11 +515,72 @@ void GenericCardContainer::onAnimationFinished()
 {
     QParallelAnimationGroup *animation = qobject_cast<QParallelAnimationGroup *>(sender());
     if (animation) {
+        m_moveGroups.remove(animation);
         updateAdaptiveCardMoveAnimationState(animation);
         while (animation->animationCount() > 0)
             animation->takeAnimation(0);
         animation->deleteLater();
     }
+}
+
+void GenericCardContainer::_startTrackedMoveGroup(QParallelAnimationGroup *group, const QList<CardItem *> &cardsToDestroy)
+{
+    if (!group)
+        return;
+
+    QList<QPointer<CardItem> > trackedCards;
+    for (CardItem *card : cardsToDestroy) {
+        if (card)
+            trackedCards.append(QPointer<CardItem>(card));
+    }
+    m_moveGroups.insert(group, trackedCards);
+    QObject::connect(group, &QObject::destroyed, this, [this, group]() { m_moveGroups.remove(group); });
+    connect(group, SIGNAL(finished()), this, SLOT(onAnimationFinished()));
+    G_EFFECTS.note(VisualEffectsPolicy::AnimationsStarted);
+    group->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void GenericCardContainer::_stopTrackedMoveGroups()
+{
+    QHash<QParallelAnimationGroup *, QList<QPointer<CardItem> > > groups;
+    groups.swap(m_moveGroups);
+    for (auto it = groups.begin(); it != groups.end(); ++it) {
+        QPointer<QParallelAnimationGroup> groupRef(it.key());
+        if (!groupRef)
+            continue;
+
+        QList<QPointer<CardItem> > pendingDestroy;
+        for (const QPointer<CardItem> &cardRef : it.value()) {
+            if (!cardRef || cardRef->parentItem() != this)
+                continue;
+            QAbstractAnimation *anim = cardRef->getCurrentAnimation(false);
+            if (anim && anim->group() == groupRef.data())
+                pendingDestroy.append(cardRef);
+        }
+
+        QObject::disconnect(groupRef.data(), nullptr, this, nullptr);
+        for (int i = 0; i < groupRef->animationCount(); ++i) {
+            if (QAbstractAnimation *child = groupRef->animationAt(i))
+                QObject::disconnect(child, nullptr, this, nullptr);
+        }
+
+        groupRef->stop();
+        // Destroy child animations while their CardItems can still clear their pointers.
+        if (groupRef)
+            delete groupRef.data();
+
+        for (const QPointer<CardItem> &cardRef : pendingDestroy) {
+            if (cardRef) {
+                cardRef->setVisible(false);
+                cardRef->deleteLater();
+            }
+        }
+    }
+}
+
+int GenericCardContainer::_trackedMoveGroupCount() const
+{
+    return m_moveGroups.size();
 }
 
 void GenericCardContainer::_playMoveCardsAnimation(QList<CardItem *> &cards, bool destroyCards)
@@ -541,13 +599,22 @@ void GenericCardContainer::_playMoveCardsAnimation(QList<CardItem *> &cards, boo
         return;
     }
 
-    QParallelAnimationGroup *animation = new QParallelAnimationGroup;
+    QParallelAnimationGroup *animation = new QParallelAnimationGroup(this);
     foreach (CardItem *card_item, cards) {
-		if (destroyCards)
-            connect(card_item, SIGNAL(movement_animation_finished()), this, SLOT(_destroyCard()));
         // Duration is not scaled here: getGoBackAnimation() is the single scaling
         // point; scaling both sides would scale twice (REDUCED 600ms would become 54ms).
-        animation->addAnimation(card_item->getGoBackAnimation(true));
+        QAbstractAnimation *goBack = card_item->getGoBackAnimation(true);
+        if (destroyCards && goBack) {
+            const QPointer<CardItem> cardRef(card_item);
+            const QPointer<QAbstractAnimation> animRef(goBack);
+            connect(goBack, &QAbstractAnimation::finished, this, [this, cardRef, animRef]() {
+                if (cardRef && cardRef->parentItem() == this && cardRef->getCurrentAnimation(false) == animRef.data()) {
+                    cardRef->setVisible(false);
+                    cardRef->deleteLater();
+                }
+            });
+        }
+        animation->addAnimation(goBack);
     }
 
     animation->setProperty("cardMoveAnimStartedAt", currentCardMoveMonitorMs());
@@ -555,9 +622,7 @@ void GenericCardContainer::_playMoveCardsAnimation(QList<CardItem *> &cards, boo
     animation->setProperty("cardMoveAnimExpectedDuration",
         G_EFFECTS.scaledDuration(Config.S_MOVE_CARD_ANIMATION_DURATION));
     connect(animation, SIGNAL(finished()), this, SLOT(updateContainer()));
-    connect(animation, SIGNAL(finished()), this, SLOT(onAnimationFinished()));
-    G_EFFECTS.note(VisualEffectsPolicy::AnimationsStarted);
-    animation->start();
+    _startTrackedMoveGroup(animation, destroyCards ? cards : QList<CardItem *>());
 }
 
 void GenericCardContainer::addCardItems(QList<CardItem *> &card_items, const CardsMoveStruct &moveInfo)

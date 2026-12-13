@@ -328,14 +328,95 @@ QVariant resolvePlayerRefs(const QVariant &value, const TakeoverScenario *scenar
     return map;
 }
 
-void restoreRoomTags(Room *room, const QVariantMap &tags,
+// Rebuilds the CardUseStruct of a UseHistory<id> tag from its {"__cardUse": {...}}
+// envelope (CardUseSnapshot). The snapshot names players by snapshot objectName, which
+// bindRuntimePlayers may map to a different runtime objectName, in the string lists too.
+bool restoreCardUse(Room *room, const TakeoverScenario *scenario, const QString &key,
+                    const QVariant &envelope, CardUseStruct *use)
+{
+    int cardId = -1;
+    CardUseSnapshot saved;
+    if (!CardUseSnapshot::cardIdFromTagKey(key, &cardId)
+        || !CardUseSnapshot::deserialize(envelope, &saved))
+        return false;
+    const Card *wrapper = room->getCard(cardId);
+    if (!wrapper)
+        return false;
+    use->card = saved.cardPart == QLatin1String("wrapper") ? wrapper : wrapper->getRealCard();
+    if (!use->card)
+        return false;
+
+    const auto playerOf = [scenario](const QString &name, bool mayBeEmpty, ServerPlayer **player) {
+        *player = name.isEmpty() ? nullptr : scenario->runtimePlayer(name);
+        return *player || (name.isEmpty() && mayBeEmpty);
+    };
+    // An entry is a "_" token such as _ALL_TARGETS, or a player objectName.
+    const auto namesOf = [scenario](const QStringList &list, QStringList *names) {
+        names->clear();
+        for (const QString &entry : list) {
+            if (entry.startsWith(QLatin1Char('_'))) {
+                *names << entry;
+                continue;
+            }
+            const ServerPlayer *player = scenario->runtimePlayer(entry);
+            if (!player)
+                return false;
+            *names << player->objectName();
+        }
+        return true;
+    };
+    if (!playerOf(saved.from, true, &use->from) || !playerOf(saved.who, true, &use->who))
+        return false;
+    use->to.clear();
+    for (const QString &name : saved.to) {
+        ServerPlayer *target = nullptr;
+        if (!playerOf(name, false, &target))
+            return false;
+        use->to << target;
+    }
+    if (!namesOf(saved.nullified, &use->nullified_list)
+        || !namesOf(saved.noRespond, &use->no_respond_list)
+        || !namesOf(saved.noOffset, &use->no_offset_list))
+        return false;
+
+    use->m_isOwnerUse = saved.ownerUse;
+    use->m_addHistory = saved.addHistory;
+    use->m_isHandcard = saved.handcard;
+    use->m_validateTargets = saved.validateTargets;
+    use->extra_use = saved.extraUse;
+    use->bypass_cost = saved.bypassCost;
+    use->skipSkillEffect = saved.skipEffect;
+    use->cardFinished = saved.finished;
+    use->targetModReveal.historyKey = saved.revealHistoryKey;
+    use->targetModReveal.useHistoryEventId = saved.revealEventId;
+    return true;
+}
+
+bool restoreRoomTags(Room *room, const QVariantMap &tags,
                      const TakeoverScenario *scenario)
 {
     const QStringList existingKeys = room->getAllTags().keys();
     for (const QString &key : existingKeys)
         room->removeTag(key);
-    foreach (const QString &key, tags.keys())
-        room->setTag(key, resolvePlayerRefs(tags.value(key), scenario));
+    for (auto it = tags.constBegin(); it != tags.constEnd(); ++it) {
+        if (!CardUseSnapshot::isEnvelope(it.value())) {
+            room->setTag(it.key(), resolvePlayerRefs(it.value(), scenario));
+            continue;
+        }
+        CardUseStruct use;
+        if (!restoreCardUse(room, scenario, it.key(), it.value(), &use)) {
+            qWarning().noquote() << "Takeover room tag" << it.key()
+                                 << "names a card or player that cannot be restored";
+            return false;
+        }
+        room->setTag(it.key(), QVariant::fromValue(use));
+        // Room::setTag refuses a tag it cannot retain, and only logs it.
+        if (room->getTag(it.key()).userType() != qMetaTypeId<CardUseStruct>()) {
+            qWarning().noquote() << "Takeover room tag" << it.key() << "was not stored";
+            return false;
+        }
+    }
+    return true;
 }
 
 bool restoreRng(Room *room, const GlobalSnapshot &state)
@@ -611,12 +692,33 @@ bool TakeoverRule::restore(Room *room) const
 
     // Run after every player's clear/upsert pass, so another seat's restore
     // cannot erase the retired provider's reserved identity.
+    // restorePlayer writes instances straight into the player, which bypasses the live
+    // attach and acquire paths. Rebuild the room's attachment registry here (detaching or
+    // re-attaching an attached skill depends on it), and register the trigger skills no
+    // general had at game start.
+    room->roomRuntime()->attachedSkills() = SkillInstanceAttachmentRegistry();
     for (const QString &seatName : order) {
-        for (const SkillInstance &instance : scenario->runtimePlayer(seatName)->getSkillInstances()) {
+        ServerPlayer *seat = scenario->runtimePlayer(seatName);
+        for (const SkillInstance &instance : seat->getSkillInstances()) {
             for (const SkillInstanceRef &ref : {instance.frozenSourceRef, instance.grantActivationRef}) {
                 ServerPlayer *owner = ref.isValid()
                     ? room->findPlayerByObjectName(ref.ownerObjectName, true) : nullptr;
                 if (owner) owner->reserveSkillInstanceId(ref.key.skillName, ref.key.instanceID);
+            }
+            if (instance.source == SourceAttached && instance.parentRef.isValid()) {
+                const SkillInstanceRef &parent = instance.parentRef;
+                const ServerPlayer *parentOwner = room->findPlayerByObjectName(parent.ownerObjectName, true);
+                if (parentOwner && parentOwner->hasSkillInstance(parent.key.skillName, parent.key.instanceID)
+                    && !room->roomRuntime()->attachedSkills().attach(
+                        parent, SkillInstanceRef(seat->objectName(), instance.key()))) {
+                    qWarning() << "Takeover snapshot has an attached skill that cannot be linked to its parent:"
+                               << instance.skillName << "of" << seat->objectName();
+                    return false;
+                }
+            }
+            if (room->getThread()) {
+                if (const TriggerSkill *skill = Sanguosha->getTriggerSkill(instance.skillName))
+                    room->getThread()->addTriggerSkill(skill);
             }
         }
     }
@@ -626,7 +728,10 @@ bool TakeoverRule::restore(Room *room) const
         qWarning() << "Takeover snapshot card state could not be restored";
         return false;
     }
-    restoreRoomTags(room, state.roomTags, scenario);
+    if (!restoreRoomTags(room, state.roomTags, scenario)) {
+        qWarning() << "Takeover snapshot room tags could not be restored";
+        return false;
+    }
 
     if (!restoreRng(room, state)) {
         qWarning() << "Takeover snapshot has an invalid RNG state";

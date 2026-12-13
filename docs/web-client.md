@@ -100,6 +100,15 @@ are existence-checked, payload types are out of scope). There is no `npm test`
 If translations.json is missing or older than the Lua tables, re-run the dump
 command above.
 
+### 行為變更（所有 Web Client 部署適用）
+
+| 項目 | 變更 |
+|---|---|
+| 首次連線 | 首次造訪或 server 內容改變時，Client 先開 WebSocket 讀 HELLO 後關閉（不入座），載完內容再開第二條連線入座；server 日誌每個冷啟動 Client 有兩次連線，server 的 30 s 入座視窗也不再包含載入內容的時間 |
+| 位元組快取 | 驗證過的 WASM／mjs 位元組存在 IndexedDB（資料庫 `qsan-rules`），以 deployment id 為鍵並於每次載入重新驗證；再訪只下載 `bundle.json` |
+| 逾時與進度 | 固定的 30 s／25 s 載入計時改為 90 s 無進度計時；連線畫面顯示目前階段與已過秒數，各階段耗時另以 `[rules]` 前綴記在瀏覽器 console |
+| SHA-256 | 不再需要 `crypto.subtle`；純 HTTP 的區網 origin 使用軟體 SHA-256 |
+
 ## Web 10P reuse and troubleshooting
 
 2026-10-03 已完成實際 Web Client 加九個 AI 的身份 `10p` 托管局，

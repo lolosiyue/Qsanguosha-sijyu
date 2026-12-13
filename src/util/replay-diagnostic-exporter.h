@@ -13,6 +13,8 @@ struct ReplayDiagnosticExportRequest
     QString replayPath;
     QString manifestPath;
     QStringList snapshotPaths;
+    // Resolution history pages the snapshots refer to, one path per distinct file.
+    QStringList historyChunkPaths;
 
     bool includeStateNow = false;
     QJsonObject stateNow;

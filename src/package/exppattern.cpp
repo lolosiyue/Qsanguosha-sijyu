@@ -82,7 +82,7 @@ bool ExpPattern::match(const Player *player, const Card *card) const
 {
 	if(available&&player&&!card->isAvailable(player))
 		return false;
-	foreach (const Alternative &alternative, alternatives)
+	for (const Alternative &alternative : alternatives)
 		if (matchOne(player, card, alternative)) return true;
 	return false;
 }
@@ -105,8 +105,8 @@ bool ExpPattern::matchOne(const Player *player, const Card *card, const Alternat
 		QString cardName, cardString;
 		bool cardNameReady = false, cardStringReady = false;
 		bool checkpoint = false;
-		foreach (const QList<Term> &group, alternative.names) {
-			foreach (const Term &term, group) {
+		for (const QList<Term> &group : alternative.names) {
+			for (const Term &term : group) {
 				bool hit = type == term.text || card->isKindOf(term.className.constData());
 				if (!hit && term.percentName) {
 					if (!cardNameReady) {
@@ -137,7 +137,7 @@ bool ExpPattern::matchOne(const Player *player, const Card *card, const Alternat
 		const QString suitString = card->getSuitString();
 		const QString colorString = card->getColorString();
 		bool checkpoint = false;
-		foreach (const Term &suit, alternative.suits) {
+		for (const Term &suit : alternative.suits) {
 			if (suitString == suit.text || colorString == suit.text)
 				checkpoint = !suit.negated;
 			else
@@ -152,7 +152,7 @@ bool ExpPattern::matchOne(const Player *player, const Card *card, const Alternat
 
 	if(!alternative.anyNumber){
 		bool checkpoint = false;
-		foreach (const NumberTerm &number, alternative.numbers) {
+		for (const NumberTerm &number : alternative.numbers) {
 			checkpoint = number.negated;
 			if(number.isRange){
 				if(card->getNumber() >= number.from && card->getNumber() <= number.to)
@@ -172,7 +172,7 @@ bool ExpPattern::matchOne(const Player *player, const Card *card, const Alternat
 
 	if(!alternative.anyPlace&&player){
 		bool checkpoint = false;
-		foreach (const Term &term, alternative.places) {
+		for (const Term &term : alternative.places) {
 			const bool positive = term.negated;
 			const QString &place = term.text;
 			QString pilePlace;

@@ -4,9 +4,11 @@
 #include <QGraphicsObject>
 #include <QHash>
 #include <QJsonObject>
+#include <QSharedPointer>
 #include <QString>
 
 class Dashboard;
+class GameSnapshotService;
 class QComboBox;
 class QLabel;
 class QMainWindow;
@@ -100,6 +102,9 @@ private:
     void updateReplayTimeline(int secs);
     void onReplayTimelineTimeChanged(int secs);
     void onReplayTimelineNodeClicked(int nodeIndex);
+    // The snapshot session of the game this client plays on the in-process server, or
+    // null when the client is connected elsewhere or the server never registered one.
+    QSharedPointer<const GameSnapshotService> localReplaySession() const;
 #ifdef QSAN_XP_LEGACY
     LocalServerController *localReplayController() const;
     void finalizeLocalReplay(const QString &filename, bool reportFailure);

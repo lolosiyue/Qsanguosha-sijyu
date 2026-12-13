@@ -176,6 +176,10 @@ decision state is not restored.
 Snapshot reconstruction suppresses nested gameplay-event dispatch while Room
 APIs rebuild marks, skills, and card zones. This prevents historical restore
 operations from firing live skills before the branch's first `TurnStart`.
+Restore writes skill instances directly into each player, so it also rebuilds the
+room's attached-skill registry from the restored instances that have a parent
+(an attached skill can then still be detached and is not attached twice), and
+registers the trigger skill of every restored instance with the room thread.
 
 The snapshot captures and validates, as one transaction:
 
@@ -193,25 +197,114 @@ private state without a registered serializer, makes the node ineligible. A
 snapshot is not written as eligible unless catalog, package, card, mode,
 schema, and provider validation succeeds.
 
+Tags that hold non-JSON values make a node ineligible, with two exceptions
+that are omitted at capture instead. The first is a Card clone the server owns
+temporarily (the player tag `ComboMovesCard`). The second is any room or player
+tag whose top-level value is an event payload struct (`CardUseStruct`,
+`CardEffectStruct`, `SlashEffectStruct`, `DamageStruct`, `RecoverStruct`,
+`HpLostStruct`, `JudgeStruct*` and the other trigger payload types). The engine
+and Lua skills leave these behind as context for one resolution
+(`TrickEffectData`, `SlashData`, `HpChangedData`, `UseHistory<card>`, an
+extension's `damage_caused_<card>`). A snapshot is taken at the top-level turn
+boundary, where no resolution is in flight, so the value belongs to a finished
+resolution; a skill that reads one across the boundary sees an empty struct
+after takeover. The one struct kept is the `UseHistory<id>` entry of a physical
+card that is currently a delayed trick waiting for judgement: judgement still
+reads its user and response limits. It is stored under the same room tag as the
+plain-value envelope `{"__cardUse": {...}}`, with players recorded by snapshot
+name, and takeover rebuilds the `CardUseStruct` from it. That works when the use
+is a plain card use: its card is the room's own wrapper or inner card for that
+id, it has no `whocard`, every player it names is in the room, and it carries no
+skill, equipment or target-modification continuation. A use that cannot be
+recorded this way stays a struct, so the node is ineligible while that trick
+waits in a judging area. Loading refuses an envelope that is malformed, sits
+under any key other than `UseHistory<id>`, or names a player the snapshot does
+not have. Any other non-JSON value, including these structs nested inside a list
+or map, still disqualifies the node, so these exceptions must not be used to
+hide state loss.
+When a node is rejected, the `failed to save eligible turn snapshot` warning
+lists every reason (truncated to 600 characters).
+
 Each replay session has a manifest binding the session identity, source replay
 SHA-256, and every snapshot SHA-256. The manifest and all referenced snapshots
 must verify before a takeover game is created.
+
+A snapshot does not embed the resolution history. Its `state.resolutionHistory`
+is version 3 and names the journal pages by hash: `event_chunks` and
+`fact_chunks` are arrays of `{"sha256", "count"}`, and each page is the file
+`<replay>.snapshots/history/<sha256>.json`, a compact JSON array of that page's
+records (up to 256, in the same record format the inline version 2 history
+used). The file name is the lowercase SHA-256 of the file's bytes, so a page that
+did not change is written once and shared by every later snapshot, and a turn
+only writes the pages it changed. Integrity is transitive: the manifest verifies
+the snapshot file and the snapshot verifies every page it names. Versions 1 and
+2 (inline `events` / `facts`) still load; older builds reject version 3.
+
+Opening a replay checks the manifest, the replay hash and the SHA-256 of every
+snapshot file, and nothing more: it does not parse the snapshots. A node is
+parsed and compared with its replay node (turn serial, current player, player
+turn count) when the user takes it over (`Replayer::getSnapshot`), and the takeover
+validation and the takeover scenario load it again before the Room exists. That
+load reads the pages from the `history/` folder next to the snapshot and
+expands them back to the inline form before any other validation. It rejects a
+missing, symlinked or oversized page (32 MiB each, 1 GiB in total), a malformed
+page list, a hash mismatch and a record count that differs from the list. When
+the node cannot be loaded, the Take over button says so instead of doing nothing.
+
+The manifest is written by a snapshot service that is shared rather than owned
+by the Room. The server registers it by player id (the newest 8 sessions are
+kept), so it outlives the Room, which is retired as soon as the game ends. The
+GUI writes the manifest from the result-time auto-save, or from the manual
+Save record action, looking the session up by the local player's id. This lookup
+applies only when the client is connected to the in-process server through a
+loopback address. When the built-in local server has published at least one
+snapshot for the game, the end-of-game auto-save ignores `recorder/networkonly`:
+the replay and the manifest are saved together, since snapshots without them
+can never be loaded. When the manifest goes to another folder than the session's
+own, every retained snapshot is copied there together with the pages it lists,
+and each copy is verified against its hash (the legacy server's
+`copyFinalizedManifest` does the same).
+
+Each session keeps at most `recorder/snapshotBudgetMB` megabytes of snapshot
+files plus the history pages they list (default 128, minimum 16). When a new
+snapshot exceeds the budget, the oldest nodes are removed from the session and
+deleted from disk, always keeping the newest one. A page is deleted when the
+last retained snapshot that lists it is removed. A session whose manifest was
+never written next to its snapshots deletes only the snapshot and page files it
+wrote when it is released, and removes the `history` and snapshot folders if
+that leaves them empty.
+
+The room thread waits for each turn save. When a session ends, one
+`GameSnapshotService: session <id> attempted=… published=… retained=…
+retainedBytes=… pruned=… maxSaveMs=… captureMs=… writeMs=… publishMs=…
+chunks=… chunkBytes=…` line reports how many nodes were kept and how long the
+saves took in total. `retainedBytes` counts the snapshot files only; `chunks` and
+`chunkBytes` count the history pages still retained.
 
 On 32-bit builds, the server releases each successfully persisted snapshot
 payload and retains only its file path, SHA-256 and turn/player metadata.
 Retrieval loads a snapshot on demand, verifies the actual parsed bytes and
 metadata, and caches at most one payload. Returned shared pointers keep a
 snapshot alive for its caller even after cache replacement. The 64-bit default
-continues to retain snapshots in memory.
+keeps only the newest snapshot payload in memory and loads older nodes the same
+way, because every snapshot carries the complete history.
 
-32-bit saves stream schema-3 JSON through a bounded output buffer, emitting
-individual history records, players and cards instead of materializing a full
-history QVariant list plus JSON document. Manifest file hashing and snapshot
-copying use 64 KiB chunks; copies verify the bytes before atomic publication.
-Snapshots still contain the complete history, and failed writes do not replace
-the previous committed file. This reduces retained/temporary snapshot memory;
-it does not cap the live history, total process memory or disk usage. Loading
-one selected snapshot still uses the existing whole-document JSON parser.
+Every turn save, on 32-bit and 64-bit builds, streams the JSON through a bounded
+output buffer, emitting
+individual players and cards instead of materializing a full state QVariant
+tree plus JSON document, and writes each journal page to its own file once. The session remembers which page objects it already hashed, so a
+turn serializes only the pages that changed since the previous save (the
+journal is a persistent tree of pages, and a page that anyone else still holds
+is never changed in place). A takeover session rewrites its whole history once
+at its first snapshot, because the player ids are remapped. Manifest file
+hashing and snapshot copying use 64 KiB chunks; copies verify the bytes before
+atomic publication. Every snapshot still refers to the complete history, and
+failed writes do not replace the previous committed file; page files a failed
+save created are deleted again. This reduces retained/temporary snapshot memory
+and the time and disk cost of a long game; it does not cap the live history or
+total process memory. Disk usage is bounded per session by the snapshot budget
+described above. Loading one selected snapshot still uses the existing
+whole-document JSON parser, on the snapshot with its pages expanded.
 
 The branch is recorded with `Recorder(..., true)` and a Replay V2 header with
 `takeover:true`. It is always written to a new file; the source replay is never
@@ -235,8 +328,9 @@ The ordinary takeover limits apply: turn boundaries only, ordinary modes only,
 and every skill and general named in the snapshot must still exist. Lua source
 is not fingerprinted, but a changed takeover-state provider name or version
 rejects the restore. A rejected snapshot or a failed restore logs `ERROR` and
-exits with code 1. The command reads the turn snapshot JSON directly; it is not
-the diagnostic-bundle loader described below.
+exits with code 1. The command reads the turn snapshot JSON directly (its
+`history/` folder must stay next to it); it is not the diagnostic-bundle loader
+described below.
 
 ## Bug diagnostic bundle
 
@@ -250,12 +344,16 @@ bundle.json
 replay.txt
 replay.snapshots/manifest.json
 replay.snapshots/turn_*.json
+replay.snapshots/history/<sha256>.json
 state-now.json
 diagnostics.json
 ```
 
-`replay.txt`, the takeover manifest, and every snapshot accepted when the
-`Replayer` was constructed are copied byte-for-byte. Export does not repeat the
+`replay.txt`, the takeover manifest, every snapshot accepted when the
+`Replayer` was constructed and every history page those snapshots name (each a
+regular file called `<sha256>.json` directly inside `history/`, packaged once
+even when several snapshots share it) are copied byte-for-byte. A snapshot whose
+page list cannot be read fails the export. Export does not repeat the
 takeover schema or SHA-256 validation. A later external modification can
 therefore produce a bundle that a future loader rejects; unreadable core files
 instead fail the atomic export without leaving a partial archive.

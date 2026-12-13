@@ -1,12 +1,19 @@
 import { RULES_BRIDGE_SCHEMA, canonical, sha256, verifyDeploymentBundle, verifyNativeIdentity } from "./rules-identity";
 import { fetchContent, installContent, validateContentManifest, verifyInstalledContent } from "./rules-content";
+import { deleteStoredArtifact, readStoredArtifacts, storeArtifact, type StoredArtifact } from "./rules-store";
 
 // A persistent native rules session. Browser messages never supply module URLs.
 declare const __QSAN_RULES_DEPLOYMENT_ID__: string;
+const RULES_DEPLOYMENT_ID = typeof __QSAN_RULES_DEPLOYMENT_ID__ === "string" ? __QSAN_RULES_DEPLOYMENT_ID__ : "";
 
 const INPUT_LIMIT = 4 * 1024 * 1024;
 const OUTPUT_LIMIT = 8 * 1024 * 1024;
 const MANIFEST_LIMIT = 65536;
+const PREALLOCATE_LIMIT = 512 * 1024 * 1024;
+const PROGRESS_INTERVAL_MS = 200;
+const ARTIFACT_FILES: Record<StoredArtifact, string> = {
+  wasm: "qsanguosha_client_wasm.wasm", mjs: "qsanguosha_client_wasm.mjs",
+};
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const encoder = new TextEncoder();
 
@@ -36,7 +43,9 @@ interface FactoryOptions {
   ENV?: Record<string, string>;
   noInitialRun: boolean;
   noExitRuntime: boolean;
-  wasmBinary: Uint8Array;
+  // Emscripten keeps this for the Worker's life and wraps it with new Uint8Array(),
+  // which copies a typed array but only views an ArrayBuffer.
+  wasmBinary: ArrayBuffer;
   locateFile(path: string): string;
   print(line: unknown): void;
   printErr(line: unknown): void;
@@ -59,6 +68,8 @@ let phase: "new" | "initializing" | "ready" | "failed" | "disposed" = "new";
 let generation: number | undefined;
 let runtime: RulesModule | undefined;
 let aborted = false;
+// True while an initialize request is in stages that leave the prepared engine untouched.
+let recoverable = false;
 let errorStage = "new";
 const logs: string[] = [];
 let logSize = 0;
@@ -78,22 +89,34 @@ function integer(value: unknown, minimum: number): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= minimum;
 }
 
-function reportError(error: unknown, requestGeneration: number, id?: number): void {
+function reportError(error: unknown, requestGeneration: number, id?: number, reusable = false): void {
   // Emscripten filesystem exceptions can be plain objects instead of Error.
   const fields = record(error) ? ["name", "message", "errno", "code"]
     .filter(key => typeof error[key] === "string" || typeof error[key] === "number")
     .map(key => `${key}=${String(error[key])}`).join(", ") : "";
   const detail = error instanceof Error ? error.message : fields || String(error);
   worker.postMessage({ schema_version: 1, type: "error", generation: requestGeneration,
-    ...(id === undefined ? {} : { id }),
+    ...(id === undefined ? {} : { id }), ...(reusable ? { recoverable: true } : {}),
     error: detail.slice(0, 8192), stage: errorStage,
     logs: [...logs] });
+}
+
+function progress(stage: string, loaded?: number, total?: number, note?: string): void {
+  worker.postMessage({ schema_version: 1, type: "progress", generation, stage,
+    ...(loaded === undefined ? {} : { loaded }), ...(total === undefined ? {} : { total }),
+    ...(note === undefined ? {} : { note }) });
 }
 
 function ownedBuffer(bytes: Uint8Array): ArrayBuffer {
   const buffer = new ArrayBuffer(bytes.byteLength);
   new Uint8Array(buffer).set(bytes);
   return buffer;
+}
+
+// The bytes' own buffer when the view spans all of it, so no copy is made.
+function exactBuffer(bytes: Uint8Array): ArrayBuffer {
+  return bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0
+    && bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : ownedBuffer(bytes);
 }
 
 function readOutput(fs: WasmFs, path: string): Uint8Array {
@@ -107,15 +130,89 @@ function readOutput(fs: WasmFs, path: string): Uint8Array {
   return bytes;
 }
 
-async function download(url: URL, limit?: number): Promise<Uint8Array> {
-  const response = await fetch(url, { cache: "no-store", credentials: "omit", redirect: "error" });
+// Decoded body size. Content-Length counts encoded bytes when Content-Encoding is set.
+function decodedLength(response: Response): number | undefined {
+  const header = response.headers.get("X-Uncompressed-Length")
+    ?? (response.headers.get("Content-Encoding") ? null : response.headers.get("Content-Length"));
+  const value = header !== null && /^\d+$/.test(header.trim()) ? Number(header) : NaN;
+  return Number.isSafeInteger(value) && value > 0 && value <= PREALLOCATE_LIMIT ? value : undefined;
+}
+
+async function readBody(response: Response, report?: (loaded: number, total?: number) => void): Promise<Uint8Array> {
+  const reader = report ? response.body?.getReader() : undefined;
+  if (!report || !reader) return new Uint8Array(await response.arrayBuffer());
+  const total = decodedLength(response);
+  // One buffer of the announced size avoids holding every chunk plus their concatenation.
+  const buffer = new Uint8Array(total ?? 0);
+  let chunks: Uint8Array[] | null = total === undefined ? [] : null;
+  let loaded = 0;
+  let reported = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (chunks === null && loaded + value.length > buffer.length) chunks = [buffer.subarray(0, loaded)];
+    if (chunks) chunks.push(value);
+    else buffer.set(value, loaded);
+    loaded += value.length;
+    const now = Date.now();
+    if (now - reported >= PROGRESS_INTERVAL_MS) {
+      reported = now;
+      report(loaded, total);
+    }
+  }
+  report(loaded, total);
+  if (!chunks) return buffer.subarray(0, loaded);
+  const joined = new Uint8Array(loaded);
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return joined;
+}
+
+async function download(url: URL, cache: RequestCache, limit?: number,
+                        report?: (loaded: number, total?: number) => void): Promise<Uint8Array> {
+  const response = await fetch(url, { cache, credentials: "omit", redirect: "error" });
   if (!response.ok) throw new Error(`WASM download failed: HTTP ${response.status}`);
   if (limit !== undefined && Number(response.headers.get("Content-Length")) > limit) {
     throw new Error("WASM manifest exceeds 64 KiB");
   }
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  const bytes = await readBody(response, report);
   if (limit !== undefined && bytes.length > limit) throw new Error("WASM manifest exceeds 64 KiB");
   return bytes;
+}
+
+function deploymentFiles(artifacts: Record<StoredArtifact, Uint8Array>): Record<string, Uint8Array> {
+  return { [ARTIFACT_FILES.mjs]: artifacts.mjs, [ARTIFACT_FILES.wasm]: artifacts.wasm };
+}
+
+// Artifacts that disagree with an authentic manifest. Empty when the manifest itself
+// is wrong, since fetching artifacts again cannot repair that.
+async function staleArtifacts(bundleBytes: Uint8Array,
+                              artifacts: Record<StoredArtifact, Uint8Array>): Promise<StoredArtifact[]> {
+  if (!RULES_DEPLOYMENT_ID || await sha256(bundleBytes) !== RULES_DEPLOYMENT_ID) return [];
+  let manifest: unknown;
+  try { manifest = JSON.parse(decoder.decode(bundleBytes)); } catch { return []; }
+  if (!record(manifest) || !record(manifest.files)) return [];
+  const stale: StoredArtifact[] = [];
+  for (const name of ["wasm", "mjs"] as const)
+    if (manifest.files[ARTIFACT_FILES[name]] !== await sha256(artifacts[name])) stale.push(name);
+  return stale;
+}
+
+type ArtifactSource = "stored" | RequestCache;
+
+// Stored bytes of this deployment where present, the network for the rest. Each artifact
+// later moves at most from the store, to the network, to the network bypassing the HTTP cache.
+async function loadArtifacts(fetchArtifact: (name: StoredArtifact, cache: RequestCache) => Promise<Uint8Array>)
+    : Promise<{ artifacts: Record<StoredArtifact, Uint8Array>; source: Record<StoredArtifact, ArtifactSource> }> {
+  const stored = await readStoredArtifacts(RULES_DEPLOYMENT_ID);
+  if (stored.wasm && stored.mjs) progress("download", undefined, undefined, "stored");
+  const [wasm, mjs] = await Promise.all([stored.wasm ?? fetchArtifact("wasm", "default"),
+    stored.mjs ?? fetchArtifact("mjs", "default")]);
+  return { artifacts: { wasm, mjs },
+    source: { wasm: stored.wasm ? "stored" : "default", mjs: stored.mjs ? "stored" : "default" } };
 }
 
 async function prepare(requestGeneration: number): Promise<void> {
@@ -127,26 +224,50 @@ async function prepare(requestGeneration: number): Promise<void> {
       || worker.window !== undefined) {
     throw new Error("Native rules require an isolated Dedicated Worker");
   }
-  const moduleUrl = new URL("/rules/qsanguosha_client_wasm.mjs", worker.location.href);
-  const wasmUrl = new URL("/rules/qsanguosha_client_wasm.wasm", worker.location.href);
+  // Versioned URLs never change under one deployment id, so an HTTP cache may keep them.
+  const artifactUrl = (name: StoredArtifact) => new URL(
+    `/rules/${ARTIFACT_FILES[name]}?v=${encodeURIComponent(RULES_DEPLOYMENT_ID)}`, worker.location.href);
   const bundleUrl = new URL("/rules/qsanguosha_client_wasm.bundle.json", worker.location.href);
-  const [wasmBinary, moduleBytes, bundleBytes] = await Promise.all([
-    download(wasmUrl), download(moduleUrl, 16 * 1024 * 1024), download(bundleUrl, MANIFEST_LIMIT),
-  ]);
+  const fetchArtifact = (name: StoredArtifact, cache: RequestCache) => name === "wasm"
+    ? download(artifactUrl(name), cache, undefined, (loaded, total) => progress("download", loaded, total))
+    : download(artifactUrl(name), cache, 16 * 1024 * 1024);
+  progress("download");
+  // The 243-byte bundle is always fresh: it decides whether stored bytes are current.
+  const [{ artifacts, source }, bundleBytes] = await Promise.all([loadArtifacts(fetchArtifact),
+    download(bundleUrl, "no-store", MANIFEST_LIMIT)]);
   errorStage = "verify deployment";
-  await verifyDeploymentBundle(bundleBytes,
-    typeof __QSAN_RULES_DEPLOYMENT_ID__ === "string" ? __QSAN_RULES_DEPLOYMENT_ID__ : "", {
-    "qsanguosha_client_wasm.mjs": moduleBytes,
-    "qsanguosha_client_wasm.wasm": wasmBinary,
-  });
-  if (wasmBinary.length < 8
-      || ![0, 97, 115, 109, 1, 0, 0, 0].every((value, index) => wasmBinary[index] === value)) {
+  progress("verify");
+  for (;;) {
+    try {
+      await verifyDeploymentBundle(bundleBytes, RULES_DEPLOYMENT_ID, deploymentFiles(artifacts));
+      break;
+    } catch (error) {
+      const stale = await staleArtifacts(bundleBytes, artifacts);
+      if (!stale.length || stale.some(name => source[name] === "reload")) throw error;
+      errorStage = "prepare module";
+      progress("download");
+      await Promise.all(stale.map(async name => {
+        if (source[name] === "stored") deleteStoredArtifact(name, RULES_DEPLOYMENT_ID);
+        const cache = source[name] === "stored" ? "default" : "reload";
+        source[name] = cache;
+        // Release the rejected bytes before their replacement is allocated.
+        artifacts[name] = new Uint8Array(0);
+        artifacts[name] = await fetchArtifact(name, cache);
+      }));
+      errorStage = "verify deployment";
+      progress("verify");
+    }
+  }
+  const wasmBinary = exactBuffer(artifacts.wasm);
+  const magic = new Uint8Array(wasmBinary, 0, Math.min(8, wasmBinary.byteLength));
+  if (magic.length < 8 || ![0, 97, 115, 109, 1, 0, 0, 0].every((value, index) => magic[index] === value)) {
     throw new Error("Missing or invalid WebAssembly binary");
   }
   // Import precisely the bytes just verified, avoiding a second cached fetch.
-  const verifiedUrl = URL.createObjectURL(new Blob([ownedBuffer(moduleBytes)], { type: "text/javascript" }));
+  const verifiedUrl = URL.createObjectURL(new Blob([ownedBuffer(artifacts.mjs)], { type: "text/javascript" }));
   let factory;
   errorStage = "import module";
+  progress("compile");
   try { ({ default: factory } = await import(/* @vite-ignore */ verifiedUrl)); }
   finally { URL.revokeObjectURL(verifiedUrl); }
   if (typeof factory !== "function") throw new Error("WASM module must export an Emscripten factory");
@@ -159,7 +280,7 @@ async function prepare(requestGeneration: number): Promise<void> {
     noInitialRun: true, noExitRuntime: true, wasmBinary,
     locateFile(path) {
       if (!path.endsWith(".wasm")) throw new Error(`Unexpected WASM module dependency: ${path}`);
-      return wasmUrl.href;
+      return artifactUrl("wasm").href;
     },
     print: log, printErr: log,
     onAbort(reason) {
@@ -211,23 +332,33 @@ async function prepare(requestGeneration: number): Promise<void> {
   if (await sha256(encoder.encode(`qsan-rules-code-v1\0${canonical(unsignedCode)}`)) !== code.code_id)
     throw new Error("rules_identity_invalid");
   worker.postMessage({ schema_version: 1, type: "prepared", generation, code });
+  // Keep downloads that verified and instantiated. The write's structured clone runs
+  // here, while the page opens its socket, and the same buffer Emscripten holds is passed.
+  if (source.wasm !== "stored") storeArtifact("wasm", RULES_DEPLOYMENT_ID, wasmBinary);
+  if (source.mjs !== "stored") storeArtifact("mjs", RULES_DEPLOYMENT_ID, exactBuffer(artifacts.mjs));
 }
 
 async function initialize(requestGeneration: number, serverIdentity: unknown, contentValue: unknown): Promise<void> {
   errorStage = "verify server identity";
   if (phase !== "initializing" || !runtime || aborted) throw new Error("rules_reload_required");
+  recoverable = true;
   const server = await verifyNativeIdentity(serverIdentity);
   const code = JSON.parse(decoder.decode(readOutput(runtime.FS, "/work/code.json")));
   if (!record(code) || code.code_id !== server.code_id) throw new Error("rules_version_mismatch");
   const content = validateContentManifest(contentValue);
   errorStage = "fetch content";
-  const files = await fetchContent(content);
+  const files = await fetchContent(content, fetch, false, (done, total) => progress("fetch_content", done, total));
   errorStage = "install content";
+  progress("install_content");
+  // installContent clears /assets first, so a retry after a failure here starts clean.
   installContent(runtime.FS, files, content.runtime_content);
   errorStage = "verify installed content";
+  progress("verify_content");
   await verifyInstalledContent(runtime.FS, content);
   if (aborted) throw new Error("WASM initialization aborted");
   errorStage = "native client initialization";
+  progress("engine");
+  recoverable = false;
   const status = runtime._qsan_client_initialize();
   if (aborted || status !== 0) throw new Error(`WASM client initialization failed (${status})`);
   const info: unknown = JSON.parse(decoder.decode(readOutput(runtime.FS, "/work/init.json")));
@@ -360,8 +491,12 @@ async function receive(value: unknown): Promise<void> {
     else if (message.type === "stream") stream(message);
     else throw new Error("Unknown WASM Worker request");
   } catch (error) {
-    phase = "failed";
-    reportError(error, requestGeneration, id);
+    // Content stages before native initialization leave the prepared engine reusable.
+    const reusable = recoverable && !aborted && message.type === "initialize";
+    phase = reusable ? "initializing" : "failed";
+    reportError(error, requestGeneration, id, reusable);
+  } finally {
+    recoverable = false;
   }
 }
 
