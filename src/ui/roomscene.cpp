@@ -1711,6 +1711,8 @@ void RoomScene::setResponsiveLayout(const RoomLayoutEngine::ResponsiveInput &inp
         dashboard->setResponsiveGeometry(QSizeF(), RoomLayoutEngine::Handedness::None);
         prompt_box->setScale(1.0);
         prompt_box->shift();
+        m_timerLabel->setStyleSheet(QStringLiteral("background-color:transparent"));
+        m_timerLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         for (Photo *photo : photos) {
             photo->setOpacity(1.0);
             photo->setSeatTrim(false);
@@ -1760,7 +1762,8 @@ void RoomScene::applyResponsiveLayout()
         input.minimumInteractionHeight = portrait || interactionWidth < 700.0
             ? dashboard->responsiveHeight(interactionWidth) : legacy.skin.dashboardNormalHeight;
         if (tenFoot) {
-            const auto seat = RoomLayoutEngine::chooseTenFootSeat(photos.size(), measured.tableRect.width(),
+            // The seat ribbon spans the whole band; the log column only narrows the table below it.
+            const auto seat = RoomLayoutEngine::chooseTenFootSeat(photos.size(), measured.mainRect.width(),
                 input.gap, legacy.smallPhotoSize, legacy.normalPhotoSize);
             photoBaseSize = seat.baseSize;
             photoScale = seat.scale;
@@ -1821,9 +1824,21 @@ void RoomScene::applyResponsiveLayout()
     table.photoScale = nativeChrome
         ? qreal(input.smallPhotoSize.width()) / legacy.smallPhotoSize.width() : photoScale;
     table.floatingArea = QRect(QPoint(0, 0), layout.tableRect.size().toSize());
+    // The ten-foot table sits under the legend strip and beside the log column, so
+    // its band is shorter; a third of it would drop the pile decks below their minimum.
+    const qreal pileShare = layout.profile == RoomLayoutEngine::Profile::TenFoot ? 2.5 : 3.0;
     table.discardPileSize = QSize(qMax(1, int(layout.tableRect.width() / 2)),
-                                  qMax(1, int(layout.tableRect.height() / 3)));
-    table.timerPosition = layout.tableRect.topLeft();
+                                  qMax(1, int(layout.tableRect.height() / pileShare)));
+    // Ten-foot rooms head the log column with the timer (light on a dark pill, readable
+    // over any table art); other profiles keep the table corner and the plain label.
+    m_timerLabel->setStyleSheet(layout.timerRect.isValid()
+        ? QStringLiteral("background-color: rgba(20, 12, 6, 170); color: rgb(245, 230, 195); border-radius: 6px;")
+        : QStringLiteral("background-color:transparent"));
+    m_timerLabel->setAlignment(layout.timerRect.isValid() ? Qt::AlignCenter : Qt::Alignment(Qt::AlignLeft | Qt::AlignVCenter));
+    table.timerPosition = layout.timerRect.isValid()
+        ? QPointF(layout.timerRect.center().x() - m_timerLabel->width() / 2.0,
+                  layout.timerRect.center().y() - m_timerLabel->height() / 2.0)
+        : layout.tableRect.topLeft();
     for (int i = 0; i < photos.size(); ++i) {
         RoomLayoutEngine::PhotoPlacement place;
         place.position = i < layout.photos.size() ? layout.photos[i].center : layout.seatsRect.center();
@@ -1858,6 +1873,19 @@ void RoomScene::applyResponsiveLayout()
     prompt_box->setScale(promptScale);
     prompt_box->setPos(layout.mainRect.center().x() - prompt_box->boundingRect().width() * promptScale / 2.0,
         qMax(layout.mainRect.top(), layout.interactionRect.top() - prompt_box->boundingRect().height() * promptScale - 8.0));
+    if (layout.profile == RoomLayoutEngine::Profile::TenFoot && layout.tableRect.isValid()) {
+        // The TV table band is too short for the prompt under the pile, so it sits at
+        // the top of the table and stops above the pile labels (counts stay readable).
+        const QRectF box = prompt_box->boundingRect();
+        const qreal top = layout.tableRect.top() + 4.0;
+        qreal bottom = layout.interactionRect.top() - 8.0;
+        if (m_tableDecks->isVisible())
+            bottom = qMin(bottom, m_tableDecks->labelsSceneRect().top() - 4.0);
+        const qreal tvScale = qBound<qreal>(0.1, qMin((layout.tableRect.width() - 16.0) / box.width(),
+            (bottom - top) / box.height()), 1.0);
+        prompt_box->setScale(tvScale);
+        prompt_box->setPos(layout.tableRect.center().x() - box.width() * tvScale / 2.0, top);
+    }
     m_chooseTriggerOrderBox->setPos(layout.tableRect.center());
     if (self_box) self_box->setPos(layout.tableRect.bottomLeft());
     if (enemy_box) enemy_box->setPos(layout.tableRect.topRight() - QPointF(enemy_box->boundingRect().width(), 0));
@@ -7572,6 +7600,12 @@ void RoomScene::setChatBoxVisible(bool show)
 		chat_widget->hide();
 		log_box->resize(m_logSizeWithoutChat);
 	}
+	// The ten-foot log column has no chat under it; keep its own height, or the
+	// legacy "without chat" height runs it down over the dashboard.
+	if (m_responsiveEnabled && m_responsiveLayout.valid
+		&& m_responsiveLayout.profile == RoomLayoutEngine::Profile::TenFoot
+		&& m_responsiveLayout.logRect.isValid())
+		log_box->resize(m_responsiveLayout.logRect.size().toSize());
 }
 
 void RoomScene::setChatBoxVisibleSlot()

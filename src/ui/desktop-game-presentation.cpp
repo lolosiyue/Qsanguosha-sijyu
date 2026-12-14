@@ -638,14 +638,16 @@ void DesktopGamePresentation::updateFocusLayer()
     const QRectF size = m_legend->boundingRect();
     const auto &layout = m_scene->responsiveLayout();
     if (layout.valid && layout.profile == RoomLayoutEngine::Profile::TenFoot
-        && layout.tableRect.height() >= size.height() + 8.0) {
-        // Ten-foot rooms host the legend at the top of the table band, under
-        // the seat row: player targets and the pile centre both stay clear.
-        const qreal scale = qMin(qreal(1), qMax(qreal(0.1),
-            (layout.tableRect.width() - 16.0) / qMax(qreal(1), size.width())));
+        && layout.hintRect.isValid()) {
+        // Ten-foot rooms reserve a strip under the seat row for the legend; the
+        // table (pile, prompt, centred boxes) is laid out below it, never under it.
+        const QRectF strip = layout.hintRect;
+        const qreal scale = qMin(qreal(1), qMax(qreal(0.1), qMin(
+            (strip.width() - 16.0) / qMax(qreal(1), size.width()),
+            strip.height() / qMax(qreal(1), size.height()))));
         m_legend->setScale(scale);
-        m_legend->setPos(layout.tableRect.center().x() - size.width() * scale / 2.0,
-                         layout.tableRect.top() + 4.0);
+        m_legend->setPos(strip.center().x() - size.width() * scale / 2.0,
+                         strip.center().y() - size.height() * scale / 2.0);
         m_legend->show();
         return;
     }

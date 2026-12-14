@@ -108,6 +108,17 @@ QRectF TableDecks::zoneSlot(int index) const
         kZoneWidth, height);
 }
 
+QRectF TableDecks::labelsSceneRect() const
+{
+    // Mirrors paintLabel: each pill hangs kMaxLayers * 2 - 4 below its slot. The
+    // band spans both slots generously, since a long count widens its pill.
+    const QRectF draw = drawSlot();
+    const QRectF discard = discardSlot();
+    const qreal top = draw.bottom() + kMaxLayers * 2.0 - 4.0;
+    return mapRectToScene(QRectF(draw.left() - 24.0, top,
+        discard.right() - draw.left() + 48.0, kLabelHeight));
+}
+
 QRectF TableDecks::boundingRect() const
 {
     const qreal halfW = m_tray.width() / 2 + kGap * 2 + slotCardSize().width() + 8.0;

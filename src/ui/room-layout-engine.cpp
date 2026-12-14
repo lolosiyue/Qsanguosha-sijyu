@@ -722,7 +722,7 @@ ResponsiveResult computeResponsive(const ResponsiveInput &input)
         && validRect(result.tableRect)) {
         // The native log opens over the table, leaving seats and the hand in place.
         result.logRect = result.tableRect;
-    } else if (input.logVisible && validRect(result.tableRect)) {
+    } else if (input.logVisible && result.profile != Profile::TenFoot && validRect(result.tableRect)) {
         const double panelWidth = qMin(result.tableRect.width() * 0.28, 320.0);
         const double panelHeight = result.tableRect.height();
         const QRectF panelColumn(result.tableRect.right() - panelWidth, result.tableRect.top(),
@@ -765,6 +765,28 @@ ResponsiveResult computeResponsive(const ResponsiveInput &input)
         if (!placeRibbon(result, input.photoCount, input.smallPhotoSize, gap, seatArea, input.firstVisibleSeat)) {
             result.valid = false;
             return result;
+        }
+    }
+    if (result.profile == Profile::TenFoot && validRect(result.tableRect)) {
+        // The TV room keeps the desktop's battle log as a right-hand column of the
+        // table band, under the seat ribbon so the seats keep the full width. The
+        // game timer heads that column, and a strip at the top of the remaining
+        // table hosts the controller button legend, so neither covers the table.
+        const double timerHeight = 32.0;
+        const double hintHeight = 32.0;
+        const QRectF band = result.tableRect;
+        const double panelWidth = qMin(band.width() * 0.28, 320.0);
+        if (band.width() - panelWidth - gap >= 640.0 && band.height() >= timerHeight + 4.0 * hintHeight) {
+            result.timerRect = QRectF(band.right() - panelWidth, band.top(), panelWidth, timerHeight);
+            result.logRect = QRectF(band.right() - panelWidth, result.timerRect.bottom(),
+                                    panelWidth, band.bottom() - result.timerRect.bottom());
+            result.logAlwaysVisible = true;
+            result.tableRect.setRight(result.logRect.left() - gap);
+        }
+        if (result.tableRect.height() >= 4.0 * hintHeight) {
+            result.hintRect = QRectF(result.tableRect.left(), result.tableRect.top(),
+                                     result.tableRect.width(), hintHeight);
+            result.tableRect.setTop(result.hintRect.bottom() + gap / 2.0);
         }
     }
     result.tableCenter = validRect(result.tableRect) ? result.tableRect.center() : result.mainRect.center();

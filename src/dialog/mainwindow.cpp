@@ -1021,7 +1021,9 @@ void MainWindow::showGamePage(QGraphicsScene *newScene)
 
 	scene = newScene;
 
-	menuBar()->show();
+	// The TV / big-picture room is a full-screen 10-foot layout driven by a pad or
+	// remote; the desktop menu bar stays hidden there (Alt+M still toggles it).
+	menuBar()->setVisible(!qsanBigPictureModeActive());
 	gameView->setScene(scene);
 	gameView->refit();
 
@@ -1374,6 +1376,8 @@ void MainWindow::applyBigPictureMode()
 #if QSAN_ENABLE_QML
 	homeController->notifyVisualSettings();
 #endif
+	if (RoomSceneInstance && pageStack->currentWidget() == gameView)
+		menuBar()->setVisible(!enabled);
 	if (RoomSceneInstance)
 		RoomSceneInstance->gamePresentation()->syncBigPictureMode();
 	gameView->refit();
