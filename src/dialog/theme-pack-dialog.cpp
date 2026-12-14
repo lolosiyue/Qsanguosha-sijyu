@@ -11,6 +11,7 @@
 #include <QListWidget>
 #include <QPainter>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -149,13 +150,22 @@ ThemePackDialog::ThemePackDialog(QWidget *parent)
     m_preview->setFixedSize(256, 144);
     m_preview->setAlignment(Qt::AlignCenter);
     m_preview->setStyleSheet(QStringLiteral("background: #282828;"));
-    m_details = new QLabel(detailBox);
+    // Long descriptions and slot lists scroll instead of being cut off at the box edge.
+    auto *detailScroll = new QScrollArea(detailBox);
+    detailScroll->setObjectName(QStringLiteral("themeDetailsScroll"));
+    detailScroll->setWidgetResizable(true);
+    detailScroll->setFrameShape(QFrame::NoFrame);
+    detailScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    detailScroll->viewport()->setAutoFillBackground(false);
+    m_details = new QLabel;
     m_details->setWordWrap(true);
     m_details->setTextFormat(Qt::RichText);
     m_details->setAlignment(Qt::AlignTop | Qt::AlignLeft);
     m_details->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_details->setAutoFillBackground(false);
+    detailScroll->setWidget(m_details);
     detailLayout->addWidget(m_preview, 0, Qt::AlignHCenter);
-    detailLayout->addWidget(m_details, 1);
+    detailLayout->addWidget(detailScroll, 1);
     columns->addWidget(detailBox, 3);
 
     auto *footer = new QHBoxLayout;

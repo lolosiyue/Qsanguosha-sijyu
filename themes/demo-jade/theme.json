@@ -1,10 +1,10 @@
 {
     "format": 1,
     "id": "demo-jade",
-    "name": "示範：翠銀（局部）",
+    "name": "示范：翠银（局部）",
     "author": "QSanguosha",
     "version": "1.0.0",
-    "description": "只換 CardContainer 背景同戰報邊框嘅局部主題，用嚟示範疊加：放喺赤金上面時呢兩個槽用翠銀，其餘槽照用赤金或預設。",
+    "description": "局部示范主题包：只替换卡牌容器背景和战报边框。启用在“示范：赤金”之上时，这两处改用翠银，其余沿用赤金或默认素材。",
     "slots": {
         "card-container-bg": "card-container.png",
         "log-box-bg": "log-border.png"
