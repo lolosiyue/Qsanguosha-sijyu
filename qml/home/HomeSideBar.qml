@@ -15,7 +15,6 @@ GridLayout {
     property alias aboutBtn: aboutBtn
     property alias updateBtn: updateBtn
     property alias themeToggle: themeToggle
-    property alias layoutBtn: layoutBtn
 
     signal settingsClicked()
     signal aboutClicked()
@@ -93,7 +92,7 @@ GridLayout {
         onClicked: panel.settingsClicked()
 
         KeyNavigation.tab: aboutBtn
-        KeyNavigation.backtab: layoutBtn
+        KeyNavigation.backtab: updateBtn
     }
 
     BAToolButton {
@@ -132,20 +131,7 @@ GridLayout {
 
         onClicked: panel.updateClicked()
 
-        KeyNavigation.tab: panel.portraitRail ? themeToggle : layoutBtn
+        KeyNavigation.tab: panel.portraitRail ? themeToggle : settingsBtn
         KeyNavigation.backtab: aboutBtn
-    }
-
-    // Portrait reaches these options from the Settings page.
-    HomeLayoutControls {
-        id: layoutBtn
-        visible: !panel.portraitRail
-
-        Layout.alignment: Qt.AlignHCenter
-        Layout.fillWidth: panel.tvColumn
-        implicitWidth: panel.tvColumn ? Math.max(124, layoutBtn.labelFitWidth) : 124
-
-        KeyNavigation.tab: settingsBtn
-        KeyNavigation.backtab: updateBtn
     }
 }

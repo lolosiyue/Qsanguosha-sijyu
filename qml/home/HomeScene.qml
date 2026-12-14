@@ -340,8 +340,6 @@ Item {
                     x: 150
                 }
 
-                layoutBtn.safeInsets: root.SafeArea.margins
-
                 onSettingsClicked: homeController.openSettings()
                 onAboutClicked: homeController.openAbout()
                 onUpdateClicked: homeController.checkUpdates()
@@ -957,16 +955,12 @@ Item {
         actionPanel.joinGameBtn.KeyNavigation.up = actionPanel.quickJoinBtn
         actionPanel.quickJoinBtn.KeyNavigation.up = bottomBar.homeBtn
 
-        sideBar.layoutBtn.KeyNavigation.left = actionPanel.worksBtn.visible ? actionPanel.worksBtn : actionPanel.startServerBtn
-
         sideBar.settingsBtn.KeyNavigation.down = sideBar.aboutBtn
         sideBar.aboutBtn.KeyNavigation.down = sideBar.updateBtn
-        sideBar.updateBtn.KeyNavigation.down = sideBar.layoutBtn
-        sideBar.layoutBtn.KeyNavigation.down = sideBar.settingsBtn
-        sideBar.layoutBtn.KeyNavigation.up = sideBar.updateBtn
+        sideBar.updateBtn.KeyNavigation.down = sideBar.settingsBtn
         sideBar.updateBtn.KeyNavigation.up = sideBar.aboutBtn
         sideBar.aboutBtn.KeyNavigation.up = sideBar.settingsBtn
-        sideBar.settingsBtn.KeyNavigation.up = sideBar.layoutBtn
+        sideBar.settingsBtn.KeyNavigation.up = sideBar.updateBtn
 
         bottomBar.homeBtn.KeyNavigation.right = bottomBar.generalsBtn
         bottomBar.generalsBtn.KeyNavigation.right = bottomBar.cardsBtn

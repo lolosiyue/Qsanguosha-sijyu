@@ -1984,7 +1984,6 @@ if(QSAN_BUILD_GUI)
                 qml/home/HomeBottomBar.qml
                 qml/home/HomeNavButton.qml
                 qml/home/HomeSideBar.qml
-                qml/home/HomeLayoutControls.qml
                 qml/home/HomeCompactShell.qml
                 qml/home/CatalogPaneBar.qml
                 qml/home/GeneralScene.qml
