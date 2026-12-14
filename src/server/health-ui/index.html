@@ -326,6 +326,12 @@
 </main>
 
 <script>
+  // dd/mm/yyyy HH:MM:SS, 24-hour, whatever the browser locale (it showed US 12/14/2026, 10:09:23 AM).
+  function formatChecked(d) {
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    return p(d.getDate()) + '/' + p(d.getMonth() + 1) + '/' + d.getFullYear() + ' '
+      + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
 (function () {
   'use strict';
 
@@ -632,7 +638,7 @@
 
     Promise.all([get(HEALTH, [200, 503]), get(STATUS, [200]), get(ROOMS, [200])]).then(function (rs) {
       clearTimeout(stall);
-      checkedEl.textContent = new Date().toLocaleString();
+      checkedEl.textContent = formatChecked(new Date());
       httpEl.textContent = '健康狀態 ' + code(rs[0]) + ' \u00b7 伺服器摘要 ' + code(rs[1]) + ' \u00b7 房間 ' + code(rs[2]);
       if (rs.some(function (r) { return r.status === 401; })) {
         renderBlank('未獲授權（HTTP 401）。請重新載入此頁面，並使用健康檢查權杖作為密碼登入。',
