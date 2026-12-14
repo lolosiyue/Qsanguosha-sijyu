@@ -1,3 +1,4 @@
+#include <csignal>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -880,6 +881,20 @@ int main(int argc, char *argv[]) {
         bootSplash->cover(main_window);
 #endif
     main_window->show();
+
+#ifdef Q_OS_UNIX
+    // Only touch Qt on the GUI thread. closeEvent may run a nested event loop.
+    static volatile std::sig_atomic_t closeRequested = 0;
+    std::signal(SIGTERM, [](int) { closeRequested = 1; });
+    auto *shutdownTimer = new QTimer(main_window);
+    QObject::connect(shutdownTimer, &QTimer::timeout, main_window, [main_window, shutdownTimer]() {
+        if (closeRequested) {
+            shutdownTimer->stop();
+            main_window->close();
+        }
+    });
+    shutdownTimer->start(100);
+#endif
 
     const auto releaseGui = [main_window] {
         // Preserve the Engine lifetime boundary; GUI deletion must not trigger native or Lua teardown through MainWindow children.

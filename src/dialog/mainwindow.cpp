@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include <QScopedValueRollback>
 #if !defined(QSAN_XP_LEGACY)
 #include "desktop-game-presentation.h"
 #include "input/input-mode-tracker.h"
@@ -1777,10 +1778,15 @@ void MainWindow::completeLocalRoomStart()
 	}
 	#endif
 	showLocalLoadingPage(tr("Starting local server..."));
+	// Both listeners read the shared host setting synchronously.
+	const auto listenLocal = [this]() {
+		QScopedValueRollback<QString> bind(Config.BindAddress, QStringLiteral("127.0.0.1"));
+		return server->listen();
+	};
 	#ifdef Q_OS_ANDROID
-	if (!m_androidLocalServerListening && !server->listen()) {
+	if (!m_androidLocalServerListening && !listenLocal()) {
 	#else
-	if (!server->listen()) {
+	if (!listenLocal()) {
 	#endif
 		failLocalRoomStart(tr("Can not start server!"));
 		return;
@@ -1789,9 +1795,6 @@ void MainWindow::completeLocalRoomStart()
 	m_androidLocalServerListening = true;
 	#endif
 
-	#ifndef Q_OS_ANDROID
-	if (!m_scenarioWork) server->checkUpnpAndListServer();
-	#endif
 	Config.HostAddress = QStringLiteral("127.0.0.1");
 	showLocalLoadingPage(tr("Connecting to local room..."));
 	QTimer::singleShot(0, this, [this]() {

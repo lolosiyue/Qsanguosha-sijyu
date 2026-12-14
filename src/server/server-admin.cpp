@@ -37,6 +37,29 @@ static QString passwordHashFile(const ServerCommandLineOptions &options)
 }
 #endif
 
+class AdminListenerProcess final : public QProcess
+{
+public:
+    using QProcess::QProcess;
+
+    ~AdminListenerProcess() override
+    {
+        if (state() == NotRunning)
+            return;
+
+        // The listener exits on stdin EOF. No more RPC replies during teardown.
+        disconnect(this, &QProcess::readyReadStandardOutput, this, nullptr);
+        closeWriteChannel();
+        if (!waitForFinished(1000) && state() != NotRunning) {
+            terminate();
+            if (!waitForFinished(500) && state() != NotRunning) {
+                kill();
+                waitForFinished(1000);
+            }
+        }
+    }
+};
+
 void startServerAdmin(QObject *owner, const ServerStatusSnapshot &snapshot)
 {
     bool valid = false;
@@ -97,7 +120,7 @@ void startServerAdmin(QObject *owner, const ServerStatusSnapshot &snapshot)
         {"html", QString::fromUtf8(html.readAll())}};
 
     // Only code travels via argv. The private bootstrap and parent lifetime use stdin.
-    auto *worker = new QProcess(owner);
+    auto *worker = new AdminListenerProcess(owner);
     worker->setStandardErrorFile(QProcess::nullDevice());
     QObject::connect(worker, &QProcess::errorOccurred, owner, [](QProcess::ProcessError) {
         qWarning("Admin listener process unavailable");
