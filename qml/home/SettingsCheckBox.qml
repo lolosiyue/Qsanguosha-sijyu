@@ -22,9 +22,17 @@ Basic.CheckBox {
         if (event.key === Qt.Key_Space)
             event.accepted = true
     }
-    ToolTip.visible: hint !== "" && hovered
-    ToolTip.text: hint
-    ToolTip.delay: 500
+    // Right after the label on desktop and below the box in compact layouts, so the hint
+    // never covers a neighbouring setting.
+    ToolTip {
+        id: hintTip
+        parent: check
+        x: check.form.compact ? 0 : Math.min(check.implicitWidth, check.width) + 8
+        y: check.form.compact ? check.height + 4 : (check.height - hintTip.height) / 2
+        delay: 500
+        text: check.hint
+        visible: check.hint !== "" && check.hovered
+    }
     indicator: Rectangle {
         implicitWidth: HomeTheme.settingsCheckSize
         implicitHeight: HomeTheme.settingsCheckSize

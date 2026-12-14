@@ -296,9 +296,7 @@ Item {
                                 SettingChoice {
                                     key: "RoomSkin"
                                     accessibleLabel: qsTranslate("ConfigDialog", "牌桌主题")
-                                    ToolTip.visible: hovered
-                                    ToolTip.delay: 500
-                                    ToolTip.text: qsTranslate("ConfigDialog", "文字主题不使用图片素材；对局中修改将在下一局生效。")
+                                    hint: qsTranslate("ConfigDialog", "文字主题不使用图片素材；对局中修改将在下一局生效。")
                                     options: [
                                         { "value": "fulldefault", "label": qsTranslate("ConfigDialog", "图片") },
                                         { "value": "text", "label": qsTranslate("ConfigDialog", "文字") }
@@ -331,9 +329,7 @@ Item {
                                 SettingChoice {
                                     key: "EffectsProfile"
                                     accessibleLabel: qsTranslate("ConfigDialog", "Visual effects")
-                                    ToolTip.visible: hovered
-                                    ToolTip.delay: 500
-                                    ToolTip.text: qsTranslate("ConfigDialog", "Full: every animation, Spine, GIF and video. Reduced: shorter animations, no Spine/video. None: no decorative animation at all.")
+                                    hint: qsTranslate("ConfigDialog", "Full: every animation, Spine, GIF and video. Reduced: shorter animations, no Spine/video. None: no decorative animation at all.")
                                     options: [
                                         { "value": "full", "label": qsTranslate("ConfigDialog", "Full effects") },
                                         { "value": "reduced", "label": qsTranslate("ConfigDialog", "Reduced effects") },
