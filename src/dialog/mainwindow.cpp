@@ -3054,8 +3054,10 @@ void MainWindow::on_actionRecord_analysis_triggered()
 	foreach (PlayerRecordStruct *rec, record_map.values()) {
 		QTableWidgetItem *item = new QTableWidgetItem;
 		QString screen_name = Sanguosha->translate(rec->m_screenName);
-		if (rec->m_statue == "robot")
-			screen_name += "(" + Sanguosha->translate("robot") + ")";
+		// "robot" is translated to empty on purpose; do not leave a bare "()".
+		const QString robot_label = Sanguosha->translate("robot");
+		if (rec->m_statue == "robot" && !robot_label.isEmpty() && robot_label != "robot")
+			screen_name += "(" + robot_label + ")";
 
 		item->setText(screen_name);
 		table->setItem(i, 0, item);

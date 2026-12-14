@@ -1043,8 +1043,11 @@ QVariantMap HomeController::replayDetails(const QString &path) const
     for (auto it = records.cbegin(); it != records.cend(); ++it) {
         const PlayerRecordStruct *rec = it.value();
         QString screenName = Sanguosha->translate(rec->m_screenName);
-        if (rec->m_statue == QLatin1String("robot"))
-            screenName += QStringLiteral("(%1)").arg(Sanguosha->translate(QStringLiteral("robot")));
+        // The "robot" label is translated to empty on purpose (AI names already read as AI);
+        // do not leave a bare "()" behind.
+        const QString robotLabel = Sanguosha->translate(QStringLiteral("robot"));
+        if (rec->m_statue == QLatin1String("robot") && !robotLabel.isEmpty() && robotLabel != QLatin1String("robot"))
+            screenName += QStringLiteral("(%1)").arg(robotLabel);
         QString generals = Sanguosha->translate(rec->m_generalName);
         if (!rec->m_general2Name.isEmpty())
             generals += QStringLiteral("/") + Sanguosha->translate(rec->m_general2Name);
