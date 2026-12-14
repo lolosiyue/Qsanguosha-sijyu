@@ -1,4 +1,5 @@
 #include "general-authoring-dialog.h"
+#include "engine.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -87,7 +88,10 @@ GeneralAuthoringDialog::GeneralAuthoringDialog(QWidget *parent, const QJsonObjec
     m_package->setMaxLength(64); m_general->setMaxLength(64);
     for (auto *edit : {m_name, m_title, m_designer}) edit->setMaxLength(256);
     m_package->setObjectName("authoringPackageId"); m_general->setObjectName("authoringGeneralId");
-    m_kingdom = new QComboBox; m_kingdom->addItems(kingdoms); m_kingdom->setEditable(true); m_kingdom->lineEdit()->setMaxLength(32);
+    // A fixed list of the engine's kingdoms, shown by name (魏) with the id (wei) as data; no custom entry.
+    m_kingdom = new QComboBox; m_kingdom->setObjectName("authoringKingdom");
+    for (const QString &kingdom : kingdoms)
+        m_kingdom->addItem(Sanguosha ? Sanguosha->translate(kingdom) : kingdom, kingdom);
     m_hp = new QSpinBox; m_hp->setRange(1, 20);
     m_startHp = new QSpinBox; m_startHp->setRange(1, 20);
     m_armor = new QSpinBox; m_armor->setRange(0, 20);
@@ -228,7 +232,7 @@ GeneralAuthoringDialog::GeneralAuthoringDialog(QWidget *parent, const QJsonObjec
     connect(exportButton, &QPushButton::clicked, this, &GeneralAuthoringDialog::exportPackage); connect(close, &QPushButton::clicked, this, &GeneralAuthoringDialog::reject);
     for (auto *edit : {m_package, m_general, m_name, m_title, m_designer}) connect(edit, &QLineEdit::textChanged, this, [this] { syncInputs(); });
     for (auto *spin : {m_hp, m_startHp, m_armor}) connect(spin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this] { syncInputs(); });
-    connect(m_kingdom, &QComboBox::currentTextChanged, this, [this] { syncInputs(); });
+    connect(m_kingdom, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] { syncInputs(); });
     connect(m_male, &QCheckBox::toggled, this, [this] { syncInputs(); }); connect(m_lord, &QCheckBox::toggled, this, [this] { syncInputs(); });
     connect(m_skills, &QTableWidget::cellChanged, this, [this] { syncInputs(); });
     connect(m_reviewed, &QPlainTextEdit::textChanged, this, [this] {
@@ -254,7 +258,7 @@ void GeneralAuthoringDialog::syncInputs()
         skills.append(QJsonObject{{"id", text(0)}, {"title", text(1)}, {"description", text(2)}});
     }
     QJsonObject spec{{"package_id", m_package->text()}, {"general_id", m_general->text()}, {"display_name", m_name->text()},
-        {"kingdom", m_kingdom->currentText()}, {"max_hp", m_hp->value()}, {"start_hp", m_startHp->value()}, {"armor", m_armor->value()},
+        {"kingdom", m_kingdom->currentData().toString()}, {"max_hp", m_hp->value()}, {"start_hp", m_startHp->value()}, {"armor", m_armor->value()},
         {"male", m_male->isChecked()}, {"lord", m_lord->isChecked()}, {"title", m_title->text()}, {"designer", m_designer->text()}, {"skills", skills}};
     if (spec != m_document.spec) {
         if (!m_manualCheckpoint) { m_document.checkpoint(); m_manualCheckpoint = true; }
@@ -267,7 +271,12 @@ void GeneralAuthoringDialog::loadInputs()
     m_loading = true; const auto s = m_document.spec;
     m_package->setText(s.value("package_id").toString()); m_general->setText(s.value("general_id").toString());
     m_name->setText(s.value("display_name").toString()); m_title->setText(s.value("title").toString()); m_designer->setText(s.value("designer").toString());
-    m_kingdom->setCurrentText(s.value("kingdom").toString()); m_hp->setValue(s.value("max_hp").toInt());
+    const QString kingdom = s.value("kingdom").toString();
+    int kingdomIndex = m_kingdom->findData(kingdom);
+    // A project saved with a kingdom this engine lacks keeps it as a listed choice rather than
+    // silently switching to another kingdom.
+    if (kingdomIndex < 0 && !kingdom.isEmpty()) { m_kingdom->addItem(kingdom, kingdom); kingdomIndex = m_kingdom->count() - 1; }
+    m_kingdom->setCurrentIndex(kingdomIndex); m_hp->setValue(s.value("max_hp").toInt());
     m_startHp->setValue(s.value("start_hp").toInt()); m_armor->setValue(s.value("armor").toInt()); m_male->setChecked(s.value("male").toBool()); m_lord->setChecked(s.value("lord").toBool());
     m_skills->setRowCount(0);
     for (const auto &v : s.value("skills").toArray()) {
