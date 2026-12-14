@@ -815,7 +815,15 @@ RoomScene::RoomScene(QMainWindow*main_window)
 	prompt_box_widget = new QGraphicsTextItem(prompt_box);
 	prompt_box_widget->setParent(prompt_box);
 	prompt_box_widget->setPos(15,30);
-	prompt_box_widget->setDefaultTextColor(Qt::yellow);
+	// The text skin paints the prompt box cream (skins/fulltextSkin.image.json, tip.png), where
+	// yellow is unreadable (about 1.2:1); use dark brown text and a dark green title there.
+	const QSanSkinFactory &skinFactory = QSanSkinFactory::getInstance();
+	if (skinFactory.getCurrentSkinName() == skinFactory.S_TEXT_SKIN_NAME) {
+		prompt_box->setTitleColor(QColor(0x28, 0x5e, 0x2a));
+		prompt_box_widget->setDefaultTextColor(QColor(0x3b, 0x2a, 0x14));
+	} else {
+		prompt_box_widget->setDefaultTextColor(Qt::yellow);
+	}
 
 	QTextDocument*prompt_doc = ClientInstance->getPromptDoc();
 	prompt_doc->setTextWidth(630);//(prompt_box->boundingRect().width());

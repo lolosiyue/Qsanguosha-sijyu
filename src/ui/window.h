@@ -17,6 +17,7 @@ public:
     void shift(int pos_x = 0, int pos_y = 0);
     void keepWhenDisappear();
     void setTitle(const QString &title);
+    void setTitleColor(const QColor &color);
 
     virtual QRectF boundingRect() const;
 
@@ -29,6 +30,8 @@ public slots:
 
 private:
     QGraphicsTextItem *titleItem;
+    QString titleText;
+    QColor titleColor;
     QGraphicsScale *scaleTransform;
     QSizeF size;
     bool keep_when_disappear;

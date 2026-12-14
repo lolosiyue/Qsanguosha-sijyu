@@ -5,7 +5,7 @@
 #include "effects/effects-policy.h"
 
 Window::Window(const QString &title, const QSizeF &size, const QString &path)
-    : size(size), keep_when_disappear(false)
+    : titleColor(0x77, 0xc3, 0x79), size(size), keep_when_disappear(false)
 {
     setFlags(ItemIsMovable);
 
@@ -185,11 +185,18 @@ void Window::disappear()
 
 void Window::setTitle(const QString &title)
 {
+    titleText = title;
     QString style;
     style.append("font-size:18pt; ");
-    style.append("color:#77c379; ");
+    style.append(QString("color:%1; ").arg(titleColor.name()));
     style.append(QString("font-family: %1").arg(UiConfig.SmallFont.family()));
 
     titleItem->setHtml(QString("<h style=\"%1\">%2</h>").arg(style).arg(title));
     titleItem->setPos(size.width() / 2 - titleItem->boundingRect().width() / 2, 0);
+}
+
+void Window::setTitleColor(const QColor &color)
+{
+    titleColor = color;
+    setTitle(titleText);
 }
