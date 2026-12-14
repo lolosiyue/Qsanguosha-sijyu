@@ -206,7 +206,8 @@ Item {
                 anchors.leftMargin: 10
                 anchors.rightMargin: 10
                 text: String(navItem.modelData.label || "")
-                elide: navList.horizontal ? Text.ElideNone : Text.ElideRight
+                // Long pack names keep their head and trailing year (十周年界…将2011).
+                elide: navList.horizontal ? Text.ElideNone : Text.ElideMiddle
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 color: HomeTheme.btnSecondaryText
@@ -221,7 +222,24 @@ Item {
                 cursorShape: Qt.PointingHandCursor
                 onClicked: navList.picked(String(navItem.modelData.key))
             }
+
+            ToolTip.visible: navMouse.containsMouse && navLabel.truncated
+            ToolTip.delay: 400
+            ToolTip.text: navLabel.text
         }
+    }
+
+    // Width of the widest nav label (bold, as when current) plus the label and scroll-bar margins.
+    FontMetrics {
+        id: navLabelMetrics
+        font.pixelSize: 15
+        font.bold: true
+    }
+    function navFitWidth(entries) {
+        var widest = 0
+        for (var i = 0; i < entries.length; ++i)
+            widest = Math.max(widest, navLabelMetrics.advanceWidth(String(entries[i].label || "")))
+        return Math.ceil(widest) + 28
     }
 
     component ListMetaOverlay: Column {
@@ -1086,7 +1104,9 @@ Item {
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
                     anchors.margins: 10
-                    width: Math.round((parent.width - 30) * 0.45)
+                    // Group names are short: fit them and leave the rest to the pack names.
+                    width: Math.min(Math.round((parent.width - 30) * 0.45),
+                                    Math.max(72, root.navFitWidth(root.packageGroups)))
                     entries: root.packageGroups
                     currentKey: root.navGroup
                     onPicked: function(key) { root.pickNavGroup(key) }
