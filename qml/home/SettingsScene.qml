@@ -436,16 +436,25 @@ Item {
                                 PathControls {
                                     PathField {
                                         text: root.fontLabel(root.values.UIFont)
+                                        // Colour preview: sample text in the chosen colour on the dark
+                                        // backdrop it is used on in the room. A bare white square here
+                                        // read as an empty checkbox.
                                         Rectangle {
                                             anchors.right: parent.right
-                                            anchors.rightMargin: HomeTheme.cardControlHPadding
+                                            anchors.rightMargin: 4
                                             anchors.verticalCenter: parent.verticalCenter
-                                            width: HomeTheme.settingsCheckSize
-                                            height: HomeTheme.settingsCheckSize
+                                            width: textColorSample.implicitWidth + 2 * HomeTheme.cardControlHPadding
+                                            height: parent.height - 8
                                             radius: HomeTheme.cardBadgeRadius
-                                            color: root.values.TextEditColor || "transparent"
-                                            border.width: HomeTheme.cardBorderWidth
-                                            border.color: HomeTheme.cardTileBorder
+                                            color: "#2A2A2E"
+                                            Text {
+                                                id: textColorSample
+                                                anchors.centerIn: parent
+                                                text: qsTr("文字颜色")
+                                                color: root.values.TextEditColor || "white"
+                                                font.pixelSize: HomeTheme.cardBodyFontSize
+                                                font.bold: true
+                                            }
                                         }
                                     }
                                     FormButton {
