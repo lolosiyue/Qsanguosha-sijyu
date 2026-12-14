@@ -27,6 +27,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QStyleHints>
+#include <QTextDocumentFragment>
 #include <QTimer>
 #include <QRegularExpression>
 #include <QImage>
@@ -1064,9 +1065,17 @@ QVariantMap HomeController::replayDetails(const QString &path) const
     result.insert(QStringLiteral("mode"), Sanguosha->getModeName(analysis.getRecordGameMode()));
     result.insert(QStringLiteral("options"), analysis.getRecordServerOptions().join(QStringLiteral(", ")));
     result.insert(QStringLiteral("packages"), analysis.getRecordPackages().join(QStringLiteral(", ")));
-    // The analysis joins chat lines with HTML breaks; the page shows plain text.
-    result.insert(QStringLiteral("chat"),
-                  analysis.getRecordChat().replace(QStringLiteral("<br/>"), QStringLiteral("\n")).trimmed());
+    // The analysis joins rich-text chat lines with HTML breaks; the page shows plain text,
+    // so drop the markup and decode entities per line.
+    QStringList chatLines;
+    const QStringList rawChatLines = analysis.getRecordChat().split(QStringLiteral("<br/>"), Qt::SkipEmptyParts);
+    for (const QString &line : rawChatLines) {
+        const QString plain = QTextDocumentFragment::fromHtml(line).toPlainText()
+                                  .replace(QChar::Nbsp, QLatin1Char(' ')).trimmed();
+        if (!plain.isEmpty())
+            chatLines << plain;
+    }
+    result.insert(QStringLiteral("chat"), chatLines.join(QLatin1Char('\n')));
     result.insert(QStringLiteral("players"), players);
     return result;
 }
