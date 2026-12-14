@@ -59,6 +59,9 @@ Item {
     }
 
     property string visualMode: homeController ? homeController.visualMode : "normal"
+    // The software scene graph cannot render MultiEffect. Keep both layers in colour there.
+    readonly property bool visualEffectEnabled: visualMode !== "normal"
+                                                && GraphicsInfo.api !== GraphicsInfo.Software
     property real uiScale: 1.0
     readonly property bool compact: Config.responsiveUiEnabled
                                     && (width < 900 || height > width)
@@ -145,7 +148,7 @@ Item {
         if (!popupOverlay)
             return
         popupOverlay.layer.effect = overlayVisualEffect
-        popupOverlay.layer.enabled = Qt.binding(function() { return root.visualMode !== "normal" })
+        popupOverlay.layer.enabled = Qt.binding(function() { return root.visualEffectEnabled })
     }
     Component {
         id: overlayVisualEffect
@@ -165,7 +168,7 @@ Item {
         anchors.bottomMargin: root.SafeArea.margins.bottom
         clip: true
         // Apply the grayscale/high-contrast filter offscreen only when needed; Qt 6 saturation -1.0 removes color.
-        layer.enabled: root.visualMode !== "normal"
+        layer.enabled: root.visualEffectEnabled
         layer.effect: MultiEffect {
             autoPaddingEnabled: false
             saturation: root.visualMode === "grayscale" ? -1.0 : 0.0
