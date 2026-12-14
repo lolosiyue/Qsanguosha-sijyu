@@ -11,6 +11,8 @@ AbstractButton {
     // visible on the light panel (high contrast pushes the pale stroke to white). Set to
     // "transparent" for icons that carry their own colours (sun/moon).
     property color iconColor: HomeTheme.baNavy
+    // Narrow rails put a short caption under the icon instead of beside it.
+    property bool stacked: false
     property bool highContrast: homeController && homeController.visualMode === "highcontrast"
 
     // Width that shows the whole label; the slanted panel needs side room.
@@ -84,14 +86,15 @@ AbstractButton {
     }
 
     contentItem: Item {
-        Row {
+        Grid {
             anchors.centerIn: parent
-            spacing: 8
+            columns: control.stacked ? 1 : 2
+            spacing: control.stacked ? 3 : 8
+            horizontalItemAlignment: Grid.AlignHCenter
+            verticalItemAlignment: Grid.AlignVCenter
 
             ControlsImpl.IconImage {
                 id: iconImage
-
-                anchors.verticalCenter: parent.verticalCenter
 
                 width: control.text.length > 0 ? 22 : 26
                 height: width
@@ -108,17 +111,19 @@ AbstractButton {
 
             Text {
                 id: label
-                anchors.verticalCenter: parent.verticalCenter
                 visible: control.text.length > 0
                 // Layouts that pin a narrower width elide instead of spilling past the panel.
-                width: Math.min(implicitWidth, control.width - 24 - (iconImage.visible ? iconImage.width + 8 : 0))
+                width: control.stacked ? Math.min(implicitWidth, control.width - 6)
+                                       : Math.min(implicitWidth, control.width - 24 - (iconImage.visible ? iconImage.width + 8 : 0))
                 elide: Text.ElideRight
+                horizontalAlignment: Text.AlignHCenter
 
                 text: control.text
                 color: HomeTheme.baNavy
-                font.pixelSize: control.highContrast ? HomeTheme.toolButtonHighContrastFontSize
-                                                     : HomeTheme.toolButtonFontSize
-                font.weight: control.highContrast ? Font.Bold : Font.Medium
+                font.pixelSize: control.stacked ? HomeTheme.toolButtonStackedFontSize
+                                : control.highContrast ? HomeTheme.toolButtonHighContrastFontSize
+                                                       : HomeTheme.toolButtonFontSize
+                font.weight: control.highContrast || control.stacked ? Font.Bold : Font.Medium
             }
         }
     }

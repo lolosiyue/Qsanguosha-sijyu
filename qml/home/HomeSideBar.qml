@@ -57,6 +57,9 @@ GridLayout {
 
         Layout.alignment: Qt.AlignHCenter
 
+        // Portrait has room for a caption under the icon; landscape keeps the icon-only square.
+        text: panel.portraitRail ? qsTranslate("HomeScene", "Toggle theme") : ""
+        stacked: panel.portraitRail
         Accessible.name: qsTranslate("HomeScene", "Toggle theme")
         Layout.fillWidth: panel.compact
         KeyNavigation.tab: panel.portraitRail ? aboutBtn : settingsBtn
@@ -103,7 +106,8 @@ GridLayout {
         implicitWidth: panel.portraitRail ? 56 : panel.compact ? 64
                        : panel.tvColumn ? Math.max(124, aboutBtn.labelFitWidth) : 124
 
-        text: panel.compact ? "" : qsTranslate("HomeScene", "About")
+        text: panel.compact && !panel.portraitRail ? "" : qsTranslate("HomeScene", "About")
+        stacked: panel.portraitRail
         Accessible.name: qsTranslate("HomeScene", "About")
         ToolTip.visible: hovered
         ToolTip.text: Accessible.name
@@ -123,7 +127,8 @@ GridLayout {
         implicitWidth: panel.portraitRail ? 56 : panel.compact ? 64
                        : panel.tvColumn ? Math.max(124, updateBtn.labelFitWidth) : 124
 
-        text: panel.compact ? "" : qsTranslate("HomeScene", "Check for updates")
+        text: panel.compact && !panel.portraitRail ? "" : qsTranslate("HomeScene", "Check for updates")
+        stacked: panel.portraitRail
         Accessible.name: qsTranslate("HomeScene", "Check for updates")
         ToolTip.visible: hovered
         ToolTip.text: Accessible.name

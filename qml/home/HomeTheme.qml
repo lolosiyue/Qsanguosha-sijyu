@@ -55,6 +55,7 @@ Item {
     // Labels over portraits and card art retain contrast in both themes.
     readonly property color onArtScrim: "#D10B1A2E"
     readonly property color onArtText: "#F4F8FC"
+    readonly property color onArtSubText: "#C9DCEA"
     // Dim the page behind modal panels.
     readonly property color modalScrim: isDark ? "#B3050D18" : "#8C0B1A2E"
 
@@ -210,6 +211,8 @@ Item {
     // BAToolButton labels; scale with the rest of the text in TV mode.
     readonly property int toolButtonFontSize: tvMode ? Math.round(12 * tvFontScale) : 12
     readonly property int toolButtonHighContrastFontSize: tvMode ? Math.round(14 * tvFontScale) : 14
+    // Caption under the icon on the 56 px portrait rail (fits four CJK characters).
+    readonly property int toolButtonStackedFontSize: 11
     readonly property int cardBorderWidth: 1
     readonly property int cardSelectedBorderWidth: 2
     readonly property int cardFocusBorderWidth: 3
