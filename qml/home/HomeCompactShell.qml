@@ -25,14 +25,15 @@ Item {
         avatarSize: 52
         compact: true
     }
-    Image {
+    HomeLogo {
         id: logo
         z: 1
         anchors.right: parent.right
         width: Math.min(120, parent.width * 0.3)
         height: heading.height
         source: homeController.logoImage
-        fillMode: Image.PreserveAspectFit
+        // The portrait backdrop is dark slate in both themes; on a light one the halo barely shows.
+        halo: true
     }
     CharacterLayer {
         anchors.top: heading.bottom

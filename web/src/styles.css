@@ -49,7 +49,8 @@ a { color: var(--accent); }
 
 /* A shared palette carries from the entrance into the table. */
 .app.idle { grid-template-columns: minmax(0, 1fr) minmax(23rem, .9fr); max-width: 1240px; margin-inline: auto; align-content: center; align-items: center; padding: clamp(1.2rem, 5vw, 5rem); gap: clamp(2rem, 5vw, 5rem); }
-.logo { display: block; width: min(72vw, 20rem); height: auto; object-fit: contain; }
+/* The logo inks 三國殺 in near-black; a light halo around the glyphs keeps it readable on the dark scene. */
+.logo { display: block; width: min(72vw, 20rem); height: auto; object-fit: contain; filter: drop-shadow(0 0 1px #eef6fb) drop-shadow(0 0 2px #eef6fbcc) drop-shadow(0 0 6px #eef6fb80); }
 .home-hero { position: relative; min-width: 0; padding: 1rem 0; }
 .home-hero h1 { margin: 1rem 0; font-size: clamp(2.4rem, 4vw, 4rem); letter-spacing: .08em; font-weight: 500; }
 .home-hero h1 span { display: block; font-size: .46em; margin-top: .6rem; color: var(--accent); letter-spacing: .3em; }

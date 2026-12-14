@@ -9,6 +9,7 @@
     <file alias="shaders/boot-cosmos.frag.qsb">shaders/boot-cosmos.frag.qsb</file>
     <file alias="HomeLayoutControls.qml">HomeLayoutControls.qml</file>
     <file alias="HomeCompactShell.qml">HomeCompactShell.qml</file>
+    <file alias="HomeLogo.qml">HomeLogo.qml</file>
 
     <file alias="GeneralScene.qml">GeneralScene.qml</file>
     <file alias="CardScene.qml">CardScene.qml</file>

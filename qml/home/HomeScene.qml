@@ -261,7 +261,7 @@ Item {
             }
 
             // Place the logo above the three main buttons on the right.
-            Image {
+            HomeLogo {
                 id: logo
 
                 visible: !root.subPageOpen
@@ -275,7 +275,7 @@ Item {
                 height: width * 0.58
 
                 source: homeController.logoImage
-                fillMode: Image.PreserveAspectFit
+                halo: HomeTheme.isDark
                 mipmap: false
                 opacity: 0
 
