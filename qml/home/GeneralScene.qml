@@ -305,6 +305,16 @@ Item {
     property bool includeHidden: true
     property int hpMin: 0
     property int hpMax: 0
+    function hpBoundText(value, locale) {
+        return value === 0 ? qsTr("不限") : Number(value).toLocaleString(locale, "f", 0)
+    }
+    function hpBoundValue(text, locale) {
+        var t = text.trim()
+        if (t === "" || t === qsTr("不限"))
+            return 0
+        var v = Number.fromLocaleString(locale, t)
+        return isNaN(v) ? 0 : v
+    }
     property var genderFilter: []
     readonly property var genderOptions: [
         { key: "male", label: ui("GeneralSearch", "Male") },
@@ -325,9 +335,11 @@ Item {
                 list.push({ key: "gender:" + genderOptions[i].key, label: genderOptions[i].label })
         }
         if (hpMin > 0 || hpMax > 0) {
-            // The model raises an upper bound below the lower one to the lower bound.
+            // 0 is 「不限」; the model raises a set upper bound below the lower one to the lower bound.
             var upper = Math.max(hpMin, hpMax)
-            list.push({ key: "hp", label: hpMin === upper
+            list.push({ key: "hp", label: hpMax === 0
+                        ? qsTranslate("GeneralOverview", "MaxHP %1").arg(hpMin + "+")
+                        : hpMin === upper
                         ? qsTranslate("GeneralOverview", "MaxHP %1").arg(upper)
                         : qsTranslate("GeneralOverview", "MaxHP %1-%2").arg(hpMin).arg(upper) })
         }
@@ -2485,7 +2497,8 @@ Item {
             width: Math.min(parent.width - 16, 920)
             // Compact hugs its form instead of leaving an empty tinted slab below it.
             height: Math.min(parent.height - 16, root.compact
-                ? filterColumn.height + HomeTheme.compactTouch + HomeTheme.compactMargin * 4 : 640)
+                ? filterColumn.height + HomeTheme.compactTouch + HomeTheme.compactMargin * 4
+                : filterColumn.height + 56)
             slant: -0.04
             cornerRadius: 12
             shadowBlur: 0
@@ -2540,7 +2553,8 @@ Item {
                             id: nicknameField
                             width: Math.max(80, root.compact ? filterColumn.width - 102
                                                              : Math.min(280, filterColumn.width - 102))
-                            placeholderText: "?, *"
+                            placeholderText: qsTr("可用通配符 ? 和 *")
+                            placeholderTextColor: HomeTheme.cardTextMuted
                             text: root.nicknameFilter
                             onTextEdited: {
                                 root.nicknameFilter = text
@@ -2587,6 +2601,9 @@ Item {
                             id: hpMinBox
                             from: 0
                             to: 10
+                            // 0 means no bound on this side.
+                            textFromValue: root.hpBoundText
+                            valueFromText: root.hpBoundValue
                             value: root.hpMin
                             editable: true
                             palette.windowText: HomeTheme.btnSecondaryText
@@ -2610,6 +2627,9 @@ Item {
                             id: hpMaxBox
                             from: 0
                             to: 10
+                            // 0 means no bound on this side.
+                            textFromValue: root.hpBoundText
+                            valueFromText: root.hpBoundValue
                             value: root.hpMax
                             editable: true
                             palette.windowText: HomeTheme.btnSecondaryText

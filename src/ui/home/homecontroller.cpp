@@ -15,6 +15,7 @@
 #include "record-analysis.h"
 #include "recorder.h"
 #include "runtime-paths.h"
+#include <limits>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -503,8 +504,10 @@ void HomeGeneralModel::applyFilter(const QVariantMap &filters)
     const QString sameName = filters.value(QStringLiteral("sameName")).toString();
     const bool includeHidden = filters.value(QStringLiteral("includeHidden"), true).toBool();
     const int hpMin = filters.value(QStringLiteral("hpMin"), 0).toInt();
-    // As in the legacy search dialog, an upper bound below the lower one means "exactly the lower bound".
-    const int hpMax = qMax(hpMin, filters.value(QStringLiteral("hpMax"), 0).toInt());
+    // 0 is 「不限」 on either side. As in the legacy search dialog, a set upper bound below
+    // the lower one means "exactly the lower bound".
+    const int hpMaxValue = filters.value(QStringLiteral("hpMax"), 0).toInt();
+    const int hpMax = hpMaxValue > 0 ? qMax(hpMin, hpMaxValue) : std::numeric_limits<int>::max();
     const QStringList genders = [&filters]() {
         const QVariant value = filters.value(QStringLiteral("genders"));
         if (value.userType() == QMetaType::QStringList)
@@ -554,7 +557,7 @@ void HomeGeneralModel::applyFilter(const QVariantMap &filters)
             if (!ok)
                 continue;
         }
-        if (!(hpMin == 0 && hpMax == 0) && (row.maxHp < hpMin || row.maxHp > hpMax))
+        if (row.maxHp < hpMin || row.maxHp > hpMax)
             continue;
         if (!packages.isEmpty() && !packages.contains(row.package))
             continue;
