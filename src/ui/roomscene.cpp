@@ -1465,18 +1465,18 @@ QGraphicsPixmapItem*RoomScene::createDashboardButtons()
 		.scaled(G_DASHBOARD_LAYOUT.m_buttonSetSize));
 
 	ok_button = new QSanButton("platter","confirm",widget);
-	ok_button->setRect(G_DASHBOARD_LAYOUT.m_confirmButtonArea);
+	ok_button->setCellRect(G_DASHBOARD_LAYOUT.m_confirmButtonArea);
 	cancel_button = new QSanButton("platter","cancel",widget);
-	cancel_button->setRect(G_DASHBOARD_LAYOUT.m_cancelButtonArea);
+	cancel_button->setCellRect(G_DASHBOARD_LAYOUT.m_cancelButtonArea);
 	discard_button = new QSanButton("platter","discard",widget);
-	discard_button->setRect(G_DASHBOARD_LAYOUT.m_discardButtonArea);
+	discard_button->setCellRect(G_DASHBOARD_LAYOUT.m_discardButtonArea);
 	connect(ok_button,SIGNAL(clicked()),this,SLOT(doOkButton()));
 	connect(cancel_button,SIGNAL(clicked()),this,SLOT(doCancelButton()));
 	connect(discard_button,SIGNAL(clicked()),this,SLOT(doDiscardButton()));
 
 	trust_button = new QSanButton("platter","trust",widget);
 	trust_button->setStyle(QSanButton::S_STYLE_TOGGLE);
-	trust_button->setRect(G_DASHBOARD_LAYOUT.m_trustButtonArea);
+	trust_button->setCellRect(G_DASHBOARD_LAYOUT.m_trustButtonArea);
 	connect(trust_button,SIGNAL(clicked()),this,SLOT(trust()));
 	connect(Self,SIGNAL(state_changed()),this,SLOT(updateTrustButton()));
 
@@ -1953,7 +1953,7 @@ void RoomScene::adjustItems()
 	QMapIterator<QString,BubbleChatBox*> iter(bubbleChatBoxes);
 	while (iter.hasNext()){
 		iter.next();
-		iter.value()->setArea(getBubbleChatBoxShowArea(iter.key()));
+		iter.value()->setArea(getBubbleChatBoxShowArea(iter.key()), getBubbleChatBoxBounds(iter.key()));
 	}
 
 	applyUiElementScale(Config.UIScale);
@@ -2335,7 +2335,7 @@ void RoomScene::arrangeSeats(const QList<const ClientPlayer*>&seats)
 	//update the positions of bubbles after setting seats
 	foreach (const QString&who,name2photo.keys()){
 		if(bubbleChatBoxes.contains(who))
-			bubbleChatBoxes[who]->setArea(getBubbleChatBoxShowArea(who));
+			bubbleChatBoxes[who]->setArea(getBubbleChatBoxShowArea(who), getBubbleChatBoxBounds(who));
 	}
 }
 
@@ -7525,6 +7525,7 @@ void RoomScene::showBubbleChatBox(const QString&who,const QString&line)
 	if(Config.BubbleChatBoxKeepTime==0) return;
 	if(!bubbleChatBoxes.keys().contains(who)){
 		BubbleChatBox*bubbleChatBox = new BubbleChatBox(getBubbleChatBoxShowArea(who));
+		bubbleChatBox->setArea(getBubbleChatBoxShowArea(who), getBubbleChatBoxBounds(who));
 		addItem(bubbleChatBox);
 		bubbleChatBox->setZValue(INT_MAX);
 		bubbleChatBoxes.insert(who,bubbleChatBox);
@@ -7543,6 +7544,19 @@ QRect RoomScene::getBubbleChatBoxShowArea(const QString&who) const
 		QRectF rect = dashboard->getAvatarAreaSceneBoundingRect();
 		return QRect(QPoint(rect.left()+45,rect.top()-20),G_COMMON_LAYOUT.m_bubbleChatBoxShowAreaSize);
 	}
+}
+
+QRectF RoomScene::getBubbleChatBoxBounds(const QString&who) const
+{
+	// Bubbles stay inside the room, off its padding frame.
+	const int padding = _m_roomLayout->m_scenePadding;
+	QRectF bounds = sceneRect().adjusted(padding, padding, -padding, -padding);
+	if(!name2photo.contains(who)){
+		// The self bubble sits on the portrait. The chat input row is right above the portrait,
+		// so the bubble starts below it instead of covering 发/表/语/花/蛋.
+		bounds.setTop(qMax(bounds.top(), dashboard->getAvatarAreaSceneBoundingRect().top()));
+	}
+	return bounds;
 }
 
 void RoomScene::setChatBoxVisible(bool show)
@@ -7643,16 +7657,16 @@ void RoomScene::redrawDashboardButtons()
     for (QSanButton *button : {ok_button, cancel_button, discard_button, trust_button})
         button->setActionText(QString());
 	ok_button->redraw();
-	ok_button->setRect(G_DASHBOARD_LAYOUT.m_confirmButtonArea);
+	ok_button->setCellRect(G_DASHBOARD_LAYOUT.m_confirmButtonArea);
 
 	cancel_button->redraw();
-	cancel_button->setRect(G_DASHBOARD_LAYOUT.m_cancelButtonArea);
+	cancel_button->setCellRect(G_DASHBOARD_LAYOUT.m_cancelButtonArea);
 
 	discard_button->redraw();
-	discard_button->setRect(G_DASHBOARD_LAYOUT.m_discardButtonArea);
+	discard_button->setCellRect(G_DASHBOARD_LAYOUT.m_discardButtonArea);
 
 	trust_button->redraw();
-	trust_button->setRect(G_DASHBOARD_LAYOUT.m_trustButtonArea);
+	trust_button->setCellRect(G_DASHBOARD_LAYOUT.m_trustButtonArea);
 }
 
 void RoomScene::layoutDashboardButtons(const RoomLayoutEngine::DashboardGeometry &geometry)

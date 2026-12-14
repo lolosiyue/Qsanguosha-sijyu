@@ -185,7 +185,8 @@ QPixmap render(const QString &uri, const JsonObject &buttons)
 {
     const Spec spec = parse(uri);
     QSize size = defaultSize(spec, buttons);
-    if (spec.kind != QLatin1String("button") && spec.kind != QLatin1String("skill"))
+    // A skill's w is a width code, not pixels. A button's w/h overrides its [label, width, height] size.
+    if (spec.kind != QLatin1String("skill"))
         size = QSize(spec.number(QStringLiteral("w"), size.width()), spec.number(QStringLiteral("h"), size.height()));
     if (size.isEmpty())
         return QPixmap(1, 1);

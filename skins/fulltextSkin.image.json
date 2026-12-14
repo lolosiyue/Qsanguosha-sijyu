@@ -1,6 +1,8 @@
 // Text skin: overrides fulldefaultSkin.image.json with art drawn at runtime (see src/ui/procedural-skin.h).
 // Sizes match the default artwork so the default layout still fits.
 {
+// [label, width, height]. confirm/cancel/discard/trust are redrawn to fill their dashboard
+// layout cells (confirmButtonArea etc.), so the rectangles cannot overlap like the round default art.
 "generatedButtons": {
     "confirm": ["确定", 70, 70],
     "cancel": ["取消", 70, 69],

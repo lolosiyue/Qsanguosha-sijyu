@@ -399,6 +399,19 @@ QPixmap QSanRoomSkin::getButtonPixmap(const QString &groupName,
 	else return getPixmapFromFileName(path);
 }
 
+QPixmap QSanRoomSkin::getGeneratedButtonPixmap(const QString &groupName,
+	const QString &buttonName,
+	QSanButton::ButtonState state,
+	const QSize &cellSize) const
+{
+	const QString path = getButtonPixmapPath(groupName, buttonName, state);
+	if (cellSize.isEmpty() || !ProceduralSkin::isUri(path))
+		return QPixmap();
+	const QString separator = path.contains(QLatin1Char('?')) ? QStringLiteral("&") : QStringLiteral("?");
+	return getPixmapFromFileName(QStringLiteral("%1%2w=%3&h=%4").arg(path, separator,
+		QString::number(cellSize.width()), QString::number(cellSize.height())));
+}
+
 QPixmap QSanRoomSkin::getCardFramePixmap(const QString &frameType) const
 {
 	return getPixmap(QString(QSanRoomSkin::S_SKIN_KEY_HAND_CARD_FRAME).arg(frameType));
