@@ -965,11 +965,15 @@ Item {
                             width: colSlider.availableWidth
                             height: implicitHeight
                             radius: 3
-                            color: HomeTheme.btnSecondary
+                            // Same outlined track as the settings sliders: a bare pale fill
+                            // vanishes on the light header under high contrast.
+                            color: HomeTheme.cardInputFill
+                            border.width: HomeTheme.cardBorderWidth
+                            border.color: HomeTheme.cardPanelBorder
                             Rectangle {
                                 width: colSlider.visualPosition * parent.width
                                 height: parent.height
-                                color: HomeTheme.baSky
+                                color: HomeTheme.cardInteractive
                                 radius: 3
                             }
                         }
@@ -981,7 +985,8 @@ Item {
                             implicitHeight: 16
                             radius: 8
                             color: HomeTheme.baWhite
-                            border.color: HomeTheme.baSky
+                            border.width: HomeTheme.cardSelectedBorderWidth
+                            border.color: HomeTheme.cardInteractive
                         }
                     }
 

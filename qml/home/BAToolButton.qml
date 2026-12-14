@@ -1,11 +1,16 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.impl as ControlsImpl
 import "."
 
 AbstractButton {
     id: control
 
     property url iconSource: ""
+    // The line icons are drawn in a pale stroke; tint them to the label colour so they stay
+    // visible on the light panel (high contrast pushes the pale stroke to white). Set to
+    // "transparent" for icons that carry their own colours (sun/moon).
+    property color iconColor: HomeTheme.baNavy
     property bool highContrast: homeController && homeController.visualMode === "highcontrast"
 
     // Width that shows the whole label; the slanted panel needs side room.
@@ -83,18 +88,22 @@ AbstractButton {
             anchors.centerIn: parent
             spacing: 8
 
-            Image {
+            ControlsImpl.IconImage {
                 id: iconImage
 
                 anchors.verticalCenter: parent.verticalCenter
 
                 width: control.text.length > 0 ? 22 : 26
                 height: width
+                sourceSize: Qt.size(width, height)
 
                 source: control.iconSource
+                color: control.iconColor
                 fillMode: Image.PreserveAspectFit
                 mipmap: false
-                visible: source.toString() !== "" && status !== Image.Error
+                // Test the button's url, not IconImage.source: that shadowed property makes
+                // this binding read false even after the icon has loaded.
+                visible: control.iconSource.toString() !== "" && status !== Image.Error
             }
 
             Text {

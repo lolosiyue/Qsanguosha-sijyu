@@ -63,6 +63,8 @@ GridLayout {
         KeyNavigation.tab: panel.portraitRail ? aboutBtn : settingsBtn
         KeyNavigation.backtab: updateBtn
 
+        iconColor: "transparent"
+
         iconSource: homeController.isDarkTheme
                     ? "qrc:/QSanguosha/Home/icons/moon.svg"
                     : "qrc:/QSanguosha/Home/icons/sun.svg"

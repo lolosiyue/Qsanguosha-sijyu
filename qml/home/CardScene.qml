@@ -293,6 +293,7 @@ Item {
                     Layout.preferredWidth: HomeTheme.cardActionButtonExtent
                     Layout.preferredHeight: HomeTheme.cardActionButtonExtent
                     Accessible.name: qsTranslate("HomeScene", "Toggle theme")
+                    iconColor: "transparent"
                     iconSource: homeController.isDarkTheme
                                 ? "qrc:/QSanguosha/Home/icons/moon.svg"
                                 : "qrc:/QSanguosha/Home/icons/sun.svg"

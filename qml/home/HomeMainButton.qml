@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.impl as ControlsImpl
 import "."
 
 AbstractButton {
@@ -126,13 +127,17 @@ AbstractButton {
             border.width: 2
             border.color: control.primary ? HomeTheme.btnPrimaryIconBdr : HomeTheme.btnSecondaryIconBdr
 
-            Image {
+            // Pale line icons read on the blue primary button; on the light secondary
+            // buttons tint them to the label colour so high contrast doesn't wash them out.
+            ControlsImpl.IconImage {
                 anchors.centerIn: parent
 
                 width: parent.width * (control.tile ? 0.8 : 0.5)
                 height: width
+                sourceSize: Qt.size(width, height)
 
                 source: control.iconSource
+                color: control.primary ? "transparent" : HomeTheme.baNavy
                 fillMode: Image.PreserveAspectFit
                 mipmap: false
             }
