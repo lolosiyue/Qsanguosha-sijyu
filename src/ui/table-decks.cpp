@@ -232,7 +232,7 @@ void TableDecks::paint(QPainter *painter, const QStyleOptionGraphicsItem *, QWid
     const QRectF discard = discardSlot();
     // Until a discard has settled there is no face to show; keep the slot empty.
     paintStack(painter, discard, m_topDiscard ? m_discard.size() : 0, false);
-    paintLabel(painter, discard, tr("棄牌堆 %1").arg(m_discard.size()));
+    paintLabel(painter, discard, tr("弃牌堆 %1").arg(m_discard.size()));
 
     int index = 0;
     for (auto it = m_zones.cbegin(); it != m_zones.cend(); ++it, ++index) {
