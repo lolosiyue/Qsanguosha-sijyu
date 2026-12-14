@@ -1,4 +1,5 @@
 #include "scenario-work-library.h"
+#include "engine.h"
 #include "scenario-work-dialog.h"
 #include "scenario-work-examples.h"
 #include "work-scenario.h"
@@ -9,6 +10,7 @@
 #include <QJsonDocument>
 #include <QMessageBox>
 #include <QSaveFile>
+#include <QSet>
 #include <QTimer>
 #include <QUuid>
 
@@ -62,6 +64,34 @@ QString ScenarioWorkLibrary::requiredExtensionNames(const QJsonObject &compatibi
         if (value.isString())
             names << value.toString();
     return names.join(QStringLiteral(", "));
+}
+
+QString ScenarioWorkLibrary::requiredExtensionSummary(const QJsonObject &compatibility,
+    const QJsonObject &runtimeCompatibility)
+{
+    // Player-facing: works usually save every extension present when they were made, so
+    // listing them all is ~150 raw ids. Say whether they are installed and name only what is
+    // missing, by display name. The editor keeps the full id list (requiredExtensionNames).
+    QStringList required;
+    for (const auto &value : compatibility.value(QStringLiteral("extensions")).toArray())
+        if (value.isString())
+            required << value.toString();
+    if (required.isEmpty())
+        return tr("无");
+    QSet<QString> installed;
+    for (const auto &value : runtimeCompatibility.value(QStringLiteral("extensions")).toArray())
+        installed.insert(value.toString());
+    QStringList missing;
+    for (const QString &name : std::as_const(required))
+        if (!installed.contains(name))
+            missing << (Sanguosha ? Sanguosha->translate(name) : name);
+    if (missing.isEmpty())
+        return tr("%1 个，均已安装").arg(required.size());
+    const int shown = 8;
+    QString list = QStringList(missing.mid(0, shown)).join(QStringLiteral("、"));
+    if (missing.size() > shown)
+        list += tr(" 等");
+    return tr("%1 个，缺少 %2 个：%3").arg(required.size()).arg(missing.size()).arg(list);
 }
 
 ScenarioWorkLibrary::ScenarioWorkLibrary(const QString &libraryRoot, QObject *parent)
@@ -129,7 +159,7 @@ QVariantMap ScenarioWorkLibrary::details(const QString &path) const
         { QStringLiteral("author"), work.author }, { QStringLiteral("revision"), work.revision },
         { QStringLiteral("intro"), work.intro }, { QStringLiteral("kind"), kindText(work.kind) },
         { QStringLiteral("rule"), work.rule },
-        { QStringLiteral("extensions"), requiredExtensionNames(work.compatibility) },
+        { QStringLiteral("extensions"), requiredExtensionSummary(work.compatibility, m_runtimeCompatibility) },
         { QStringLiteral("compatibilityError"), compatibilityError(work) },
         { QStringLiteral("progressError"), progressError },
         { QStringLiteral("canContinue"), !progress.continuationEntryId.isEmpty() },
