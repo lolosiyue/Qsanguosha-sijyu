@@ -163,6 +163,17 @@ QStringList filterStringList(const QVariant &value)
     return result;
 }
 
+// Yingbian effect keys are "<condition><variant>" (yb_kongchao1/2/3 all
+// trigger on 空巢 but do different things). The tag filter is about the
+// condition, so chips key on the condition and one chip covers every variant.
+QString yingBianConditionKey(const QString &effectKey)
+{
+    qsizetype end = effectKey.size();
+    while (end > 0 && effectKey.at(end - 1).isDigit())
+        --end;
+    return end > 0 ? effectKey.left(end) : effectKey;
+}
+
 void appendUnique(QStringList &values, const QString &value)
 {
     if (!value.isEmpty() && !values.contains(value))
@@ -373,7 +384,8 @@ void HomeCardModel::reload()
             const QStringList yingBianKeys = propertyKeys(member, "YingBianEffects");
             for (const QString &key : yingBianKeys) {
                 appendUnique(row.yingBianLabels, Sanguosha->translate(key));
-                appendTag(QStringLiteral("yingbian:") + key, Sanguosha->translate(key));
+                appendTag(QStringLiteral("yingbian:") + yingBianConditionKey(key),
+                          Sanguosha->translate(key));
             }
             const QStringList charKeys = propertyKeys(member, "CharTag");
             for (const QString &key : charKeys) {

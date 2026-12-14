@@ -159,6 +159,107 @@ function serveGameUiConfig(_req: IncomingMessage, res: ServerResponse, next: () 
   res.end(body);
 }
 
+// Lua literals in lang/zh_CN: "...", '...' and [[...]] / [==[...]==].
+function readLuaString(text: string, start: number): { value: string; end: number } | null {
+  const quote = text[start];
+  if (quote === "[") {
+    const open = /^\[(=*)\[/.exec(text.slice(start, start + 16));
+    if (!open) return null;
+    const close = `]${open[1]}]`;
+    let from = start + open[0].length;
+    if (text[from] === "\r") ++from;
+    if (text[from] === "\n") ++from;
+    const stop = text.indexOf(close, from);
+    return stop < 0 ? null : { value: text.slice(from, stop), end: stop + close.length };
+  }
+  if (quote !== "\"" && quote !== "'") return null;
+  let value = "";
+  for (let i = start + 1; i < text.length; ++i) {
+    const c = text[i];
+    if (c === quote) return { value, end: i + 1 };
+    if (c === "\n") return null;
+    if (c !== "\\") { value += c; continue; }
+    const n = text[++i];
+    const simple: Record<string, string> = { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", f: "\f", v: "\v" };
+    if (n in simple) value += simple[n];
+    else if (n === "\r" || n === "\n") { value += "\n"; if (n === "\r" && text[i + 1] === "\n") ++i; }
+    else if (n === "z") { while (/\s/.test(text[i + 1] ?? "")) ++i; }
+    else if (/\d/.test(n)) {
+      const digits = /^\d{1,3}/.exec(text.slice(i, i + 3))![0];
+      value += String.fromCharCode(Number(digits)); i += digits.length - 1;
+    } else value += n;
+  }
+  return null;
+}
+
+function skipLuaSpace(text: string, start: number): number {
+  let i = start;
+  for (;;) {
+    while (i < text.length && /\s/.test(text[i])) ++i;
+    if (!text.startsWith("--", i)) return i;
+    const long = text[i + 2] === "[" ? readLuaString(text, i + 2) : null;
+    if (long) { i = long.end; continue; }
+    const eol = text.indexOf("\n", i);
+    i = eol < 0 ? text.length : eol + 1;
+  }
+}
+
+// Collect ["key"] = "literal" [.. "literal"] pairs; other values (table lookups,
+// calls) are skipped. Covers the plain tables lang/zh_CN files return.
+function luaStringPairs(text: string, table: Record<string, string>): void {
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === "-" && text[i + 1] === "-") { i = skipLuaSpace(text, i); continue; }
+    if (c === "\"" || c === "'") { i = readLuaString(text, i)?.end ?? i + 1; continue; }
+    if (c !== "[") { ++i; continue; }
+    const long = readLuaString(text, i);
+    if (long) { i = long.end; continue; }
+    const key = readLuaString(text, skipLuaSpace(text, i + 1));
+    if (!key) { ++i; continue; }
+    let j = skipLuaSpace(text, key.end);
+    if (text[j] !== "]") { i = key.end; continue; }
+    j = skipLuaSpace(text, j + 1);
+    if (text[j] !== "=" || text[j + 1] === "=") { i = j; continue; }
+    let part = readLuaString(text, skipLuaSpace(text, j + 1));
+    let value = "";
+    let literal = false;
+    while (part) {
+      value += part.value;
+      literal = true;
+      j = skipLuaSpace(text, part.end);
+      if (!text.startsWith("..", j)) break;
+      part = readLuaString(text, skipLuaSpace(text, j + 2));
+      if (!part) literal = false;
+    }
+    if (literal && /^[,;}]/.test(text[j] ?? "")) table[key.value] = value;
+    i = Math.max(j, key.end);
+  }
+}
+
+// Dev fallback for the optional translations.json dump: read the same lang
+// directories, in the same order, that lua/sanguosha.lua loads. A dump on disk wins.
+function sourceTranslations(): Record<string, string> {
+  const langRoot = path.resolve(repoRoot, "lang", "zh_CN");
+  const table: Record<string, string> = {};
+  for (const dir of ["", "Audio", "Package"]) {
+    const full = path.join(langRoot, dir);
+    if (!fs.existsSync(full)) continue;
+    // QDir's default order (swig/native.i GetFileNames): by name, ignoring case.
+    const names = fs.readdirSync(full).filter((file) => file.endsWith(".lua"))
+      .sort((a, b) => a.toLowerCase() < b.toLowerCase() ? -1 : a.toLowerCase() > b.toLowerCase() ? 1 : 0);
+    for (const name of names)
+      luaStringPairs(fs.readFileSync(path.join(full, name), "utf8"), table);
+  }
+  return table;
+}
+
+function serveSourceTranslations(dumpPath: string, res: ServerResponse, next: () => void): void {
+  if (fs.existsSync(dumpPath)) { next(); return; }
+  res.setHeader("Content-Type", MIME[".json"]);
+  res.end(JSON.stringify(sourceTranslations()));
+}
+
 function requestPath(req: IncomingMessage): string {
   return ((req as { originalUrl?: string }).originalUrl ?? req.url ?? "").split("?")[0];
 }
@@ -172,6 +273,10 @@ function localImagePlugin(): Plugin {
           serveGameUiConfig(req, res, next);
           return;
         }
+        if (requestPath(req) === "/translations.json") {
+          serveSourceTranslations(path.resolve(root, "public/translations.json"), res, next);
+          return;
+        }
         next();
       });
       server.middlewares.use("/assets", serveLocalImage);
@@ -182,6 +287,10 @@ function localImagePlugin(): Plugin {
       server.middlewares.use((req, res, next) => {
         if (requestPath(req) === "/game-ui-config.json") {
           serveGameUiConfig(req, res, next);
+          return;
+        }
+        if (requestPath(req) === "/translations.json") {
+          serveSourceTranslations(path.resolve(root, "dist/translations.json"), res, next);
           return;
         }
         next();
