@@ -5629,7 +5629,17 @@ void RoomScene::fillTable(QTableWidget*table,const QList<const ClientPlayer*>&pl
 	table->setIconSize(G_COMMON_LAYOUT.m_tinyAvatarSize);
 	table->verticalHeader()->hide();
 	table->verticalHeader()->setDefaultSectionSize(G_COMMON_LAYOUT.m_tinyAvatarSize.height()+8);
-	table->horizontalHeader()->setStretchLastSection(true);
+	table->verticalHeader()->setMinimumSectionSize(G_COMMON_LAYOUT.m_tinyAvatarSize.height()+8);
+	// Fit the table to the dialog: the short columns keep their content width and the
+	// free-text columns (designation, hand cards) share the rest and wrap, so nothing
+	// is pushed past the right edge behind a horizontal scrollbar.
+	table->setWordWrap(true);
+	table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	table->horizontalHeader()->setStretchLastSection(false);
+	table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+	table->horizontalHeader()->setSectionResizeMode(8,QHeaderView::Stretch);
+	table->horizontalHeader()->setSectionResizeMode(9,QHeaderView::Stretch);
+	table->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
 
 	for (int i = 0;i < players.length();i++){
 		const ClientPlayer*player = players[i];
@@ -5718,6 +5728,7 @@ void RoomScene::fillTable(QTableWidget*table,const QList<const ClientPlayer*>&pl
 
 		item = new QTableWidgetItem;
 		item->setText(rec->m_designation.join(","));
+		item->setToolTip(item->text());
 		item->setTextAlignment(Qt::AlignCenter);
 		table->setItem(i,8,item);
 
@@ -5731,12 +5742,10 @@ void RoomScene::fillTable(QTableWidget*table,const QList<const ClientPlayer*>&pl
 		handcard.replace("<img src='image/system/log/club.png' height=12/>",tr("Club"));
 		handcard.replace("<img src='image/system/log/diamond.png' height=12/>",tr("Diamond"));
 		item->setText(handcard);
+		item->setToolTip(handcard);
 		item->setTextAlignment(Qt::AlignCenter);
 		table->setItem(i,9,item);
 	}
-
-	// Measure all columns in one header pass rather than ten layout updates.
-	table->resizeColumnsToContents();
 }
 
 void RoomScene::refreshEquipOccupancy()
