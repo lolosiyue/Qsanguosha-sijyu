@@ -120,7 +120,7 @@ body:has(.app.room) { background: var(--scene-bg), var(--bg); background-size: c
 .table-center { min-width: 0; min-height: 0; text-align: center; display: flex; flex-direction: column; justify-content: center; gap: .5rem; }
 .table-pile { display: flex; gap: .4rem; flex-wrap: wrap; justify-content: center; align-items: center; min-height: 2.5rem; padding: .4rem; }
 .table-pile .card { width: calc(80 * var(--gu)); }
-.table-pile .card img { height: calc(112 * var(--gu)); }
+.table-pile .card .card-face { height: calc(112 * var(--gu)); }
 .table-pile .status { font-size: .75rem; color: #fff; text-shadow: 0 0 3px #000, 0 0 3px #000; }
 .seat-toolbar { display: none; }
 
@@ -241,7 +241,7 @@ body:has(.app.room) { background: var(--scene-bg), var(--bg); background-size: c
 .hand-card:hover, .hand-card:focus-within { z-index: 10; }
 .hand-card > .card { width: var(--card-width); }
 .hand .card { border-radius: calc(4 * var(--gu)); border-color: #0008; transition: transform 120ms; }
-.hand .card img { height: calc(130 * var(--gu)); }
+.hand .card .card-face { height: calc(130 * var(--gu)); }
 .hand .card.selected { outline: 0; transform: translateY(calc(-20 * var(--gu))); }
 .hand .card:hover, .hand .card:focus-visible { z-index: 11; box-shadow: 0 0 6px 2px #ffe9a6; }
 .hand .card-selected-badge { display: none; }
@@ -382,7 +382,7 @@ body:has(.app.room) { background: var(--scene-bg), var(--bg); background-size: c
   .log-panel.is-collapsed { max-height: 3rem; }
   .table-pile { padding: .2rem; gap: .25rem; }
   .table-pile .card { width: 2.5rem; }
-  .table-pile .card img { height: 3.3rem; }
+  .table-pile .card .card-face { height: 3.3rem; }
 }
 @media (max-width: 400px) {
   .form-grid, .profile-fields, .solo-fields { grid-template-columns: 1fr; }
