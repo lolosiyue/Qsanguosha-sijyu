@@ -8,10 +8,11 @@ AbstractButton {
     property url iconSource: ""
     property bool highContrast: homeController && homeController.visualMode === "highcontrast"
 
-    // Grow past the default for TV-scaled labels; the slanted panel needs side room.
-    implicitWidth: control.text.length > 0
-                   ? Math.max(124, label.implicitWidth + 32 + (iconImage.visible ? iconImage.width + 8 : 0))
-                   : 72
+    // Width that shows the whole label; the slanted panel needs side room.
+    readonly property real labelFitWidth: label.implicitWidth + 32 + (iconImage.visible ? iconImage.width + 8 : 0)
+
+    // Grow past the default for TV-scaled labels.
+    implicitWidth: control.text.length > 0 ? Math.max(124, labelFitWidth) : 72
     implicitHeight: 56
 
     hoverEnabled: true

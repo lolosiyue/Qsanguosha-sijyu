@@ -53,7 +53,7 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: HomeTheme.tvMode ? 24 : 4
+        anchors.bottomMargin: 4
 
         spacing: root.compact ? 0 : 28
 

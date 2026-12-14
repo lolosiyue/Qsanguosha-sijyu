@@ -8,6 +8,8 @@ GridLayout {
     property bool compact: false
     property bool portraitRail: false
     columns: compact && !portraitRail ? 4 : 1
+    // TV labels use the 1.5x font: the column widens to the longest label instead of eliding.
+    readonly property bool tvColumn: HomeTheme.tvMode && !compact
 
     property alias settingsBtn: settingsBtn
     property alias aboutBtn: aboutBtn
@@ -76,8 +78,9 @@ GridLayout {
         visible: !panel.portraitRail
 
         Layout.alignment: Qt.AlignHCenter
-        Layout.fillWidth: panel.compact
-        implicitWidth: panel.portraitRail ? 56 : panel.compact ? 64 : 124
+        Layout.fillWidth: panel.compact || panel.tvColumn
+        implicitWidth: panel.portraitRail ? 56 : panel.compact ? 64
+                       : panel.tvColumn ? Math.max(124, settingsBtn.labelFitWidth) : 124
 
         text: panel.compact ? "" : qsTranslate("HomeScene", "Settings")
         Accessible.name: qsTranslate("HomeScene", "Settings")
@@ -95,8 +98,9 @@ GridLayout {
         id: aboutBtn
 
         Layout.alignment: Qt.AlignHCenter
-        Layout.fillWidth: panel.compact
-        implicitWidth: panel.portraitRail ? 56 : panel.compact ? 64 : 124
+        Layout.fillWidth: panel.compact || panel.tvColumn
+        implicitWidth: panel.portraitRail ? 56 : panel.compact ? 64
+                       : panel.tvColumn ? Math.max(124, aboutBtn.labelFitWidth) : 124
 
         text: panel.compact ? "" : qsTranslate("HomeScene", "About")
         Accessible.name: qsTranslate("HomeScene", "About")
@@ -114,8 +118,9 @@ GridLayout {
         id: updateBtn
 
         Layout.alignment: Qt.AlignHCenter
-        Layout.fillWidth: panel.compact
-        implicitWidth: panel.portraitRail ? 56 : panel.compact ? 64 : 124
+        Layout.fillWidth: panel.compact || panel.tvColumn
+        implicitWidth: panel.portraitRail ? 56 : panel.compact ? 64
+                       : panel.tvColumn ? Math.max(124, updateBtn.labelFitWidth) : 124
 
         text: panel.compact ? "" : qsTranslate("HomeScene", "Check for updates")
         Accessible.name: qsTranslate("HomeScene", "Check for updates")
@@ -135,7 +140,8 @@ GridLayout {
         visible: !panel.portraitRail
 
         Layout.alignment: Qt.AlignHCenter
-        implicitWidth: 124
+        Layout.fillWidth: panel.tvColumn
+        implicitWidth: panel.tvColumn ? Math.max(124, layoutBtn.labelFitWidth) : 124
 
         KeyNavigation.tab: settingsBtn
         KeyNavigation.backtab: updateBtn
