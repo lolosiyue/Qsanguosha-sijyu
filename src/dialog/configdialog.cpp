@@ -55,7 +55,7 @@ ConfigDialog::ConfigDialog(SettingsSession *session, QWidget *parent)
     connect(themeButton, &QPushButton::clicked, this, [this] { m_session->openThemePacks(this); });
     ui->envLayout->insertWidget(1, themeButton);
 #if !defined(QSAN_XP_LEGACY)
-    m_bigPicture = new QCheckBox(tr("大屏模式（全螢幕與電視版面）"), this);
+    m_bigPicture = new QCheckBox(tr("大屏模式（全屏与电视版面）"), this);
     m_bigPicture->setEnabled(!m_session->isBigPictureLocked());
     ui->envLayout->insertWidget(2, m_bigPicture);
     connect(m_bigPicture, &QCheckBox::toggled, this, [this](bool enabled) {

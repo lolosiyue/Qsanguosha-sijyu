@@ -416,8 +416,8 @@ Item {
                                 key: "BigPicture/Enabled"
                                 enabled: !settingsSession.bigPictureLocked
                                 text: settingsSession.bigPictureLocked
-                                      ? qsTr("大屏模式（已由啟動參數指定）")
-                                      : qsTr("啟用大屏模式（4K 螢幕未開系統縮放時，首頁和對話框要重新啟動才會改變大小）")
+                                      ? qsTr("大屏模式（已由启动参数指定）")
+                                      : qsTr("启用大屏模式（4K 屏幕未开启系统缩放时，主页和对话框需重新启动才会改变大小）")
                             }
 
                             SettingsGroupTitle { text: qsTranslate("ConfigDialog", "Font setup") }
