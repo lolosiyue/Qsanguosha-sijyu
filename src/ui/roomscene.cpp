@@ -106,6 +106,8 @@
 #include <QJsonObject>
 #include <QFile>
 #include <QTextStream>
+#include <QTextBlock>
+#include <QTextLayout>
 #include <QTimer>
 #include <QApplication>
 #include <QDialog>
@@ -852,6 +854,7 @@ RoomScene::RoomScene(QMainWindow*main_window)
 	m_pileCardNumInfoTextBox->setParentItem(m_rolesBox);
 	m_pileCardNumInfoTextBox->setDocument(ClientInstance->getLinesDoc());
 	m_pileCardNumInfoTextBox->setDefaultTextColor(UiConfig.TextEditColor);
+	connect(ClientInstance->getLinesDoc(), &QTextDocument::contentsChanged, this, &RoomScene::fitPileInfoText);
 	updateRoles(roles);
 
 	control_panel = addRect(0,0,500,150,Qt::NoPen);
@@ -7480,8 +7483,27 @@ void RoomScene::updateRolesBox()
 		item->setPos(21*(i-n/2)+centerX,6);
 	}
 	}
-	m_pileCardNumInfoTextBox->setTextWidth(m_rolesBox->boundingRect().width());
 	m_pileCardNumInfoTextBox->setPos(0,35);
+	fitPileInfoText();
+}
+
+// The roles box has room for one text line; a wrapped tail (e.g. 「第N轮」) would sit under the log box.
+// Shrink the text until its first line fits the box width.
+void RoomScene::fitPileInfoText()
+{
+	const qreal boxWidth = m_rolesBox->boundingRect().width();
+	QTextDocument *doc = m_pileCardNumInfoTextBox->document();
+	qreal scale = 1.0;
+	doc->setTextWidth(-1);
+	(void)doc->size(); // forces the layout so the first line can be measured
+	const QTextLayout *layout = doc->firstBlock().layout();
+	if (boxWidth > 0 && layout && layout->lineCount() > 0) {
+		const qreal needed = layout->lineAt(0).naturalTextWidth() + 2 * doc->documentMargin() + 1;
+		if (needed > boxWidth)
+			scale = qMax<qreal>(0.6, boxWidth / needed);
+	}
+	m_pileCardNumInfoTextBox->setScale(scale);
+	m_pileCardNumInfoTextBox->setTextWidth(boxWidth / scale);
 }
 
 void RoomScene::appendChatEdit(QString txt)

@@ -545,6 +545,7 @@ private slots:
     void showOwnerButtons(bool owner);
     void showPlayerCards();
     void updateRolesBox();
+    void fitPileInfoText();
     void updateRoles(const QString &roles);
     void addSkillButton(const Skill *skill);
     void addSkillButton(const QString &skillInstanceName);
