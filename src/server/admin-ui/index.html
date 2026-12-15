@@ -141,7 +141,7 @@ input[aria-invalid=true]{border-color:var(--bad)}
 .actions{display:flex;gap:.6rem 1rem;flex-wrap:wrap;align-items:center;padding-left:.3rem}
 .vmsg{font-size:.85rem;color:var(--muted);min-height:1.2em}
 .vmsg.bad{color:var(--bad)}
-.rmsg{grid-column:2;font-size:.92rem}
+.rmsg{grid-column:2;font-size:.92rem;scroll-margin-bottom:1rem}
 .lockbox{color:var(--lock);font-size:.92rem}
 .lockbox b{display:block}
 
@@ -158,8 +158,9 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
 .raw{white-space:pre-wrap;overflow-wrap:anywhere}
 .cf-a{display:flex;justify-content:flex-end;gap:.75rem 1.25rem;margin-top:1.2rem;flex-wrap:wrap}
 
-/* The toast only reports; clicks pass through it to the buttons it may cover on a phone. */
-.toast{pointer-events:none;position:fixed;left:50%;bottom:1.25rem;transform:translateX(-50%);background:var(--text);color:#fff;padding:.55rem 1.2rem;border-radius:8px;font-size:.95rem;max-width:calc(100vw - 2rem);z-index:5;box-shadow:inset 0 3px 0 var(--gold),0 5px 12px rgba(10,42,80,.2)}
+/* A write is confirmed in the row's own message, in the page flow, so it never covers a control.
+   #announce only repeats it for screen readers (the row is redrawn, which live regions can miss). */
+.sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 
 @media (max-width:56rem){
  .row{grid-template-columns:12rem minmax(0,1fr);gap:.5rem 1.25rem}
@@ -261,7 +262,7 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
  </div>
 </dialog>
 
-<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<p class="sr" id="announce" role="status" aria-live="polite"></p>
 
 <noscript><p class="note bad" style="margin:1rem">管理頁需要啟用 JavaScript。</p></noscript>
 
@@ -310,7 +311,7 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
 
   // Session state lives only in this closure: never written to storage, cookies (HttpOnly, server-managed) or logs.
   var csrf = null;
-  var st = { user: null, exp: 0, rev: null, set: null, draft: {}, msg: {}, busy: null, rec: null, pend: null, expTimer: 0, rlUntil: 0, rlTimer: 0, toastTimer: 0 };
+  var st = { user: null, exp: 0, rev: null, set: null, draft: {}, msg: {}, busy: null, rec: null, pend: null, expTimer: 0, rlUntil: 0, rlTimer: 0 };
 
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) {
@@ -339,6 +340,7 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
     node.textContent = '';
     (function add(x) {
       if (Array.isArray(x)) return x.forEach(add);
+      if (x && typeof x === 'object' && 'b' in x) return node.appendChild(el('b', null, x.b));
       if (x && typeof x === 'object') {
         var r = el('span', 'raw', x.raw);
         r.setAttribute('data-no-convert', '');
@@ -384,11 +386,14 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
     m.className = 'note ' + (kind || 'bad');
     m.hidden = !text;
   }
-  function toast(text) {
-    var t = $('toast');
-    t.textContent = text; t.hidden = false;
-    clearTimeout(st.toastTimer);
-    st.toastTimer = setTimeout(function () { t.hidden = true; }, 4000);
+  // Confirm a write where it happened: the row message sits under the row's buttons, so it only
+  // pushes later rows down. Scroll just enough to show it if it landed below the screen edge.
+  function confirmWrite(key, lead) {
+    var a = $('announce');
+    a.textContent = '';
+    setTimeout(function () { a.textContent = lead; }, 50);
+    var m = document.querySelector('#row-' + key + ' .rmsg');
+    if (m) m.scrollIntoView({ block: 'nearest' });
   }
 
   function clearSession() {
@@ -819,15 +824,15 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
         st.rev = d.revision;
         st.set[key] = d.setting;
         delete st.draft[key];
-        var t;
+        var lead = sp.label + (!d.changed ? '：無變更。' : d.setting.pendingRestart ? '：已寫入，重啟後生效。' : '：已寫入，已改回目前生效值。'), t;
         if (!d.changed) t = '值與已保存值相同，未有改動（版本不變）。';
         else if (d.setting.pendingRestart) t = ['已寫入本機 QSettings：下次啟動值為 ', fmtV(sp, d.setting.nextStartValue), '，重啟伺服器後生效。'];
         else t = '已寫入本機 QSettings：下次啟動值與目前生效值相同，已清除待重啟。';
-        st.msg[key] = { k: 'ok', t: t };
+        st.msg[key] = { k: 'ok', t: [{ b: lead }, ' ', t] };
         $('rev').textContent = st.rev.length > 14 ? st.rev.slice(0, 12) + '…' : st.rev;
         $('rev').title = st.rev;
         rerenderRow(key);
-        toast(d.changed ? sp.label + '：已寫入，重啟後生效' : sp.label + '：無變更');
+        confirmWrite(key, lead);
         return;
       }
       return reconcile(p, '寫入回覆格式異常，結果未知');
