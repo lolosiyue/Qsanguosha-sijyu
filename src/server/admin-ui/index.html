@@ -145,7 +145,8 @@ dialog::backdrop{background:rgba(20,14,35,.5)}
 .cf-dl{display:grid;grid-template-columns:auto 1fr;gap:.35rem .9rem;margin:0;font-size:.9rem}
 .cf-dl dt{color:var(--muted)}
 .cf-dl dd{margin:0;font-weight:600;overflow-wrap:anywhere}
-.raw{white-space:pre-wrap}
+/* Values are user data: break long unspaced names anywhere so they wrap instead of widening the page. */
+.raw{white-space:pre-wrap;overflow-wrap:anywhere}
 .cf-dl dd.new{color:var(--acc-d);background:var(--acc-bg);border-radius:6px;padding:.05rem .4rem;justify-self:start}
 .cf-a{display:flex;justify-content:flex-end;gap:.5rem;padding:.8rem 1.1rem;border-top:1px solid var(--line-soft);flex-wrap:wrap}
 
