@@ -777,6 +777,8 @@ dialog::backdrop{background:rgba(20,14,35,.5)}
       st.pend = null;
       if ($('cf').open) $('cf').close();
       handlePatch(p, r);
+      // The write locked every row's buttons; handlePatch only redraws the row it wrote.
+      syncButtons();
     });
   }
 
