@@ -145,6 +145,7 @@ dialog::backdrop{background:rgba(20,14,35,.5)}
 .cf-dl{display:grid;grid-template-columns:auto 1fr;gap:.35rem .9rem;margin:0;font-size:.9rem}
 .cf-dl dt{color:var(--muted)}
 .cf-dl dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+.raw{white-space:pre-wrap}
 .cf-dl dd.new{color:var(--acc-d);background:var(--acc-bg);border-radius:6px;padding:.05rem .4rem;justify-self:start}
 .cf-a{display:flex;justify-content:flex-end;gap:.5rem;padding:.8rem 1.1rem;border-top:1px solid var(--line-soft);flex-wrap:wrap}
 
@@ -183,7 +184,7 @@ dialog::backdrop{background:rgba(20,14,35,.5)}
   <div class="top-right">
   <div class="script-switch" role="group" aria-label="繁體 / 简体" data-no-convert><button type="button" data-script="hant" title="繁體中文">繁</button><button type="button" data-script="hans" title="简体中文">简</button></div>
   <div class="who" id="who" hidden>
-   <span class="user">管理員 <b id="who-name"></b></span>
+   <span class="user">管理員 <b id="who-name" data-no-convert></b></span>
    <span class="sess" id="sess" title="會話由登入起計固定 30 分鐘，不會延長">會話剩 <b id="sess-left">--:--</b></span>
    <button class="btn dark" id="logout" type="button">登出</button>
   </div>
@@ -311,12 +312,28 @@ dialog::backdrop{background:rgba(20,14,35,.5)}
     if (r.status === 0) return '未能連線管理服務。';
     return ERR[r.code] || ('未預期回覆（HTTP ' + r.status + (r.code ? '，' + r.code : '') + '）。');
   }
+  // A setting value for display, as a list of parts for put(). Stored strings are user data:
+  // { raw } parts become data-no-convert spans, so the 繁/简 switch never rewrites them and
+  // the page shows exactly what is (or will be) saved. 開/關 and units are interface labels.
   function fmtV(sp, v) {
-    if (v === null || v === undefined) return '（未設定）';
-    if (sp.type === 'bool' && typeof v === 'boolean') return v ? '開' : '關';
-    if (sp.type === 'int' && typeof v === 'number') return v + ' ' + sp.unit;
-    if (sp.type === 'str' && typeof v === 'string') return '「' + v + '」';
-    return JSON.stringify(v);
+    if (v === null || v === undefined) return ['（未設定）'];
+    if (sp.type === 'bool' && typeof v === 'boolean') return [v ? '開' : '關'];
+    if (sp.type === 'int' && typeof v === 'number') return [v + ' ' + sp.unit];
+    if (sp.type === 'str' && typeof v === 'string') return ['「', { raw: v }, '」'];
+    return [{ raw: JSON.stringify(v) }];
+  }
+  function put(node, parts) {
+    node.textContent = '';
+    (function add(x) {
+      if (Array.isArray(x)) return x.forEach(add);
+      if (x && typeof x === 'object') {
+        var r = el('span', 'raw', x.raw);
+        r.setAttribute('data-no-convert', '');
+        return node.appendChild(r);
+      }
+      if (x) node.appendChild(document.createTextNode(String(x)));
+    })(parts);
+    return node;
   }
 
   // ---- HTTP ---------------------------------------------------------------
@@ -529,9 +546,9 @@ dialog::backdrop{background:rgba(20,14,35,.5)}
     st.rec = null;
     delete st.draft[p.key];
     if (validSetting(s) && same(s.persistedValue, p.value)) {
-      st.msg[p.key] = { k: 'ok', t: '已核對：新值 ' + fmtV(sp, p.value) + ' 已保存於本機 QSettings' + (s.pendingRestart ? '，重啟後生效。' : '。') };
+      st.msg[p.key] = { k: 'ok', t: ['已核對：新值 ', fmtV(sp, p.value), ' 已保存於本機 QSettings' + (s.pendingRestart ? '，重啟後生效。' : '。')] };
     } else {
-      st.msg[p.key] = { k: 'warn', t: '已核對：新值 ' + fmtV(sp, p.value) + ' 未有保存（已保存值為 ' + (validSetting(s) ? fmtV(sp, s.persistedValue) : '未知') + '）。如仍需更改，請重新檢視並確認；頁面不會自動重送。' };
+      st.msg[p.key] = { k: 'warn', t: ['已核對：新值 ', fmtV(sp, p.value), ' 未有保存（已保存值為 ', validSetting(s) ? fmtV(sp, s.persistedValue) : '未知', '）。如仍需更改，請重新檢視並確認；頁面不會自動重送。'] };
     }
   }
 
@@ -586,7 +603,7 @@ dialog::backdrop{background:rgba(20,14,35,.5)}
   function valCell(cls, label, value, srcText, srcCls) {
     var d = el('div', cls);
     d.appendChild(el('dt', null, label));
-    var dd = el('dd', null, value);
+    var dd = put(el('dd'), value);
     if (srcText) dd.appendChild(el('span', 'src ' + (srcCls || ''), srcText));
     d.appendChild(dd);
     return d;
@@ -621,7 +638,7 @@ dialog::backdrop{background:rgba(20,14,35,.5)}
     var vals = el('dl', 'vals');
     var src = s.effectiveSource;
     vals.appendChild(valCell('eff', '目前生效', fmtV(sp, s.effectiveValue), '來源：' + (SRC[src] || String(src)), src));
-    vals.appendChild(valCell('per', '已保存（QSettings）', s.persistedValue === null ? '（未保存）' : fmtV(sp, s.persistedValue)));
+    vals.appendChild(valCell('per', '已保存（QSettings）', s.persistedValue === null ? ['（未保存）'] : fmtV(sp, s.persistedValue)));
     vals.appendChild(valCell('next' + (s.pendingRestart ? ' diff' : ''), '下次啟動', fmtV(sp, s.nextStartValue), s.pendingRestart ? '重啟後生效' : '與生效值相同'));
     row.appendChild(vals);
 
@@ -656,7 +673,7 @@ dialog::backdrop{background:rgba(20,14,35,.5)}
 
     var m = st.msg[key];
     if (m) {
-      var p = el('p', 'alert rmsg ' + m.k, m.t);
+      var p = put(el('p', 'alert rmsg ' + m.k), m.t);
       p.setAttribute('role', 'status');
       row.appendChild(p);
     }
@@ -712,7 +729,7 @@ dialog::backdrop{background:rgba(20,14,35,.5)}
     } else if (same(p.v, s.nextStartValue)) {
       vm.textContent = '與下次啟動值相同，無需寫入。';
     } else {
-      vm.textContent = '將由 ' + fmtV(sp, s.nextStartValue) + ' 改為 ' + fmtV(sp, p.v) + '。';
+      put(vm, ['將由 ', fmtV(sp, s.nextStartValue), ' 改為 ', fmtV(sp, p.v), '。']);
       enable = true;
     }
     if (inp) inp.setAttribute('aria-invalid', String(!p.ok && key in st.draft));
@@ -742,10 +759,10 @@ dialog::backdrop{background:rgba(20,14,35,.5)}
     var sp = BY[key], s = st.set[key];
     st.pend = { key: key, value: value, rev: st.rev };
     $('cf-key').textContent = sp.label + '（' + key + '）';
-    $('cf-eff').textContent = fmtV(sp, s.effectiveValue) + ' · ' + (SRC[s.effectiveSource] || s.effectiveSource);
-    $('cf-per').textContent = s.persistedValue === null ? '（未保存）' : fmtV(sp, s.persistedValue);
-    $('cf-next').textContent = fmtV(sp, s.nextStartValue);
-    $('cf-new').textContent = fmtV(sp, value);
+    put($('cf-eff'), [fmtV(sp, s.effectiveValue), ' · ' + (SRC[s.effectiveSource] || s.effectiveSource)]);
+    put($('cf-per'), s.persistedValue === null ? '（未保存）' : fmtV(sp, s.persistedValue));
+    put($('cf-next'), fmtV(sp, s.nextStartValue));
+    put($('cf-new'), fmtV(sp, value));
     $('cf-conflict').hidden = !conflict;
     $('cf-ok').disabled = false;
     $('cf-cancel').disabled = false;
@@ -791,7 +808,7 @@ dialog::backdrop{background:rgba(20,14,35,.5)}
         delete st.draft[key];
         var t;
         if (!d.changed) t = '值與已保存值相同，未有改動（版本不變）。';
-        else if (d.setting.pendingRestart) t = '已寫入本機 QSettings：下次啟動值為 ' + fmtV(sp, d.setting.nextStartValue) + '，重啟伺服器後生效。';
+        else if (d.setting.pendingRestart) t = ['已寫入本機 QSettings：下次啟動值為 ', fmtV(sp, d.setting.nextStartValue), '，重啟伺服器後生效。'];
         else t = '已寫入本機 QSettings：下次啟動值與目前生效值相同，已清除待重啟。';
         st.msg[key] = { k: 'ok', t: t };
         $('rev').textContent = st.rev.length > 14 ? st.rev.slice(0, 12) + '…' : st.rev;
@@ -845,7 +862,7 @@ dialog::backdrop{background:rgba(20,14,35,.5)}
       if (!validSetting(s) || !s.writable) {
         st.msg[p.key] = { k: 'bad', t: '重新讀取後，此設定已鎖定，未有寫入。' };
       } else if (same(s.nextStartValue, p.value)) {
-        st.msg[p.key] = { k: 'info', t: '重新讀取後，下次啟動值已是 ' + fmtV(sp, p.value) + '，無需再寫入。' };
+        st.msg[p.key] = { k: 'info', t: ['重新讀取後，下次啟動值已是 ', fmtV(sp, p.value), '，無需再寫入。'] };
         delete st.draft[p.key];
       } else {
         st.msg[p.key] = { k: 'warn', t: ERR.revision_conflict + ' 已重新讀取，請重新確認。' };
@@ -880,7 +897,7 @@ dialog::backdrop{background:rgba(20,14,35,.5)}
       a.appendChild(document.createTextNode(' 重啟由操作員在本機執行，本頁不提供重啟。'));
       var ul = el('ul');
       pend.forEach(function (x) {
-        ul.appendChild(el('li', null, x[0].label + '：' + fmtV(x[0], x[1].effectiveValue) + ' → ' + fmtV(x[0], x[1].nextStartValue)));
+        ul.appendChild(put(el('li'), [x[0].label + '：', fmtV(x[0], x[1].effectiveValue), ' → ', fmtV(x[0], x[1].nextStartValue)]));
       });
       a.appendChild(ul);
       box.appendChild(a);
