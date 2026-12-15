@@ -7,223 +7,179 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Qsanguosha 伺服器儀表板</title>
 <style>
+  /* Same look as /admin/ui, taken from the game's home menu (qml/home/HomeTheme.qml, light
+     scheme): navy text, ice-blue bars with one #8AB3CC border, home-blue buttons, the gold
+     nav underline and the slanted plate of BASlantedPanel. One flat sheet, ruled sections. */
   :root {
     color-scheme: light;
-    --page: #f3f4f6;
-    --card: #fff;
-    --line: #e1e4e8;
-    --line-soft: #eef0f2;
-    --text: #16191d;
-    --muted: #5b626b;
-    --ok-bg: #e8f5ec;   --ok-fg: #14532d;   --ok-bd: #b5dcc2;   --ok-accent: #2f8a4f;
-    --bad-bg: #fcecec;  --bad-fg: #8a1c1c;  --bad-bd: #efc1c1;  --bad-accent: #c53030;
-    --mnt-bg: #fdf4e3;  --mnt-fg: #6f4500;  --mnt-bd: #ecd3a1;  --mnt-accent: #c27c0e;
-    --inf-bg: #e9f0fb;  --inf-fg: #1e3a78;  --inf-bd: #bfd0ec;  --inf-accent: #2f5fb3;
-    --unk-bg: #f1f2f4;  --unk-fg: #48505a;  --unk-bd: #d7dbe0;  --unk-accent: #8a929c;
-    --shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 2px 8px rgba(16, 24, 40, 0.04);
+    --page: #e3e8ee; --sheet: #f7fafc; --bar: #f3f8fd; --band: #dceaf6;
+    --line: #8ab3cc; --rule: #c9d9e5;
+    --text: #16232d; --navy: #073b5b; --muted: #526b80; --acc: #185879; --gold: #ffd84d;
+    --ok-c: #23794a; --bad-c: #a52535; --mnt-c: #9a6417; --inf-c: #126f9b; --unk-c: #5e6e7a;
   }
   * { box-sizing: border-box; }
   body {
     margin: 0;
     min-height: 100vh;
-    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", "PingFang TC", "Microsoft JhengHei", "Noto Sans CJK TC", sans-serif;
     color: var(--text);
     background: var(--page);
-    -webkit-font-smoothing: antialiased;
   }
   code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   code { font-size: 0.85em; }
   .wrap { max-width: 72rem; margin: 0 auto; padding: 0 1.5rem; }
   .sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
-  /* Top bar: identity on the left, check time + Refresh on the right. */
-  .script-switch { flex: none; display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; align-self: center; }
-  .script-switch button { min-width: 0; width: auto; min-height: 0; box-shadow: none; font: inherit; font-size: .82rem; background: transparent; color: var(--muted); border: 0; padding: .3rem .65rem; cursor: pointer; }
-  .script-switch button[aria-pressed="true"] { background: var(--line); color: var(--text); font-weight: 600; }
-  .topbar { background: var(--card); border-bottom: 1px solid var(--line); }
+  /* Top bar: the home dock bar. Identity on the left, check time + Refresh on the right. */
+  .topbar { background: var(--bar); border-bottom: 1px solid var(--line); }
   .topbar .wrap {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem 1.5rem;
-    padding-top: 0.9rem; padding-bottom: 0.9rem;
+    padding-top: 0.7rem; padding-bottom: 0.7rem;
   }
-  h1 { margin: 0; font-size: 1.125rem; font-weight: 650; letter-spacing: -0.01em; }
+  .brand { display: flex; align-items: center; gap: 0.75rem; min-width: 0; }
+  .tag {
+    display: inline-block; background: var(--navy); color: #fff; font-weight: 700; font-size: 0.8rem; letter-spacing: 0.12em;
+    padding: 0.2rem 0.9rem 0.2rem 1rem; white-space: nowrap;
+    clip-path: polygon(0.45rem 0, 100% 0, calc(100% - 0.45rem) 100%, 0 100%);
+  }
+  h1 { margin: 0; font-size: 1.1rem; font-weight: 700; color: var(--navy); }
   .sub { margin: 0; color: var(--muted); font-size: 0.8125rem; }
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.25rem; }
+  .script-switch { flex: none; display: inline-flex; gap: 0.15rem; align-self: center; }
+  .script-switch button {
+    min-width: 0; width: auto; font: inherit; font-size: 0.85rem; font-weight: 400; background: transparent; color: var(--muted);
+    border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 0.2rem 0.5rem; cursor: pointer;
+  }
+  .script-switch button:hover:not(:disabled) { background: transparent; color: var(--acc); }
+  .script-switch button[aria-pressed="true"] { color: var(--navy); font-weight: 700; border-bottom-color: var(--gold); }
   dl.meta { margin: 0; display: grid; grid-template-columns: auto auto; gap: 0 0.6rem; font-size: 0.8125rem; }
   dl.meta dt { color: var(--muted); }
-  dl.meta dd { margin: 0; font-variant-numeric: tabular-nums; }
+  dl.meta dd { margin: 0; font-variant-numeric: tabular-nums; color: var(--navy); }
   .refresh-box { display: flex; flex-direction: column; align-items: flex-end; gap: 0.15rem; }
   .auto { color: var(--muted); font-size: 0.75rem; }
 
   button {
     font: inherit; font-size: 0.875rem; font-weight: 600;
     min-width: 7.5rem;
-    padding: 0.45rem 1.1rem;
-    border: 1px solid #c9ced4;
-    border-radius: 8px;
-    background: #fff;
-    color: var(--text);
+    padding: 0.4rem 1.1rem;
+    border: 1px solid var(--acc);
+    border-radius: 3px;
+    background: var(--acc);
+    color: #fff;
     cursor: pointer;
-    box-shadow: 0 1px 1px rgba(16, 24, 40, 0.05);
     transition: background-color 0.12s, border-color 0.12s;
   }
-  button:hover:not(:disabled) { background: #f6f7f9; border-color: #b4bac2; }
-  button:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
-  button:disabled { color: var(--muted); cursor: progress; }
+  button:hover:not(:disabled) { background: var(--navy); border-color: var(--navy); }
+  button:focus-visible { outline: 2px solid var(--inf-c); outline-offset: 2px; }
+  button:disabled { opacity: 0.6; cursor: progress; }
 
-  main.wrap { padding-top: 1.25rem; padding-bottom: 2rem; display: grid; gap: 1rem; }
+  main.wrap { padding-top: 1.1rem; padding-bottom: 2rem; display: grid; gap: 0.85rem; }
 
-  /* Panels share one chrome so health, summary and rooms read as peers. */
-  .panel {
-    background: var(--card);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    box-shadow: var(--shadow);
-    overflow: hidden;
-  }
+  /* One sheet; health, summary and rooms are ruled sections of it, not separate cards. */
+  .sheet { background: var(--sheet); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+  .panel + .panel { border-top: 1px solid var(--line); }
   .panel-head {
     display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem;
-    padding: 0.8rem 1.25rem;
+    padding: 0.6rem 1.25rem;
+    background: var(--band);
     border-bottom: 1px solid var(--line);
   }
-  h2 { margin: 0; font-size: 0.9375rem; font-weight: 650; }
+  h2 { margin: 0; font-size: 0.9375rem; font-weight: 700; color: var(--navy); }
   .panel-head .src { margin-left: auto; color: var(--muted); font-size: 0.75rem; }
   .count {
-    display: inline-block; min-width: 1.6rem; margin-left: 0.35rem; padding: 0 0.45rem;
-    border: 1px solid var(--line); border-radius: 999px; background: var(--page);
-    font-size: 0.8125rem; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums;
+    display: inline-block; margin-left: 0.4rem;
+    font-size: 0.875rem; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--acc);
   }
   .breakdown { color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
 
-  .ok      { --bg: var(--ok-bg);  --fg: var(--ok-fg);  --bd: var(--ok-bd);  --accent: var(--ok-accent); }
-  .bad     { --bg: var(--bad-bg); --fg: var(--bad-fg); --bd: var(--bad-bd); --accent: var(--bad-accent); }
-  .maint   { --bg: var(--mnt-bg); --fg: var(--mnt-fg); --bd: var(--mnt-bd); --accent: var(--mnt-accent); }
-  .info    { --bg: var(--inf-bg); --fg: var(--inf-fg); --bd: var(--inf-bd); --accent: var(--inf-accent); }
-  .unknown { --bg: var(--unk-bg); --fg: var(--unk-fg); --bd: var(--unk-bd); --accent: var(--unk-accent); }
+  .ok      { --accent: var(--ok-c); }
+  .bad     { --accent: var(--bad-c); }
+  .maint   { --accent: var(--mnt-c); }
+  .info    { --accent: var(--inf-c); }
+  .unknown { --accent: var(--unk-c); }
 
-  /* Shape + glyph per state so meaning never depends on colour alone. */
-  .icon {
-    flex: none;
-    display: inline-flex; align-items: center; justify-content: center;
-    width: 1.1rem; height: 1.1rem;
-    border-radius: 50%;
-    background: var(--accent);
-    color: #fff;
-    font-size: 0.7rem; font-weight: 700; line-height: 1;
-  }
-  .ok .icon::before      { content: "\2713"; }
-  .bad .icon::before     { content: "\2715"; }
-  .maint .icon           { border-radius: 3px; }
-  .maint .icon::before   { content: "!"; }
-  .unknown .icon::before { content: "?"; }
-
-  /* Health panel: overall verdict on the left, the three checks on the right. */
+  /* Health: overall verdict on the left, the three checks on the right. The words carry the
+     meaning (是/否/啟用/停用); colour only repeats it. */
   .health {
     display: flex; flex-wrap: wrap; align-items: stretch; gap: 1rem 1.5rem;
     padding: 1rem 1.25rem;
   }
   .summary {
     flex: 1 1 18rem;
-    display: flex; align-items: center; gap: 0.85rem;
-    padding: 0.85rem 1rem;
-    border: 1px solid var(--bd);
+    padding: 0.2rem 0 0.2rem 0.85rem;
     border-left: 4px solid var(--accent);
-    border-radius: 8px;
-    background: var(--bg);
-    color: var(--fg);
   }
-  .summary .icon { width: 2rem; height: 2rem; font-size: 1.05rem; }
-  .summary strong { display: block; font-size: 1.125rem; font-weight: 650; line-height: 1.3; }
-  .summary .detail { display: block; font-size: 0.875rem; opacity: 0.92; }
+  .summary strong { display: block; font-size: 1.25rem; font-weight: 700; line-height: 1.3; color: var(--accent); }
+  .summary .detail { display: block; font-size: 0.875rem; color: var(--text); }
   ul.checks {
     flex: 1 1 24rem;
     list-style: none; margin: 0; padding: 0;
-    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem;
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0;
   }
   ul.checks li {
-    display: flex; flex-direction: column; justify-content: center; gap: 0.35rem;
-    padding: 0.6rem 0.85rem;
-    border: 1px solid var(--line); border-radius: 8px;
+    display: flex; flex-direction: column; justify-content: center; gap: 0.2rem;
+    padding: 0.1rem 1rem;
+    border-left: 1px solid var(--rule);
   }
-  .name { font-weight: 600; font-size: 0.875rem; }
+  .name { font-weight: 700; font-size: 0.875rem; color: var(--navy); }
   .hint { display: block; color: var(--muted); font-size: 0.75rem; line-height: 1.35; }
-  .pill {
-    align-self: flex-start;
-    display: inline-flex; align-items: center; gap: 0.4rem;
-    padding: 0.15rem 0.65rem 0.15rem 0.3rem;
-    border: 1px solid var(--bd);
-    border-radius: 999px;
-    background: var(--bg);
-    color: var(--fg);
-    font-size: 0.8125rem; font-weight: 600;
-    white-space: nowrap;
-  }
+  .pill { align-self: flex-start; color: var(--accent); font-size: 1rem; font-weight: 700; white-space: nowrap; }
 
   .alert {
     margin: 0;
-    padding: 0.7rem 1rem;
-    border: 1px solid var(--bad-bd);
-    border-left: 4px solid var(--bad-accent);
-    border-radius: 8px;
-    background: var(--bad-bg);
-    color: var(--bad-fg);
+    padding: 0.55rem 0.85rem;
+    border: 1px solid var(--rule);
+    border-left: 4px solid var(--bad-c);
+    border-radius: 3px;
+    background: var(--sheet);
+    color: var(--bad-c);
     font-size: 0.875rem;
   }
-  .alert strong { font-weight: 650; }
+  .alert strong { font-weight: 700; }
   .panel .alert { margin: 0.9rem 1.25rem 0; }
   .alert[hidden] { display: none; }
 
-  /* Server summary: a row of count tiles. */
+  /* Server summary: one row of counts split by rules. */
   dl.stats {
-    margin: 0; padding: 1rem 1.25rem 1.1rem;
-    display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.75rem;
+    margin: 0; padding: 0.9rem 0.25rem 1rem;
+    display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.75rem 0;
   }
-  .stat { padding: 0.7rem 0.9rem; border: 1px solid var(--line); border-radius: 8px; background: #fbfbfc; }
+  .stat { padding: 0 1rem; border-left: 1px solid var(--rule); }
+  .stat:first-child { border-left: 0; }
   .stat dt { color: var(--muted); font-size: 0.8125rem; font-weight: 600; }
-  .stat dd { margin: 0.1rem 0 0; font-size: 1.5rem; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+  .stat dd { margin: 0.1rem 0 0; font-size: 1.5rem; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; color: var(--navy); }
   .stat dd.small { font-size: 1.125rem; padding-top: 0.25rem; }
-  .stat dd.hint { margin: 0.15rem 0 0; font-size: 0.75rem; font-weight: 400; line-height: 1.35; letter-spacing: 0; }
-  .stat dd.na { color: var(--unk-accent); }
+  .stat dd.hint { margin: 0.15rem 0 0; font-size: 0.75rem; font-weight: 400; line-height: 1.35; color: var(--muted); }
+  .stat dd.na { color: var(--unk-c); }
 
   /* Rooms table. */
   .table-wrap { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
-  th, td { padding: 0.6rem 1.25rem; text-align: left; white-space: nowrap; }
-  th {
-    color: var(--muted); font-size: 0.75rem; font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase;
-    background: #fafbfc; border-bottom: 1px solid var(--line);
-  }
-  tbody tr + tr td { border-top: 1px solid var(--line-soft); }
-  tbody tr.room:hover td { background: #fafbfc; }
+  th, td { padding: 0.55rem 1.25rem; text-align: left; white-space: nowrap; }
+  th { color: var(--navy); font-size: 0.8125rem; font-weight: 700; background: var(--bar); border-bottom: 1px solid var(--line); }
+  tbody tr + tr td { border-top: 1px solid var(--rule); }
+  tbody tr.room:hover td { background: var(--bar); }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
-  td.id { font-weight: 600; font-variant-numeric: tabular-nums; }
-  .mode { padding: 0.05rem 0.4rem; border: 1px solid var(--line); border-radius: 4px; background: var(--page); font-size: 0.8125rem; }
+  td.id { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--navy); }
+  .mode { font-size: 0.8125rem; color: var(--navy); }
   .occ { display: inline-flex; align-items: center; gap: 0.6rem; }
-  .meter { width: 4.5rem; height: 6px; border-radius: 3px; background: #e6e8eb; overflow: hidden; }
-  .meter span { display: block; height: 100%; background: #6b7682; }
-  .meter.full span { background: var(--inf-accent); }
+  .meter { width: 4.5rem; height: 6px; background: var(--rule); overflow: hidden; }
+  .meter span { display: block; height: 100%; background: var(--muted); }
+  .meter.full span { background: var(--acc); }
   .null { color: var(--muted); }
 
-  /* Room state badge: filled dot = playing, ring = waiting, bar = disposing. */
-  .state {
-    display: inline-flex; align-items: center; gap: 0.4rem;
-    padding: 0.1rem 0.55rem;
-    border: 1px solid var(--bd); border-radius: 999px;
-    background: var(--bg); color: var(--fg);
-    font-size: 0.8125rem; font-weight: 600;
-  }
-  .state::before { content: ""; flex: none; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--accent); }
-  .state.info::before { background: transparent; border: 2px solid var(--accent); width: 0.6rem; height: 0.6rem; }
-  .state.unknown::before { border-radius: 1px; height: 0.2rem; width: 0.65rem; }
+  /* Room state: the word says it; colour repeats it. */
+  .state { color: var(--accent); font-size: 0.8125rem; font-weight: 700; }
 
   td.empty { padding: 2rem 1.25rem; text-align: center; white-space: normal; }
-  td.empty strong { display: block; font-size: 0.9375rem; font-weight: 650; }
+  td.empty strong { display: block; font-size: 0.9375rem; font-weight: 700; color: var(--navy); }
   td.empty span { display: block; color: var(--muted); font-size: 0.8125rem; margin-top: 0.15rem; }
-  td.empty.error strong { color: var(--bad-fg); }
+  td.empty.error strong { color: var(--bad-c); }
 
-  /* Seven tiles: 7 across, then 4 + 3 (last one wide), then pairs. */
+  /* Seven counts: 7 across, then 4 + 3, then pairs. */
   @media (max-width: 64rem) {
     dl.stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-    .stat:last-child { grid-column: span 2; }
+    .stat:nth-child(4n + 1) { border-left: 0; }
   }
   @media (max-width: 40rem) {
     .wrap { padding: 0 0.75rem; }
@@ -231,20 +187,23 @@
     .actions, .refresh-box { width: 100%; }
     .refresh-box { align-items: stretch; }
     .auto { text-align: center; }
-    .health, dl.stats { padding: 0.75rem; }
-    .panel-head { padding: 0.7rem 0.75rem; }
+    .health { padding: 0.75rem; }
+    dl.stats { padding: 0.75rem 0; }
+    .panel-head { padding: 0.55rem 0.75rem; }
     .panel .alert { margin: 0.75rem 0.75rem 0; }
-    ul.checks { grid-template-columns: 1fr; gap: 0.5rem; }
-    ul.checks li { flex-direction: row; align-items: center; justify-content: space-between; }
+    ul.checks { grid-template-columns: 1fr; }
+    ul.checks li { flex-direction: row; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.45rem 0; border-left: 0; border-top: 1px solid var(--rule); }
     ul.checks li .pill { align-self: center; }
-    dl.stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; }
+    dl.stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem 0; }
+    .stat { padding: 0 0.75rem; }
+    .stat:nth-child(4n + 1) { border-left: 1px solid var(--rule); }
+    .stat:nth-child(odd) { border-left: 0; }
     table { font-size: 0.8125rem; }
-    th, td { padding: 0.55rem 0.4rem; }
+    th, td { padding: 0.5rem 0.4rem; }
     th:first-child, td:first-child { padding-left: 0.75rem; }
     th:last-child, td:last-child { padding-right: 0.75rem; }
     td.empty { padding: 1.5rem 0.75rem; }
-    .state { padding: 0.05rem 0.45rem; gap: 0.3rem; font-size: 0.75rem; }
-    .mode { padding: 0; border: 0; background: none; }
+    .state { font-size: 0.75rem; }
     .meter { display: none; }
   }
   @media (prefers-reduced-motion: reduce) { button { transition: none; } }
@@ -253,9 +212,9 @@
 <body>
 <header class="topbar">
   <div class="wrap">
-    <div>
-      <h1>Qsanguosha 伺服器</h1>
-      <p class="sub">唯讀運維儀表板</p>
+    <div class="brand">
+      <span class="tag">狀態</span>
+      <div><h1>Qsanguosha 伺服器</h1><p class="sub">唯讀運維儀表板</p></div>
     </div>
     <div class="actions">
       <div class="script-switch" role="group" aria-label="繁體 / 简体" data-no-convert><button type="button" data-script="hant" title="繁體中文">繁</button><button type="button" data-script="hans" title="简体中文">简</button></div>
@@ -274,21 +233,21 @@
 <main class="wrap" id="main">
   <p id="page-alert" class="alert" role="alert" hidden></p>
 
+  <div class="sheet">
   <section class="panel" aria-labelledby="h-health">
     <div class="panel-head"><h2 id="h-health">健康狀態</h2><span class="src"><code>GET /health</code></span></div>
     <p id="health-error" class="alert" role="alert" hidden></p>
     <div class="health">
       <div id="summary" class="summary unknown" aria-live="polite">
-        <span class="icon" aria-hidden="true"></span>
         <div><strong id="summary-title">檢查中&hellip;</strong><span class="detail" id="summary-detail">正在連接伺服器。</span></div>
       </div>
       <ul class="checks">
         <li><div><span class="name">運行</span><span class="hint">程序已啟動，健康檢查連接埠正在監聽</span></div>
-          <span id="live" class="pill unknown"><span class="icon" aria-hidden="true"></span><span class="value">未知</span></span></li>
+          <span id="live" class="pill unknown"><span class="value">未知</span></span></li>
         <li><div><span class="name">就緒</span><span class="hint">接受新玩家加入</span></div>
-          <span id="ready" class="pill unknown"><span class="icon" aria-hidden="true"></span><span class="value">未知</span></span></li>
+          <span id="ready" class="pill unknown"><span class="value">未知</span></span></li>
         <li><div><span class="name">維護</span><span class="hint">啟用時拒絕新玩家加入</span></div>
-          <span id="maintenance" class="pill unknown"><span class="icon" aria-hidden="true"></span><span class="value">未知</span></span></li>
+          <span id="maintenance" class="pill unknown"><span class="value">未知</span></span></li>
       </ul>
     </div>
   </section>
@@ -323,6 +282,7 @@
       </table>
     </div>
   </section>
+  </div>
 </main>
 
 <script>
