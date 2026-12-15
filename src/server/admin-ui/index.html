@@ -8,229 +8,244 @@
 <meta name="robots" content="noindex, nofollow">
 <title>Qsanguosha 伺服器管理</title>
 <style>
-/* Colours and shapes follow the game's home menu (qml/home/HomeTheme.qml, light scheme):
-   navy text, ice-blue bars with one #8AB3CC border, a blue primary button, the gold nav
-   underline and the slanted plate of BASlantedPanel. Flat sheets, no shadows or gradients. */
+/* Same look as the game's own settings page (qml/home/SettingsScene.qml, HomeTheme light scheme):
+   a slanted header plate with the dark-gold top line, one tonal panel, label column on the left,
+   dark-gold group titles, slanted BAToolButton / HomeMainButton plates, and the game's UI font
+   (SimSun, a Song/Ming face; settings-gui.cpp loads font/simsun.ttf as the application font).
+   Status is told in words and text colour inside the form: no boxed notices, no accent bars,
+   no chips, no per-row boxes. */
 :root{color-scheme:light;
---page:#e3e8ee;--sheet:#f7fafc;--bar:#f3f8fd;--band:#dceaf6;--line:#8ab3cc;--rule:#c9d9e5;
---text:#16232d;--navy:#073b5b;--muted:#526b80;--acc:#185879;--acc-d:#073b5b;--link:#126f9b;--gold:#ffd84d;
+--window:#d8e2f0;--panel-t:#f2f8fc;--panel-b:#dceaf6;--line:#8ab3cc;--tile-line:#769fb8;--input:#f5f9fd;
+--text:#073b5b;--text2:#355e77;--muted:#526b80;--off:#7d8c97;--accent:#8a5a00;--gold:#ffd84d;
+--act:#126f9b;--checked:#17658d;--focus:#073b5b;
 --ok:#23794a;--warn:#9a6417;--bad:#a52535;--info:#126f9b;--lock:#5e6e7a;
---focus:#126f9b;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+--song:"SimSun","NSimSun","宋体","PMingLiU","MingLiU","新細明體","Songti TC","Songti SC","STSong","Noto Serif CJK TC","Noto Serif CJK SC","Source Han Serif TC","Source Han Serif SC",serif;
+--song-sc:"SimSun","NSimSun","宋体","Songti SC","STSong","Noto Serif CJK SC","Source Han Serif SC","PMingLiU","Noto Serif CJK TC",serif}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{margin:0}
-body{background:var(--page);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI","PingFang TC","Microsoft JhengHei","Noto Sans CJK TC",sans-serif;min-height:100vh}
-code,.mono{font-family:var(--mono);font-size:.86em}
-h1,h2,h3{margin:0;line-height:1.25;color:var(--navy)}
+body{background:var(--window);color:var(--text);font:16px/1.6 var(--song);min-height:100vh}
+:lang(zh-Hans) body,body:lang(zh-Hans){font-family:var(--song-sc)}
+h1,h2,h3{margin:0;line-height:1.3;color:var(--text);font-weight:700}
 p{margin:0}
-.wrap{max-width:72rem;margin:0 auto;padding:0 1.5rem}
+code{font:inherit}
+.wrap{max-width:70rem;margin:0 auto;padding:0 1.75rem}
 :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 
-/* header: the home dock bar, with the slanted navy plate as the page mark */
-.topbar{background:var(--bar);border-bottom:1px solid var(--line)}
-.topbar .wrap{display:flex;align-items:center;justify-content:space-between;gap:.5rem 1rem;min-height:3.75rem;padding-top:.5rem;padding-bottom:.5rem;flex-wrap:wrap}
-.brand{display:flex;align-items:center;gap:.75rem;min-width:0}
-.tag{display:inline-block;background:var(--navy);color:#fff;font-weight:700;font-size:.8rem;letter-spacing:.12em;padding:.2rem .9rem .2rem 1rem;white-space:nowrap;clip-path:polygon(.45rem 0,100% 0,calc(100% - .45rem) 100%,0 100%)}
-.brand h1{font-size:1.1rem;font-weight:700}
-.brand .sub{font-size:.8rem;color:var(--muted)}
-.top-right{display:flex;align-items:center;gap:.5rem 1rem;flex-wrap:wrap}
-.script-switch{display:inline-flex;gap:.15rem}
-.script-switch button{font:inherit;font-size:.85rem;background:transparent;color:var(--muted);border:0;border-bottom:2px solid transparent;padding:.2rem .5rem;cursor:pointer}
-.script-switch button:hover{color:var(--acc)}
-.script-switch button[aria-pressed="true"]{color:var(--navy);font-weight:700;border-bottom-color:var(--gold)}
-.who{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;font-size:.86rem}
-.who .user{color:var(--muted)}
-.who .user b{color:var(--navy);font-weight:700}
-.sess{color:var(--muted);font-variant-numeric:tabular-nums}
-.sess b{color:var(--navy)}
+/* Header: the settings-page title plate, sheared like BASlantedPanel (slant -0.05) */
+.head{padding-top:1.1rem}
+.plate{position:relative;isolation:isolate;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.6rem 1.5rem;padding:1rem 1.75rem}
+.plate::before{content:"";position:absolute;inset:0;z-index:-1;border:1px solid var(--line);border-radius:10px;background:linear-gradient(var(--panel-t),var(--panel-b));transform:skewX(-2.9deg)}
+.plate::after{content:"";position:absolute;left:12px;right:12px;top:0;height:2px;border-radius:1px;background:var(--accent);transform:skewX(-2.9deg)}
+.plate h1{font-size:1.8rem}
+.plate .sub{font-size:.85rem;color:var(--text2);margin-top:.1rem}
+.top-right{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem 1.25rem}
+/* 繁/简: the home nav's gold underline marks the active script */
+.script-switch{display:inline-flex;gap:.25rem}
+.script-switch button{font:inherit;font-size:.95rem;background:transparent;color:var(--muted);border:0;border-bottom:3px solid transparent;padding:.1rem .45rem;cursor:pointer}
+.script-switch button:hover{color:var(--act)}
+.script-switch button[aria-pressed="true"]{color:var(--text);font-weight:700;border-bottom-color:var(--gold)}
+.who{display:flex;align-items:center;flex-wrap:wrap;gap:.4rem 1rem;font-size:.9rem;color:var(--text2)}
+.who b{color:var(--text)}
+.sess{font-variant-numeric:tabular-nums}
 .sess.warn,.sess.warn b{color:var(--warn)}
 
-/* buttons: secondary = ice plate with the dock border, primary = home blue */
-.btn{font:inherit;font-size:.88rem;border:1px solid var(--line);background:var(--bar);color:var(--navy);border-radius:3px;padding:.36rem .85rem;cursor:pointer;white-space:nowrap;line-height:1.3}
-.btn:hover:not(:disabled){background:#fff;border-color:var(--acc)}
-.btn:disabled{opacity:.45;cursor:not-allowed}
-.btn.primary{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
-.btn.primary:hover:not(:disabled){background:var(--acc-d);border-color:var(--acc-d)}
-.btn.link{border-color:transparent;background:transparent;color:var(--link);padding:.36rem .3rem;text-decoration:underline;text-underline-offset:2px}
-.btn.link:hover:not(:disabled){background:transparent;border-color:transparent;color:var(--navy)}
+/* Buttons: BAToolButton (secondary) and HomeMainButton primary, as sheared plates */
+.btn{position:relative;isolation:isolate;font:inherit;font-size:.95rem;font-weight:700;color:var(--text);background:none;border:0;min-height:2.6rem;padding:0 1.35rem;cursor:pointer;white-space:nowrap;line-height:1.2}
+.btn::before{content:"";position:absolute;inset:0;z-index:-1;border:1px solid var(--line);border-radius:8px;background:linear-gradient(#fff,#e8f3fa);box-shadow:0 3px 6px rgba(10,42,80,.15);transform:skewX(-5.7deg)}
+.btn:hover:not(:disabled)::before{background:linear-gradient(var(--panel-t),#dceaf6);border-color:var(--act)}
+.btn:focus-visible{outline:0}
+.btn:focus-visible::before{outline:2px solid var(--focus);outline-offset:3px;border-width:2px}
+.btn.primary{color:#fff;text-shadow:0 1px 0 rgba(7,40,62,.35)}
+.btn.primary::before{border-color:#fff;background:linear-gradient(#4aa8d0,#1e6a94);transform:skewX(-6.8deg)}
+.btn.primary::after{content:"";position:absolute;left:12px;right:12px;top:1px;height:3px;border-radius:2px;background:var(--gold);transform:skewX(-6.8deg);z-index:-1}
+.btn.primary:hover:not(:disabled)::before{background:linear-gradient(#3f9cc6,#185878);border-color:#fff}
+.btn:disabled{color:var(--off);text-shadow:none;cursor:not-allowed}
+.btn:disabled::before{background:#e4ebf0;border-color:#b6c8d4;box-shadow:none}
+.btn:disabled::after{display:none}
+.btn.link{font-weight:400;color:var(--act);text-decoration:underline;text-underline-offset:3px;padding:0 .3rem}
+.btn.link::before,.btn.link::after{display:none}
+.btn.link:hover:not(:disabled){color:var(--text)}
+.btn.link:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 
-main.wrap{display:grid;gap:.85rem;padding-top:1.1rem;padding-bottom:2rem}
-.panel{background:var(--sheet);border:1px solid var(--line);border-radius:4px}
-.panel-head{display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem 1rem;padding:.8rem 1.25rem;background:var(--band);border-bottom:1px solid var(--line);flex-wrap:wrap}
-.panel-head h2{font-size:1.05rem}
-.panel-head .muted{margin-top:.2rem;max-width:42rem;color:#355e77}
-.ph-r{display:flex;align-items:center;gap:.75rem}
-.rev{font-size:.8rem;color:var(--muted)}
-.muted{color:var(--muted);font-size:.88rem}
-.fine{color:var(--muted);font-size:.8rem}
-.center{padding:2.5rem 1.25rem;text-align:center;color:var(--muted)}
+/* The settings panel: one tonal panel, no shadow (SettingsScene's content panel) */
+main.wrap{padding-top:1rem;padding-bottom:2.5rem}
+.panel{background:linear-gradient(var(--panel-t),var(--panel-b));border:1px solid var(--line);border-radius:10px;padding:1.4rem 1.75rem 1.6rem}
+.group-row{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:.5rem 1rem}
+h2.group{font-size:1.3rem;color:var(--accent)}
+.caption{font-size:.88rem;color:var(--text2);margin-top:.35rem;max-width:44rem}
+.ph-r{display:flex;align-items:center;gap:.75rem 1rem;font-size:.85rem;color:var(--muted)}
+.center{text-align:center;color:var(--text2)}
+.foot{font-size:.85rem;color:var(--muted);margin-top:1rem;padding:0 .25rem}
 
-/* notices: plain sheet, one status-coloured edge, status-coloured lead text */
-.alert{background:var(--sheet);color:var(--text);border:1px solid var(--rule);border-left:4px solid var(--lock);border-radius:3px;padding:.55rem .85rem;font-size:.9rem}
-.alert b{font-weight:700}
-.alert.bad{border-left-color:var(--bad)}.alert.bad b,p.alert.bad{color:var(--bad)}
-.alert.warn{border-left-color:var(--warn)}.alert.warn b{color:var(--warn)}
-.alert.ok{border-left-color:var(--ok)}.alert.ok b{color:var(--ok)}
-.alert.info{border-left-color:var(--info)}.alert.info b{color:var(--info)}
-.alert.lock{border-left-color:var(--lock)}
-.alert ul{margin:.3rem 0 0;padding-left:1.1rem}
-#banners{display:grid;gap:.5rem}
+/* Notices are sentences in the form, coloured by status; the words carry the meaning */
+.note{font-size:.95rem;color:var(--text)}
+.note b{font-weight:700}
+.note.bad,.note.bad b{color:var(--bad)}
+.note.warn b{color:var(--warn)}
+.note.ok b,.note.ok{color:var(--ok)}
+.note.info{color:var(--info)}
+.note.lock{color:var(--lock)}
+.note ul{margin:.25rem 0 0;padding-left:1.4rem}
+#global-err{margin-bottom:.8rem;font-weight:700}
+#banners{display:grid;gap:.4rem;margin-top:1rem}
 #banners:empty{display:none}
 
-/* login */
-.login{max-width:26rem;width:100%;margin:2rem auto 0;padding:0}
-.login h2{font-size:1.05rem;padding:.75rem 1.25rem;background:var(--band);border-bottom:1px solid var(--line)}
-.login .muted{margin:1rem 1.25rem 0}
-.login form{display:grid;gap:.8rem;margin:1rem 1.25rem}
-.login label{display:grid;gap:.3rem;font-size:.86rem;font-weight:600;color:var(--navy)}
-input[type=text],input[type=password],input:not([type]){font:inherit;font-size:.95rem;color:var(--text);border:1px solid var(--line);border-radius:3px;padding:.42rem .6rem;background:#fff;width:100%;min-width:0}
-input:focus{border-color:var(--acc)}
-input[aria-invalid=true]{border-color:var(--bad);background:#fff}
-.login .btn.primary{padding:.52rem;font-size:.95rem}
-.login #login-msg{margin:0 1.25rem .8rem}
-.login .fine{margin:0 1.25rem 1.1rem;padding-top:.75rem;border-top:1px solid var(--rule)}
+/* Login */
+.login{max-width:28rem;margin:0 auto}
+.login form{display:grid;gap:.9rem;margin-top:1.1rem}
+.login label{display:grid;gap:.3rem;font-size:.95rem;color:var(--text2)}
+.login .btn{width:100%;margin-top:.3rem;min-height:2.9rem;font-size:1.05rem}
+.login #login-msg{margin-top:.85rem}
+.login .fine{font-size:.82rem;color:var(--muted);margin-top:1.1rem}
 
-/* settings rows: one ruled list inside the sheet */
-.rows{display:grid}
-.row{display:grid;grid-template-columns:minmax(11rem,1fr) minmax(17rem,1.55fr) minmax(15rem,1.25fr);gap:.75rem 1.25rem;padding:.95rem 1.25rem;border-top:1px solid var(--rule);align-items:start}
-.row:first-child{border-top:0}
-.row.pending{box-shadow:inset 4px 0 var(--warn)}
-.row.locked{background:#eef2f5;box-shadow:inset 4px 0 var(--lock)}
-.r-head h3{font-size:.98rem;font-weight:700}
-.r-head code{display:inline-block;margin-top:.1rem;color:var(--muted);word-break:break-all}
-.r-head .rule{font-size:.8rem;color:var(--muted);margin-top:.35rem}
-.chips{display:flex;flex-wrap:wrap;gap:.3rem;margin-top:.4rem}
-.chip{font-size:.74rem;font-weight:700;border:1px solid;border-radius:2px;padding:0 .4rem;white-space:nowrap;background:transparent}
-.chip.warn{color:var(--warn)}
-.chip.lock{color:var(--lock)}
-.chip.ok{color:var(--ok)}
-.vals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem 1rem;margin:0}
-.vals>div{min-width:0;padding-left:.6rem;border-left:2px solid var(--rule)}
-.vals>div.next.diff{border-left-color:var(--warn)}
-.vals>div.next.diff dd{color:var(--warn)}
-.vals dt{font-size:.74rem;color:var(--muted);font-weight:600}
-.vals dd{margin:.1rem 0 0;font-weight:700;overflow-wrap:anywhere;font-size:.93rem;color:var(--navy)}
-.vals .src{display:block;font-weight:400;font-size:.74rem;color:var(--muted);margin-top:.05rem}
+/* Text fields: the settings input fill with the panel border */
+input[type=text],input[type=password],input:not([type]){font:inherit;font-size:1rem;color:var(--text);background:var(--input);border:1px solid var(--line);border-radius:7px;min-height:2.6rem;padding:0 .75rem;width:100%;min-width:0}
+input:focus{outline:0;border:2px solid var(--focus);padding:0 calc(.75rem - 1px)}
+input[aria-invalid=true]{border-color:var(--bad)}
+
+/* Settings: SettingsRow, label on the left and the control on the right; rows are spaced, not ruled */
+.rows{margin-top:.4rem}
+.row{display:grid;grid-template-columns:16rem minmax(0,1fr);gap:.5rem 2rem;padding:1.15rem 0 .2rem}
+.r-head h3{font-size:1.06rem;color:var(--text)}
+.r-head .key{display:block;font-size:.8rem;color:var(--muted);word-break:break-all}
+.r-head .state{font-size:.88rem;font-weight:700;margin-top:.3rem}
+.r-head .state.warn{color:var(--warn)}
+.r-head .state.lock{color:var(--lock)}
+.r-head .rule{font-size:.82rem;color:var(--muted);margin-top:.3rem}
+.row.locked .r-head h3{color:var(--off)}
+.r-body{display:grid;gap:.55rem;min-width:0}
+.vals{display:flex;flex-wrap:wrap;gap:.2rem 2rem;margin:0}
+.vals>div{min-width:0}
+.vals dt{font-size:.8rem;color:var(--muted)}
+.vals dd{margin:0;font-weight:700;overflow-wrap:anywhere;color:var(--text)}
+.vals .src{font-weight:400;font-size:.8rem;color:var(--muted);margin-left:.4rem}
 .vals .src.cli,.vals .src.overlay{color:var(--warn)}
-.edit{display:grid;gap:.4rem;min-width:0}
-.field{display:flex;align-items:center;gap:.4rem}
-.field .unit{font-size:.85rem;color:var(--muted)}
-.field input.num{max-width:7rem}
-.seg{display:inline-flex;border:1px solid var(--line);border-radius:3px;overflow:hidden;background:var(--bar)}
-.seg label{position:relative;cursor:pointer}
+.vals>div.next.diff dd{color:var(--warn)}
+/* Control and its buttons share one line, as in a settings row; the hint goes under them. */
+.edit{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem 1.1rem;min-width:0}
+.edit .vmsg{order:3;flex-basis:100%}
+.field{display:flex;align-items:center;gap:.5rem;min-width:0;max-width:100%}
+.field input:not(.num){width:22rem;max-width:100%}
+.field input.num{width:6.5rem}
+.field .unit{color:var(--text2)}
+/* 開/關: radio pair drawn with the settings check mark (SettingsCheckBox) */
+.seg{display:inline-flex;gap:1.6rem;min-height:2.6rem;align-items:center}
+.seg label{position:relative;display:inline-flex;align-items:center;cursor:pointer}
 .seg input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
-.seg span{display:block;padding:.33rem .95rem;font-size:.88rem;color:var(--navy);border-left:1px solid var(--line)}
-.seg label:first-child span{border-left:0}
-.seg input:checked+span{background:var(--acc);color:#fff;font-weight:700}
-.seg input:focus-visible+span{outline:2px solid var(--focus);outline-offset:-2px}
-.actions{display:flex;gap:.3rem;flex-wrap:wrap;align-items:center}
-.vmsg{font-size:.8rem;color:var(--muted);min-height:1.1em}
+.seg span{display:inline-flex;align-items:center;gap:.55rem;color:var(--text)}
+.seg span::before{content:"";display:inline-grid;place-items:center;width:1.3rem;height:1.3rem;border:1px solid var(--tile-line);border-radius:5px;background:var(--input);color:#fff;font-size:.85rem;font-weight:700;line-height:1}
+.seg input:checked+span{font-weight:700}
+.seg input:checked+span::before{content:"✓";background:var(--act);border-color:var(--act)}
+.seg input:focus-visible+span::before{outline:2px solid var(--focus);outline-offset:2px}
+.actions{display:flex;gap:.6rem 1rem;flex-wrap:wrap;align-items:center;padding-left:.3rem}
+.vmsg{font-size:.85rem;color:var(--muted);min-height:1.2em}
 .vmsg.bad{color:var(--bad)}
-.rmsg{grid-column:1/-1;font-size:.86rem;padding:.4rem .7rem}
-.lockbox{border-left:2px solid var(--lock);color:var(--lock);padding:.2rem 0 .2rem .65rem;font-size:.84rem}
-.lockbox b{display:block;font-size:.88rem;margin-bottom:.1rem}
-.foot{font-size:.8rem;color:var(--muted);text-align:center}
+.rmsg{grid-column:2;font-size:.92rem}
+.lockbox{color:var(--lock);font-size:.92rem}
+.lockbox b{display:block}
 
-/* confirm dialog */
-dialog{border:1px solid var(--line);border-radius:4px;padding:0;width:min(32rem,calc(100vw - 1.5rem));box-shadow:0 10px 28px rgba(11,26,46,.28);color:var(--text);background:var(--sheet)}
+/* Confirm dialog: a major panel, so it keeps the BASlantedPanel shadow */
+dialog{border:1px solid var(--line);border-radius:10px;padding:1.3rem 1.5rem 1.2rem;width:min(32rem,calc(100vw - 1.5rem));color:var(--text);background:linear-gradient(var(--panel-t),var(--panel-b));box-shadow:0 5px 12px rgba(10,42,80,.15);font:inherit;font-size:1rem}
 dialog::backdrop{background:rgba(11,26,46,.55)}
-.cf-h{background:var(--band);border-bottom:1px solid var(--line);padding:.75rem 1.1rem;display:flex;align-items:center;gap:.6rem}
-.cf-h h2{font-size:1rem}
-.cf-b{padding:1rem 1.1rem;display:grid;gap:.75rem}
-.cf-dl{display:grid;grid-template-columns:auto 1fr;gap:.35rem .9rem;margin:0;font-size:.9rem}
-.cf-dl dt{color:var(--muted)}
-.cf-dl dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+dialog h2{font-size:1.3rem;color:var(--accent)}
+.cf-b{display:grid;gap:.85rem;margin-top:.9rem}
+.cf-dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.4rem 1rem;margin:0}
+.cf-dl dt{color:var(--text2);font-size:.92rem}
+.cf-dl dd{margin:0;font-weight:700;overflow-wrap:anywhere}
+.cf-dl dd.new{background:var(--input);border:1px solid var(--line);border-radius:7px;padding:.15rem .6rem;justify-self:start;max-width:100%}
 /* Values are user data: break long unspaced names anywhere so they wrap instead of widening the page. */
 .raw{white-space:pre-wrap;overflow-wrap:anywhere}
-.cf-dl dd.new{color:var(--navy);font-weight:700;background:#fff;border:1px solid var(--line);border-radius:2px;padding:.05rem .4rem;justify-self:start}
-.cf-a{display:flex;justify-content:flex-end;gap:.5rem;padding:.75rem 1.1rem;border-top:1px solid var(--rule);flex-wrap:wrap}
+.cf-a{display:flex;justify-content:flex-end;gap:.75rem 1.25rem;margin-top:1.2rem;flex-wrap:wrap}
 
-.toast{position:fixed;left:50%;bottom:1.25rem;transform:translateX(-50%);background:var(--navy);color:#fff;padding:.5rem 1rem;border-radius:3px;border-bottom:2px solid var(--gold);font-size:.88rem;max-width:calc(100vw - 2rem);z-index:5}
+/* The toast only reports; clicks pass through it to the buttons it may cover on a phone. */
+.toast{pointer-events:none;position:fixed;left:50%;bottom:1.25rem;transform:translateX(-50%);background:var(--text);color:#fff;padding:.55rem 1.2rem;border-radius:8px;font-size:.95rem;max-width:calc(100vw - 2rem);z-index:5;box-shadow:inset 0 3px 0 var(--gold),0 5px 12px rgba(10,42,80,.2)}
 
-@media (max-width:64rem){
- .row{grid-template-columns:minmax(0,1fr) minmax(0,1.4fr)}
- .edit{grid-column:1/-1}
+@media (max-width:56rem){
+ .row{grid-template-columns:12rem minmax(0,1fr);gap:.5rem 1.25rem}
 }
+/* Compact: SettingsRow stacks label above control */
 @media (max-width:40rem){
- .wrap{padding:0 .85rem}
- .topbar .wrap{min-height:0}
- .brand h1{font-size:1rem}
+ .wrap{padding:0 .75rem}
+ .head{padding-top:.75rem}
+ .plate{padding:.85rem 1.1rem}
+ .plate h1{font-size:1.35rem}
  .who{width:100%;justify-content:space-between}
- main.wrap{padding-top:.85rem}
- .panel-head{padding:.75rem .85rem}
- .row{grid-template-columns:minmax(0,1fr);padding:.85rem;gap:.6rem}
- .vals{grid-template-columns:minmax(0,1fr);gap:.3rem}
+ main.wrap{padding-top:.75rem}
+ .panel{padding:1rem .95rem 1.2rem}
+ .row{grid-template-columns:minmax(0,1fr);gap:.45rem;padding-top:1.3rem}
+ .rmsg{grid-column:1}
+ .vals{display:grid;grid-template-columns:minmax(0,1fr);gap:.15rem}
  .vals>div{display:flex;justify-content:space-between;align-items:baseline;gap:.75rem}
  .vals dt{white-space:nowrap;flex:none}
- .vals dd{text-align:right;margin:0;min-width:0}
- .vals .src{display:inline;margin-left:.3rem}
+ .vals dd{text-align:right;min-width:0}
+ .edit .field:has(input:not(.num)){flex-basis:100%}
  .field input:not(.num){width:100%}
- .login{margin-top:.75rem}
- .login h2{padding:.7rem 1rem}
- .login .muted,.login form,.login #login-msg,.login .fine{margin-left:1rem;margin-right:1rem}
+ .btn{min-height:3rem}
+ dialog{padding:1.1rem 1rem 1rem}
+ .cf-dl{grid-template-columns:minmax(0,1fr);gap:.1rem}
+ .cf-dl dd{margin-bottom:.45rem}
 }
-@media (prefers-reduced-motion:no-preference){.btn{transition:background-color .12s,border-color .12s}}
+@media (prefers-reduced-motion:no-preference){.btn{transition:transform .09s ease-out}.btn:active:not(:disabled){transform:scale(.96)}}
 </style>
 </head>
 <body>
-<header class="topbar">
- <div class="wrap">
-  <div class="brand">
-   <span class="tag">管理</span>
-   <div><h1>Qsanguosha 伺服器管理</h1><p class="sub">本機管理控制台 · 修改下次啟動設定</p></div>
+<header class="head wrap">
+ <div class="plate">
+  <div>
+   <h1>Qsanguosha 伺服器管理</h1>
+   <p class="sub">在本機修改伺服器的啟動設定，重啟後生效。</p>
   </div>
   <div class="top-right">
-  <div class="script-switch" role="group" aria-label="繁體 / 简体" data-no-convert><button type="button" data-script="hant" title="繁體中文">繁</button><button type="button" data-script="hans" title="简体中文">简</button></div>
-  <div class="who" id="who" hidden>
-   <span class="user">管理員 <b id="who-name" data-no-convert></b></span>
-   <span class="sess" id="sess" title="會話由登入起計固定 30 分鐘，不會延長">會話剩 <b id="sess-left">--:--</b></span>
-   <button class="btn" id="logout" type="button">登出</button>
-  </div>
+   <div class="script-switch" role="group" aria-label="繁體 / 简体" data-no-convert><button type="button" data-script="hant" title="繁體中文">繁</button><button type="button" data-script="hans" title="简体中文">简</button></div>
+   <div class="who" id="who" hidden>
+    <span class="user">管理員 <b id="who-name" data-no-convert></b></span>
+    <span class="sess" id="sess" title="會話由登入起計固定 30 分鐘，不會延長">會話剩 <b id="sess-left">--:--</b></span>
+    <button class="btn" id="logout" type="button">登出</button>
+   </div>
   </div>
  </div>
 </header>
 
 <main class="wrap">
- <p class="alert bad" id="global-err" role="alert" hidden></p>
+ <p class="note bad" id="global-err" role="alert" hidden></p>
 
  <section class="panel center" id="view-boot"><p>正在檢查管理會話&hellip;</p></section>
 
  <section class="panel login" id="view-login" hidden>
-  <h2>管理員登入</h2>
-  <p class="muted">使用伺服器本機設定的管理員帳號。本頁與唯讀狀態頁（<code>/health/ui</code>）分開，HealthToken 不適用。</p>
+  <h2 class="group">管理員登入</h2>
+  <p class="caption">使用伺服器本機設定的管理員帳號。本頁與唯讀狀態頁（/health/ui）分開，HealthToken 不適用。</p>
   <form id="login-form" novalidate>
    <label>帳號<input id="login-user" name="username" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="64" required></label>
    <label>密碼<input id="login-pass" name="password" type="password" autocomplete="current-password" required></label>
    <button class="btn primary" id="login-btn" type="submit">登入</button>
   </form>
   <!-- Below the button: showing an error must not move the fields the user is about to click. -->
-  <p class="alert" id="login-msg" role="alert" hidden></p>
+  <p class="note" id="login-msg" role="alert" hidden></p>
   <p class="fine">會話由登入起計固定 30 分鐘，操作不會延長。密碼只隨本次登入請求送出，頁面不會保存。</p>
  </section>
 
  <section id="view-app" hidden>
-  <div id="banners"></div>
-  <section class="panel" style="margin-top:1rem">
-   <div class="panel-head">
-    <div>
-     <h2>啟動設定</h2>
-     <p class="muted">每次只改一項，經確認後寫入本機 QSettings，<b>下次重啟伺服器後生效</b>。本頁不會重啟伺服器，亦不影響現有房間。</p>
-    </div>
+  <section class="panel">
+   <div class="group-row">
+    <h2 class="group">啟動設定</h2>
     <div class="ph-r">
      <span class="rev" title="設定快照版本（不含任何秘密）">版本 <code id="rev">—</code></span>
      <button class="btn" id="reload" type="button">重新讀取</button>
     </div>
    </div>
+   <p class="caption">每次只改一項，經確認後寫入本機 QSettings，<b>下次重啟伺服器後生效</b>。本頁不會重啟伺服器，亦不影響現有房間。</p>
+   <div id="banners"></div>
    <div class="rows" id="rows"></div>
   </section>
-  <p class="foot" style="margin-top:1rem">第一版只提供登入、登出及六項允許設定。重啟、踢人、關房、封 IP 等操作不在本頁。</p>
+  <p class="foot">第一版只提供登入、登出及六項允許設定。重啟、踢人、關房、封 IP 等操作不在本頁。</p>
  </section>
 </main>
 
 <dialog id="cf" aria-labelledby="cf-title">
- <div class="cf-h"><span class="tag">確認</span><h2 id="cf-title">寫入設定</h2></div>
+ <h2 id="cf-title">確認寫入設定</h2>
  <div class="cf-b">
-  <p class="alert warn" id="cf-conflict" hidden>設定已被其他操作更改。以下為重新讀取後的最新值，請再次確認。</p>
+  <p class="note warn" id="cf-conflict" hidden><b>設定已被其他操作更改。</b>以下為重新讀取後的最新值，請再次確認。</p>
   <dl class="cf-dl">
    <dt>設定</dt><dd id="cf-key"></dd>
    <dt>目前生效值</dt><dd id="cf-eff"></dd>
@@ -238,7 +253,7 @@ dialog::backdrop{background:rgba(11,26,46,.55)}
    <dt>下次啟動值</dt><dd id="cf-next"></dd>
    <dt>將保存新值</dt><dd class="new" id="cf-new"></dd>
   </dl>
-  <p class="alert info"><b>寫入本機 QSettings，重啟後生效。</b>目前運行中的伺服器及房間不受影響。</p>
+  <p class="note info">寫入本機 QSettings，重啟後生效。目前運行中的伺服器及房間不受影響。</p>
  </div>
  <div class="cf-a">
   <button class="btn" id="cf-cancel" type="button">取消</button>
@@ -248,7 +263,7 @@ dialog::backdrop{background:rgba(11,26,46,.55)}
 
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-<noscript><p class="alert bad" style="margin:1rem">管理頁需要啟用 JavaScript。</p></noscript>
+<noscript><p class="note bad" style="margin:1rem">管理頁需要啟用 JavaScript。</p></noscript>
 
 <script>
 (function () {
@@ -366,7 +381,7 @@ dialog::backdrop{background:rgba(11,26,46,.55)}
   function loginMsg(text, kind) {
     var m = $('login-msg');
     m.textContent = text || '';
-    m.className = 'alert ' + (kind || 'bad');
+    m.className = 'note ' + (kind || 'bad');
     m.hidden = !text;
   }
   function toast(text) {
@@ -617,17 +632,15 @@ dialog::backdrop{background:rgba(11,26,46,.55)}
 
     var head = el('div', 'r-head');
     head.appendChild(el('h3', null, sp.label));
-    head.appendChild(el('code', null, key));
-    var chips = el('div', 'chips');
-    if (ok && s.pendingRestart) chips.appendChild(el('span', 'chip warn', '待重啟'));
-    if (ok && !s.writable) chips.appendChild(el('span', 'chip lock', '唯讀 · 已鎖定'));
-    if (ok && s.writable && !s.pendingRestart) chips.appendChild(el('span', 'chip ok', '已同步'));
-    if (chips.firstChild) head.appendChild(chips);
+    head.appendChild(el('span', 'key', key));
+    // Status is a short sentence under the name, not a badge.
+    if (ok && s.pendingRestart) head.appendChild(el('p', 'state warn', '已保存，待重啟'));
+    if (ok && !s.writable) head.appendChild(el('p', 'state lock', '本頁唯讀'));
     head.appendChild(el('p', 'rule', sp.rule));
     row.appendChild(head);
 
     if (!ok) {
-      row.appendChild(el('p', 'alert bad rmsg', st.set ? '管理服務未有回傳此設定的完整資料。' : '尚未讀取設定。'));
+      row.appendChild(el('p', 'note bad rmsg', st.set ? '管理服務未有回傳此設定的完整資料。' : '尚未讀取設定。'));
       return row;
     }
     if (s.pendingRestart) row.classList.add('pending');
@@ -638,7 +651,9 @@ dialog::backdrop{background:rgba(11,26,46,.55)}
     vals.appendChild(valCell('eff', '目前生效', fmtV(sp, s.effectiveValue), '來源：' + (SRC[src] || String(src)), src));
     vals.appendChild(valCell('per', '已保存（QSettings）', s.persistedValue === null ? ['（未保存）'] : fmtV(sp, s.persistedValue)));
     vals.appendChild(valCell('next' + (s.pendingRestart ? ' diff' : ''), '下次啟動', fmtV(sp, s.nextStartValue), s.pendingRestart ? '重啟後生效' : '與生效值相同'));
-    row.appendChild(vals);
+    var body = el('div', 'r-body');
+    body.appendChild(vals);
+    row.appendChild(body);
 
     var edit = el('div', 'edit');
     if (!s.writable) {
@@ -667,11 +682,11 @@ dialog::backdrop{background:rgba(11,26,46,.55)}
       }
       edit.appendChild(acts);
     }
-    row.appendChild(edit);
+    body.appendChild(edit);
 
     var m = st.msg[key];
     if (m) {
-      var p = put(el('p', 'alert rmsg ' + m.k), m.t);
+      var p = put(el('p', 'note rmsg ' + m.k), m.t);
       p.setAttribute('role', 'status');
       row.appendChild(p);
     }
@@ -757,7 +772,7 @@ dialog::backdrop{background:rgba(11,26,46,.55)}
     var sp = BY[key], s = st.set[key];
     st.pend = { key: key, value: value, rev: st.rev };
     $('cf-key').textContent = sp.label + '（' + key + '）';
-    put($('cf-eff'), [fmtV(sp, s.effectiveValue), ' · ' + (SRC[s.effectiveSource] || s.effectiveSource)]);
+    put($('cf-eff'), [fmtV(sp, s.effectiveValue), '（來源：' + (SRC[s.effectiveSource] || s.effectiveSource) + '）']);
     put($('cf-per'), s.persistedValue === null ? '（未保存）' : fmtV(sp, s.persistedValue));
     put($('cf-next'), fmtV(sp, s.nextStartValue));
     put($('cf-new'), fmtV(sp, value));
@@ -878,7 +893,7 @@ dialog::backdrop{background:rgba(11,26,46,.55)}
     box.textContent = '';
     if (!st.set) return;
     if (st.rec) {
-      box.appendChild(el('p', 'alert warn', '寫入結果未知（' + st.rec.key + '）：正在重新讀取核對。如持續失敗，請按「重新讀取」。期間暫停所有修改，頁面不會自動重送。'));
+      box.appendChild(el('p', 'note warn', '寫入結果未知（' + st.rec.key + '）：正在重新讀取核對。如持續失敗，請按「重新讀取」。期間暫停所有修改，頁面不會自動重送。'));
     }
     var pend = [], lock = [];
     SPEC.forEach(function (sp) {
@@ -888,22 +903,22 @@ dialog::backdrop{background:rgba(11,26,46,.55)}
       if (!s.writable) lock.push([sp, s]);
     });
     if (pend.length) {
-      var a = el('div', 'alert warn');
+      var a = el('div', 'note warn');
       a.setAttribute('role', 'status');
       var h = el('b', null, pend.length + ' 項設定已保存但未生效，需重啟伺服器。');
       a.appendChild(h);
       a.appendChild(document.createTextNode(' 重啟由操作員在本機執行，本頁不提供重啟。'));
       var ul = el('ul');
       pend.forEach(function (x) {
-        ul.appendChild(put(el('li'), [x[0].label + '：', fmtV(x[0], x[1].effectiveValue), ' → ', fmtV(x[0], x[1].nextStartValue)]));
+        ul.appendChild(put(el('li'), [x[0].label + '：目前 ', fmtV(x[0], x[1].effectiveValue), '，下次啟動為 ', fmtV(x[0], x[1].nextStartValue)]));
       });
       a.appendChild(ul);
       box.appendChild(a);
     } else {
-      box.appendChild(el('p', 'alert ok', '所有設定的下次啟動值與目前生效值一致，無待重啟項目。'));
+      box.appendChild(el('p', 'note ok', '所有設定的下次啟動值與目前生效值一致，無待重啟項目。'));
     }
     if (lock.length) {
-      box.appendChild(el('p', 'alert lock', lock.length + ' 項設定於本頁唯讀：' + lock.map(function (x) {
+      box.appendChild(el('p', 'note lock', lock.length + ' 項設定於本頁唯讀：' + lock.map(function (x) {
         return x[0].label + '（' + (BLOCK[x[1].blockReason] ? BLOCK[x[1].blockReason][0] : x[1].blockReason) + '）';
       }).join('、') + '。'));
     }
