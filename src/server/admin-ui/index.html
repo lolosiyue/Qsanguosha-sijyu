@@ -7,6 +7,14 @@
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <title>Qsanguosha 伺服器管理</title>
+<script>
+(function () {
+  try {
+    var t = localStorage.getItem('qsan.admin.theme');
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+  } catch (e) {}
+})();
+</script>
 <style>
 /* Same look as the game's own settings page (qml/home/SettingsScene.qml, HomeTheme light scheme):
    a slanted header plate with the dark-gold top line, one tonal panel, label column on the left,
@@ -19,8 +27,29 @@
 --text:#073b5b;--text2:#355e77;--muted:#526b80;--off:#7d8c97;--accent:#8a5a00;--gold:#ffd84d;
 --act:#126f9b;--checked:#17658d;--focus:#073b5b;
 --ok:#23794a;--warn:#9a6417;--bad:#a52535;--info:#126f9b;--lock:#5e6e7a;
+--btn-a:#fff;--btn-b:#e8f3fa;--btn-hov:#dceaf6;--btn-dis:#e4ebf0;--btn-dis-line:#b6c8d4;
+--pri-a:#4aa8d0;--pri-b:#1e6a94;--pri-hov-a:#3f9cc6;--pri-hov-b:#185878;--pri-line:#fff;--pri-text:#fff;
+--tick-bg:#126f9b;--shadow:rgba(10,42,80,.15);--backdrop:rgba(11,26,46,.55);
 --song:"SimSun","NSimSun","宋体","PMingLiU","MingLiU","新細明體","Songti TC","Songti SC","STSong","Noto Serif CJK TC","Noto Serif CJK SC","Source Han Serif TC","Source Han Serif SC",serif;
 --song-sc:"SimSun","NSimSun","宋体","Songti SC","STSong","Noto Serif CJK SC","Source Han Serif SC","PMingLiU","Noto Serif CJK TC",serif}
+:root[data-theme="dark"]{color-scheme:dark;
+--window:#0d1921;--panel-t:#1a2e3a;--panel-b:#12212b;--line:#365f74;--tile-line:#4b7d96;--input:#0e1c26;
+--text:#e8f2f7;--text2:#b6cdda;--muted:#93acba;--off:#839aa6;--accent:#f0c05a;--gold:#ffd84d;
+--act:#6ab9dd;--checked:#8fd0ec;--focus:#d6eef8;
+--ok:#63d394;--warn:#f2b95a;--bad:#ff8794;--info:#6ab9dd;--lock:#a4b8c4;
+--btn-a:#27414f;--btn-b:#162a36;--btn-hov:#203b49;--btn-dis:#1a2a34;--btn-dis-line:#2d4350;
+--pri-a:#2f8db8;--pri-b:#145273;--pri-hov-a:#267ba3;--pri-hov-b:#0f4460;--pri-line:#bfe3f3;--pri-text:#fff;
+--tick-bg:#237ba4;--shadow:rgba(0,0,0,.45);--backdrop:rgba(0,0,0,.65)}
+@media (prefers-color-scheme:dark){
+ :root:not([data-theme]){color-scheme:dark;
+--window:#0d1921;--panel-t:#1a2e3a;--panel-b:#12212b;--line:#365f74;--tile-line:#4b7d96;--input:#0e1c26;
+--text:#e8f2f7;--text2:#b6cdda;--muted:#93acba;--off:#839aa6;--accent:#f0c05a;--gold:#ffd84d;
+--act:#6ab9dd;--checked:#8fd0ec;--focus:#d6eef8;
+--ok:#63d394;--warn:#f2b95a;--bad:#ff8794;--info:#6ab9dd;--lock:#a4b8c4;
+--btn-a:#27414f;--btn-b:#162a36;--btn-hov:#203b49;--btn-dis:#1a2a34;--btn-dis-line:#2d4350;
+--pri-a:#2f8db8;--pri-b:#145273;--pri-hov-a:#267ba3;--pri-hov-b:#0f4460;--pri-line:#bfe3f3;--pri-text:#fff;
+--tick-bg:#237ba4;--shadow:rgba(0,0,0,.45);--backdrop:rgba(0,0,0,.65)}
+}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{margin:0}
@@ -41,10 +70,10 @@ code{font:inherit}
 .plate .sub{font-size:.85rem;color:var(--text2);margin-top:.1rem}
 .top-right{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem 1.25rem}
 /* 繁/简: the home nav's gold underline marks the active script */
-.script-switch{display:inline-flex;gap:.25rem}
-.script-switch button{font:inherit;font-size:.95rem;background:transparent;color:var(--muted);border:0;border-bottom:3px solid transparent;padding:.1rem .45rem;cursor:pointer}
-.script-switch button:hover{color:var(--act)}
-.script-switch button[aria-pressed="true"]{color:var(--text);font-weight:700;border-bottom-color:var(--gold)}
+.script-switch,.theme-switch{display:inline-flex;gap:.25rem}
+.script-switch button,.theme-switch button{font:inherit;font-size:.95rem;background:transparent;color:var(--muted);border:0;border-bottom:3px solid transparent;padding:.1rem .45rem;cursor:pointer}
+.script-switch button:hover,.theme-switch button:hover{color:var(--act)}
+.script-switch button[aria-pressed="true"],.theme-switch button[aria-pressed="true"]{color:var(--text);font-weight:700;border-bottom-color:var(--gold)}
 .who{display:flex;align-items:center;flex-wrap:wrap;gap:.4rem 1rem;font-size:.9rem;color:var(--text2)}
 .who b{color:var(--text)}
 .sess{font-variant-numeric:tabular-nums}
@@ -52,16 +81,16 @@ code{font:inherit}
 
 /* Buttons: BAToolButton (secondary) and HomeMainButton primary, as sheared plates */
 .btn{position:relative;isolation:isolate;font:inherit;font-size:.95rem;font-weight:700;color:var(--text);background:none;border:0;min-height:2.6rem;padding:0 1.35rem;cursor:pointer;white-space:nowrap;line-height:1.2}
-.btn::before{content:"";position:absolute;inset:0;z-index:-1;border:1px solid var(--line);border-radius:8px;background:linear-gradient(#fff,#e8f3fa);box-shadow:0 3px 6px rgba(10,42,80,.15);transform:skewX(-5.7deg)}
-.btn:hover:not(:disabled)::before{background:linear-gradient(var(--panel-t),#dceaf6);border-color:var(--act)}
+.btn::before{content:"";position:absolute;inset:0;z-index:-1;border:1px solid var(--line);border-radius:8px;background:linear-gradient(var(--btn-a),var(--btn-b));box-shadow:0 3px 6px var(--shadow);transform:skewX(-5.7deg)}
+.btn:hover:not(:disabled)::before{background:linear-gradient(var(--panel-t),var(--btn-hov));border-color:var(--act)}
 .btn:focus-visible{outline:0}
 .btn:focus-visible::before{outline:2px solid var(--focus);outline-offset:3px;border-width:2px}
-.btn.primary{color:#fff;text-shadow:0 1px 0 rgba(7,40,62,.35)}
-.btn.primary::before{border-color:#fff;background:linear-gradient(#4aa8d0,#1e6a94);transform:skewX(-6.8deg)}
+.btn.primary{color:var(--pri-text);text-shadow:0 1px 0 rgba(7,40,62,.35)}
+.btn.primary::before{border-color:var(--pri-line);background:linear-gradient(var(--pri-a),var(--pri-b));transform:skewX(-6.8deg)}
 .btn.primary::after{content:"";position:absolute;left:12px;right:12px;top:1px;height:3px;border-radius:2px;background:var(--gold);transform:skewX(-6.8deg);z-index:-1}
-.btn.primary:hover:not(:disabled)::before{background:linear-gradient(#3f9cc6,#185878);border-color:#fff}
+.btn.primary:hover:not(:disabled)::before{background:linear-gradient(var(--pri-hov-a),var(--pri-hov-b));border-color:var(--pri-line)}
 .btn:disabled{color:var(--off);text-shadow:none;cursor:not-allowed}
-.btn:disabled::before{background:#e4ebf0;border-color:#b6c8d4;box-shadow:none}
+.btn:disabled::before{background:var(--btn-dis);border-color:var(--btn-dis-line);box-shadow:none}
 .btn:disabled::after{display:none}
 .btn.link{font-weight:400;color:var(--act);text-decoration:underline;text-underline-offset:3px;padding:0 .3rem}
 .btn.link::before,.btn.link::after{display:none}
@@ -136,7 +165,7 @@ input[aria-invalid=true]{border-color:var(--bad)}
 .seg span{display:inline-flex;align-items:center;gap:.55rem;color:var(--text)}
 .seg span::before{content:"";display:inline-grid;place-items:center;width:1.3rem;height:1.3rem;border:1px solid var(--tile-line);border-radius:5px;background:var(--input);color:#fff;font-size:.85rem;font-weight:700;line-height:1}
 .seg input:checked+span{font-weight:700}
-.seg input:checked+span::before{content:"✓";background:var(--act);border-color:var(--act)}
+.seg input:checked+span::before{content:"✓";background:var(--tick-bg);border-color:var(--tick-bg)}
 .seg input:focus-visible+span::before{outline:2px solid var(--focus);outline-offset:2px}
 .actions{display:flex;gap:.6rem 1rem;flex-wrap:wrap;align-items:center;padding-left:.3rem}
 .vmsg{font-size:.85rem;color:var(--muted);min-height:1.2em}
@@ -146,8 +175,8 @@ input[aria-invalid=true]{border-color:var(--bad)}
 .lockbox b{display:block}
 
 /* Confirm dialog: a major panel, so it keeps the BASlantedPanel shadow */
-dialog{border:1px solid var(--line);border-radius:10px;padding:1.3rem 1.5rem 1.2rem;width:min(32rem,calc(100vw - 1.5rem));color:var(--text);background:linear-gradient(var(--panel-t),var(--panel-b));box-shadow:0 5px 12px rgba(10,42,80,.15);font:inherit;font-size:1rem}
-dialog::backdrop{background:rgba(11,26,46,.55)}
+dialog{border:1px solid var(--line);border-radius:10px;padding:1.3rem 1.5rem 1.2rem;width:min(32rem,calc(100vw - 1.5rem));color:var(--text);background:linear-gradient(var(--panel-t),var(--panel-b));box-shadow:0 5px 12px var(--shadow);font:inherit;font-size:1rem}
+dialog::backdrop{background:var(--backdrop)}
 dialog h2{font-size:1.3rem;color:var(--accent)}
 .cf-b{display:grid;gap:.85rem;margin-top:.9rem}
 .cf-dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.4rem 1rem;margin:0}
@@ -198,6 +227,7 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
   </div>
   <div class="top-right">
    <div class="script-switch" role="group" aria-label="繁體 / 简体" data-no-convert><button type="button" data-script="hant" title="繁體中文">繁</button><button type="button" data-script="hans" title="简体中文">简</button></div>
+   <div class="theme-switch" role="group" aria-label="淺色 / 深色"><button type="button" data-theme-pick="light" title="淺色">淺</button><button type="button" data-theme-pick="dark" title="深色">深</button></div>
    <div class="who" id="who" hidden>
     <span class="user">管理員 <b id="who-name" data-no-convert></b></span>
     <span class="sess" id="sess">會話剩 <b id="sess-left">--:--</b></span>
@@ -1046,6 +1076,43 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
     b.addEventListener('click', function () { apply(b.getAttribute('data-script')); });
   });
   apply(stored || (prefersHans ? 'hans' : 'hant'));
+})();
+</script>
+<script>
+// Light / dark theme switch, shared by the admin and health pages via qsan.admin.theme.
+// With no stored choice the page follows the system prefers-color-scheme.
+(function () {
+  var KEY = 'qsan.admin.theme';
+  var root = document.documentElement;
+  var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  function stored() {
+    try {
+      var v = localStorage.getItem(KEY);
+      return v === 'light' || v === 'dark' ? v : null;
+    } catch (e) { return null; }
+  }
+  function effective() {
+    var s = stored();
+    return s || (mq && mq.matches ? 'dark' : 'light');
+  }
+  function render() {
+    var s = stored(), eff = effective();
+    if (s) root.setAttribute('data-theme', s);
+    else root.removeAttribute('data-theme');
+    document.querySelectorAll('[data-theme-pick]').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.getAttribute('data-theme-pick') === eff));
+    });
+  }
+  document.querySelectorAll('[data-theme-pick]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var v = b.getAttribute('data-theme-pick');
+      try { localStorage.setItem(KEY, v); } catch (e) {}
+      render();
+    });
+  });
+  if (mq && mq.addEventListener) mq.addEventListener('change', render);
+  else if (mq && mq.addListener) mq.addListener(render);
+  render();
 })();
 </script>
 </body>
