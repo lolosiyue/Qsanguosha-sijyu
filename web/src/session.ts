@@ -54,9 +54,26 @@ function logout(): void {
   renewal = undefined;
 }
 
-async function exchange(server: string, body: string | URLSearchParams): Promise<void> {
+const googleClient = env?.VITE_FIREBASE_GOOGLE_CLIENT_ID?.trim();
+
+interface GoogleOAuth {
+  initTokenClient(config: {
+    client_id: string;
+    scope: string;
+    include_granted_scopes: boolean;
+    callback: (result: { access_token?: string; error?: string }) => void;
+    error_callback: () => void;
+  }): { requestAccessToken(): void };
+}
+
+function googleOAuth(): GoogleOAuth | undefined {
+  return (window as Window & { google?: { accounts?: { oauth2?: GoogleOAuth } } }).google?.accounts?.oauth2;
+}
+
+async function exchange(server: string, body: string | URLSearchParams, google = false): Promise<void> {
   const refreshing = typeof body !== "string";
   const endpoint = refreshing ? "https://securetoken.googleapis.com/v1/token"
+    : google ? "https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp"
     : "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword";
   const controller = new AbortController();
   pending = controller;
@@ -83,7 +100,7 @@ async function exchange(server: string, body: string | URLSearchParams): Promise
       if (credentials === current) void renew(current).catch(() => { /* retry on signup */ });
     }, delay);
   } catch {
-    throw new Error(refreshing ? "登录已失效，请重新登录。" : "登录失败，请检查邮箱、密码和网络。");
+    throw new Error(refreshing ? "登录已失效，请重新登录。" : google ? "Google 登录失败，请重试。" : "登录失败，请检查邮箱、密码和网络。");
   } finally {
     window.clearTimeout(timeout);
     if (pending === controller) pending = undefined;
@@ -111,6 +128,45 @@ export const firebaseLogin = {
     if (!window.isSecureContext || !safeServer(server))
       throw new Error("请使用 HTTPS 页面和 WSS 服务器，或在本机登录。");
     await exchange(server, JSON.stringify({ email, password, returnSecureToken: true }));
+  },
+  prepareGoogle(ready: () => void, failed: () => void): void {
+    if (!googleClient || !window.isSecureContext) return failed();
+    if (googleOAuth()) return ready();
+    const script = document.createElement("script");
+    script.src = "https://accounts.google.com/gsi/client";
+    script.onload = () => googleOAuth() ? ready() : failed();
+    script.onerror = failed;
+    document.head.append(script);
+  },
+  async google(server: string): Promise<void> {
+    logout();
+    const oauth = googleOAuth();
+    if (!window.isSecureContext || !safeServer(server) || !googleClient || !oauth)
+      throw new Error("Google 登录不可用。");
+    const controller = pending = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 120000);
+    let token: string;
+    try {
+      token = await new Promise<string>((resolve, reject) => {
+        controller.signal.onabort = () => reject();
+        oauth.initTokenClient({
+          client_id: googleClient, scope: "openid email profile", include_granted_scopes: false,
+          callback: result => result.access_token && !result.error ? resolve(result.access_token) : reject(),
+          error_callback: () => reject()
+        }).requestAccessToken();
+      });
+      if (controller.signal.aborted) throw new Error();
+    } catch {
+      throw new Error("Google 登录取消、超时或失败。");
+    } finally {
+      window.clearTimeout(timeout);
+      if (pending === controller) pending = undefined;
+    }
+    await exchange(server, JSON.stringify({
+      requestUri: window.location.origin + "/",
+      postBody: new URLSearchParams({ providerId: "google.com", access_token: token }).toString(),
+      returnSecureToken: true
+    }), true);
   },
   async token(server: string): Promise<string> {
     if (credentials?.server !== server)

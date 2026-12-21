@@ -15,7 +15,7 @@ BindAddress=any-ipv4
 ; Enable Email/Password in Firebase Authentication and provision player accounts.
 ; Hello advertises only firebase_auth_required (boolean). With false, clients
 ; skip login and omit tokens even if configured. With true, connecting prompts
-; for credentials before signup. Configure the email form separately:
+; for credentials before signup. Configure built-in login separately:
 ; Desktop launch environment (not server.ini):
 ;   QSAN_FIREBASE_AUTH_ENABLED=true
 ;   QSAN_FIREBASE_API_KEY=<Firebase Web API key>
@@ -26,7 +26,22 @@ BindAddress=any-ipv4
 ;   VITE_FIREBASE_API_KEY=<Firebase Web API key>
 ;   VITE_FIREBASE_PROJECT_ID=<same project as FirebaseProjectId>
 ;   VITE_FIREBASE_AUTH_DOMAIN=<project-id>.firebaseapp.com
-; Missing fields or a flag other than true leave manual token entry. Web values
+; Missing base fields or a flag other than true leave manual token entry.
+; Optional Google button (requires the base settings above). Enable Google in
+; Firebase Authentication. Use OAuth clients from the same Google Cloud project.
+; Desktop launch environment, Desktop app client with loopback redirect:
+;   QSAN_FIREBASE_GOOGLE_CLIENT_ID=<desktop client ID>
+;   QSAN_FIREBASE_GOOGLE_CLIENT_SECRET=<desktop client secret if issued>
+; Use only installed-app credentials here. Never distribute a Web client secret.
+; Allow the desktop audience in Firebase Google provider settings if required.
+; Authorize localhost in Firebase for the desktop IdP exchange. The browser
+; returns to http://127.0.0.1:<ephemeral-port>/ within two minutes (PKCE S256).
+; Web build environment, Web application client:
+;   VITE_FIREBASE_GOOGLE_CLIENT_ID=<web client ID>
+; Register the exact page origin in Google Authorized JavaScript origins and
+; its host in Firebase Authorized domains. Allow popups and Google Identity
+; Services in CSP (accounts.google.com/gsi/ script, frame, style and connect).
+; Without the corresponding Google ID the Google button is disabled. Web values
 ; are public. Never supply a service account key. Project and domain identify
 ; the deployment on screen. The API key selects the project for Google REST.
 ; Serve over HTTPS and allow connect-src to https://identitytoolkit.googleapis.com

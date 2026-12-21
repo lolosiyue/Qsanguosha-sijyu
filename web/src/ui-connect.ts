@@ -66,11 +66,19 @@ function loginDialog(server: string): Promise<FirebaseLoginResult | null> {
         el("label", { class: "field" }, ["邮箱", email]),
         el("label", { class: "field" }, ["密码", password]), submit
       );
-      form.onsubmit = async event => {
-        event.preventDefault();
-        submit.disabled = true;
+      const google = el("button", { type: "button" }, ["使用 Google 登录"]);
+      form.append(google);
+      let ready = false;
+      google.disabled = true;
+      firebaseLogin.prepareGoogle(() => {
+        ready = true;
+        google.disabled = submit.disabled;
+      }, () => { google.title = "Google 登录未配置或加载失败"; });
+      const login = async (viaGoogle: boolean) => {
+        if (submit.disabled) return;
+        google.disabled = submit.disabled = true;
         error.textContent = "正在登录…";
-        const attempt = firebaseLogin.login(server, email.value.trim(), password.value);
+        const attempt = viaGoogle ? firebaseLogin.google(server) : firebaseLogin.login(server, email.value.trim(), password.value);
         password.value = "";
         try {
           await attempt;
@@ -78,7 +86,13 @@ function loginDialog(server: string): Promise<FirebaseLoginResult | null> {
         } catch (reason) {
           error.textContent = (reason as Error).message;
           submit.disabled = false;
+          google.disabled = !ready;
         }
+      };
+      google.onclick = () => login(true);
+      form.onsubmit = event => {
+        event.preventDefault();
+        return login(false);
       };
     } else {
       form.onsubmit = event => { event.preventDefault(); paste.click(); };
