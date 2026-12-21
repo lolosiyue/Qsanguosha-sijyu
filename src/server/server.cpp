@@ -1876,7 +1876,7 @@ ServerStatusSnapshot Server::statusSnapshot() const
 	const QList<PlayerStatusSnapshot> playerItems = playerSnapshots();
 	snapshot.playerCount = playerItems.size();
 	foreach (const PlayerStatusSnapshot &player, playerItems) {
-		if (player.state == QLatin1String("online"))
+		if (player.state == QLatin1String("online") || player.state == QLatin1String("trust"))
 			++snapshot.onlineCount;
 		if (player.state == QLatin1String("robot"))
 			++snapshot.robotCount;
