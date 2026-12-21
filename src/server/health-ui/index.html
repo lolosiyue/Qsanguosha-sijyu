@@ -166,7 +166,7 @@
   <div class="plate">
     <div>
       <h1>Qsanguosha 伺服器狀態</h1>
-      <p class="sub">唯讀頁面，顯示健康檢查、伺服器摘要及房間。</p>
+      <p class="sub">唯讀</p>
     </div>
     <div class="actions">
       <div class="script-switch" role="group" aria-label="繁體 / 简体" data-no-convert><button type="button" data-script="hant" title="繁體中文">繁</button><button type="button" data-script="hans" title="简体中文">简</button></div>
@@ -175,8 +175,7 @@
         <dt>HTTP 回應</dt><dd id="http">&mdash;</dd>
       </dl>
       <div class="refresh-box">
-        <button type="button" id="refresh">刷新</button>
-        <span class="auto">每 10 秒自動刷新</span>
+        <button type="button" id="refresh" title="每 10 秒自動刷新">刷新</button>
       </div>
     </div>
   </div>
@@ -187,7 +186,7 @@
 
   <div class="sheet">
   <section class="panel" aria-labelledby="h-health">
-    <div class="panel-head"><h2 id="h-health">健康狀態</h2><span class="src">GET /health</span></div>
+    <div class="panel-head"><h2 id="h-health">健康狀態</h2></div>
     <p id="health-error" class="alert" role="alert" hidden></p>
     <div class="health">
       <p id="summary" class="summary unknown" aria-live="polite"><strong id="summary-title">檢查中&hellip;</strong><span class="detail" id="summary-detail">正在連接伺服器。</span></p>
@@ -203,31 +202,29 @@
   </section>
 
   <section class="panel" aria-labelledby="h-server">
-    <div class="panel-head"><h2 id="h-server">伺服器摘要</h2><span class="src">GET /status</span></div>
+    <div class="panel-head"><h2 id="h-server">伺服器摘要</h2></div>
     <p id="status-error" class="alert" role="alert" hidden></p>
     <dl class="stats">
-      <div class="stat"><dt>房間</dt><dd id="s-rooms">&hellip;</dd><dd class="hint">此伺服器已開啟的房間</dd></div>
-      <div class="stat"><dt>進行中對局</dt><dd id="s-games_running">&hellip;</dd><dd class="hint">正在對局的房間</dd></div>
+      <div class="stat"><dt>房間</dt><dd id="s-rooms">&hellip;</dd></div>
+      <div class="stat"><dt>進行中對局</dt><dd id="s-games_running">&hellip;</dd></div>
       <div class="stat"><dt>玩家</dt><dd id="s-players">&hellip;</dd><dd class="hint">房間內的所有玩家席位</dd></div>
       <div class="stat"><dt>在線</dt><dd id="s-online">&hellip;</dd><dd class="hint">已連線的真人玩家</dd></div>
       <div class="stat"><dt>電腦玩家</dt><dd id="s-robots">&hellip;</dd><dd class="hint">由電腦控制的席位</dd></div>
-      <div class="stat"><dt>運行時間</dt><dd id="s-uptime_ms" class="small">&hellip;</dd><dd class="hint">自伺服器啟動起</dd></div>
-      <div class="stat"><dt>遊戲模式</dt><dd id="s-game_mode" class="small">&hellip;</dd><dd class="hint">伺服器預設</dd></div>
+      <div class="stat"><dt>運行時間</dt><dd id="s-uptime_ms" class="small">&hellip;</dd></div>
+      <div class="stat"><dt>遊戲模式</dt><dd id="s-game_mode" class="small">&hellip;</dd></div>
     </dl>
   </section>
 
   <section class="panel" aria-labelledby="h-rooms">
     <div class="panel-head">
       <h2 id="h-rooms">房間<span id="rooms-count" class="count">&hellip;</span></h2>
-      <span id="rooms-breakdown" class="breakdown"></span>
-      <span class="src">GET /status/rooms</span>
     </div>
     <div class="table-wrap">
       <table>
         <caption class="sr">此伺服器的房間，按編號排序</caption>
         <thead><tr><th scope="col">編號</th><th scope="col">狀態</th><th scope="col">模式</th><th scope="col">玩家</th><th scope="col" class="num">運行時間</th></tr></thead>
         <tbody id="rooms-body">
-          <tr><td colspan="5" class="empty"><strong>正在載入房間&hellip;</strong><span>正在取得房間列表。</span></td></tr>
+          <tr><td colspan="5" class="empty"><strong>正在載入房間&hellip;</strong></td></tr>
         </tbody>
       </table>
     </div>
@@ -276,7 +273,6 @@
   var refreshEl = $('refresh');
   var roomsBodyEl = $('rooms-body');
   var roomsCountEl = $('rooms-count');
-  var roomsBreakdownEl = $('rooms-breakdown');
   var values = { live: null, ready: null, maintenance: null };
   var busy = false;
 
@@ -337,12 +333,12 @@
     });
   }
 
-  function describe(path, r, shape) {
+  function describe(r, shape) {
     switch (r.error) {
-      case 'network': return '網絡錯誤：無法連線至 GET ' + path + '。伺服器或健康檢查連接埠可能已停止運作。';
-      case 'http': return 'GET ' + path + ' 回傳非預期的狀態碼 HTTP ' + r.status + '。';
-      case 'json': return 'GET ' + path + ' 的回應並非有效的 JSON。';
-      default: return 'GET ' + path + ' 的回應格式有誤：' + shape;
+      case 'network': return '網絡錯誤：無法連線至伺服器。伺服器或健康檢查連接埠可能已停止運作。';
+      case 'http': return '伺服器回傳非預期的狀態碼 HTTP ' + r.status + '。';
+      case 'json': return '回應並非有效的 JSON。';
+      default: return '回應格式有誤：' + shape;
     }
   }
 
@@ -388,25 +384,26 @@
   function updateSummary(why) {
     var s;
     if (!FIELDS.every(function (f) { return typeof values[f] === 'boolean'; })) {
-      s = ['unknown', '狀態未知', why || '請參閱上方的錯誤訊息。'];
+      s = ['unknown', '狀態未知', why === undefined ? '請參閱上方的錯誤訊息。' : why];
     } else if (!values.live) {
       s = ['bad', '未運行', '伺服器程序未回報運行狀態。'];
     } else if (values.maintenance) {
-      s = ['maint', '維護', '伺服器正在運行，維護期間拒絕新玩家加入。'];
+      s = ['maint', '維護', ''];
     } else if (!values.ready) {
-      s = ['bad', '未就緒', '伺服器正在運行，暫未接受新玩家加入。'];
+      s = ['bad', '未就緒', ''];
     } else {
-      s = ['ok', '運作正常', '伺服器正在運行，並接受新玩家加入。'];
+      s = ['ok', '運作正常', ''];
     }
     summaryEl.className = 'summary ' + s[0];
     setText(summaryTitleEl, s[1]);
     setText(summaryDetailEl, s[2]);
+    summaryDetailEl.hidden = !s[2];
   }
 
   function renderHealth(r) {
     var ok = !r.error && validHealth(r.body);
     FIELDS.forEach(function (f) { setField(f, ok ? r.body[f] : null); });
-    showAlert(healthErrEl, ok ? '' : describe(HEALTH, r, 'live、ready 和 maintenance 欄位應為布林值。'));
+    showAlert(healthErrEl, ok ? '' : describe(r, 'live、ready 和 maintenance 欄位應為布林值。'));
     updateSummary();
   }
 
@@ -426,7 +423,7 @@
   function renderStatus(r) {
     if (r.error || !validStatus(r.body)) {
       clearStats();
-      showAlert(statusErrEl, describe(STATUS, r, '應包含整數計數、uptime_ms、game_mode 和 maintenance。'));
+      showAlert(statusErrEl, describe(r, '應包含整數計數、uptime_ms、game_mode 和 maintenance。'));
       return;
     }
     var b = r.body;
@@ -492,26 +489,21 @@
     return tr;
   }
 
-  function setRoomsHeader(count, breakdown) {
+  function setRoomsHeader(count) {
     setText(roomsCountEl, count);
-    setText(roomsBreakdownEl, breakdown);
   }
 
   function renderRooms(r) {
     if (r.error || !validRooms(r.body)) {
-      setRoomsHeader(DASH, '');
+      setRoomsHeader(DASH);
       replaceRows([messageRow('無法顯示房間列表',
-        describe(ROOMS, r, 'rooms 應為陣列，每個房間應包含 id、state、game_mode、players、capacity 和 uptime_ms。'), true)]);
+        describe(r, 'rooms 應為陣列，每個房間應包含 id、state、game_mode、players、capacity 和 uptime_ms。'), true)]);
       return;
     }
     var rooms = r.body.rooms.slice().sort(function (a, b) { return a.id - b.id; });
-    var tally = { playing: 0, waiting: 0, disposing: 0 };
-    rooms.forEach(function (room) { if (tally.hasOwnProperty(room.state)) tally[room.state]++; });
-    setRoomsHeader(String(rooms.length), rooms.length
-      ? tally.playing + ' 間進行中，' + tally.waiting + ' 間等待中，' + tally.disposing + ' 間清理中'
-      : '');
+    setRoomsHeader(String(rooms.length));
     replaceRows(rooms.length ? rooms.map(roomRow)
-      : [messageRow('目前沒有房間', '已連接伺服器，目前沒有房間。新房間會在下次刷新時顯示。')]);
+      : [messageRow('目前沒有房間')]);
   }
 
   // ---- whole page ----------------------------------------------------------
@@ -523,7 +515,7 @@
     showAlert(healthErrEl, '');
     showAlert(statusErrEl, '');
     clearStats();
-    setRoomsHeader(DASH, '');
+    setRoomsHeader(DASH);
     replaceRows([messageRow(roomsTitle, roomsDetail, true)]);
     updateSummary(why);
   }
@@ -540,19 +532,19 @@
     // Don't abort a slow request (the browser may be showing its sign-in
     // prompt), but stop showing the previous poll's data once it stalls.
     var stall = setTimeout(function () {
-      httpEl.textContent = '已等候 ' + (STALL_MS / 1000) + ' 秒，仍未回應';
+      httpEl.textContent = '仍未回應';
       renderBlank('伺服器已 ' + (STALL_MS / 1000) + ' 秒未有回應，仍在等候。'
         + '伺服器可能負荷過重，或瀏覽器正在提示你登入。',
-        '正在等候伺服器回應\u2026', '收到 GET ' + ROOMS + ' 的回應後便會顯示房間。', '正在等候伺服器回應。');
+        '正在等候伺服器回應\u2026', '', '');
     }, STALL_MS);
 
     Promise.all([get(HEALTH, [200, 503]), get(STATUS, [200]), get(ROOMS, [200])]).then(function (rs) {
       clearTimeout(stall);
       checkedEl.textContent = formatChecked(new Date());
-      httpEl.textContent = '健康狀態 ' + code(rs[0]) + '，伺服器摘要 ' + code(rs[1]) + '，房間 ' + code(rs[2]);
+      httpEl.textContent = code(rs[0]) + ' / ' + code(rs[1]) + ' / ' + code(rs[2]);
       if (rs.some(function (r) { return r.status === 401; })) {
         renderBlank('未獲授權（HTTP 401）。請重新載入此頁面，並使用健康檢查權杖作為密碼登入。',
-          '未獲授權', '請登入以查看房間列表。', '需要登入。');
+          '未獲授權', '', '');
         return;
       }
       showAlert(pageEl, '');
