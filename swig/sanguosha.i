@@ -1757,6 +1757,38 @@ static void qsgsCardNewPointerObj(lua_State *state, void *pointer,
     manager.bindWrapper(lua_touserdata(state, -1), token, owner != 0);
 }
 
+/* SWIG_TypeCheck() moves every hit to the front of the type's cast list.  That
+ * list is process-global while each RoomThread runs its own Lua state, so two
+ * rooms converting pointers at once corrupt it (crash, endless walk, or a valid
+ * object rejected).  Look the cast up without writing and hand SWIG a private
+ * one-entry list: the hit is already at the front, so nothing is moved and the
+ * shared lists stay immutable once the first Lua state has been initialised. */
+static int qsgsSharedConvertPtr(lua_State *state, int index, void **pointer,
+                                swig_type_info *type, int flags)
+{
+    const swig_lua_userdata *userdata = type && lua_isuserdata(state, index)
+            && !lua_islightuserdata(state, index)
+        ? static_cast<const swig_lua_userdata *>(lua_touserdata(state, index))
+        : nullptr;
+    if (!userdata)
+        return SWIG_Lua_ConvertPtr(state, index, pointer, type, flags);
+
+    swig_type_info view = *type;
+    swig_cast_info match;
+    view.cast = nullptr;
+    for (const swig_cast_info *cast = type->cast; cast; cast = cast->next) {
+        if (cast->type == userdata->type
+            || strcmp(cast->type->name, userdata->type->name) == 0) {
+            match = *cast;
+            match.next = nullptr;
+            match.prev = nullptr;
+            view.cast = &match;
+            break;
+        }
+    }
+    return SWIG_Lua_ConvertPtr(state, index, pointer, &view, flags);
+}
+
 static int qsgsCardConvertPtr(lua_State *state, int index, void **pointer,
                               swig_type_info *type, int flags)
 {
@@ -1773,7 +1805,7 @@ static int qsgsCardConvertPtr(lua_State *state, int index, void **pointer,
         *pointer = nullptr;
         return SWIG_ERROR;
     }
-    const int result = SWIG_Lua_ConvertPtr(state, index, pointer, type, flags);
+    const int result = qsgsSharedConvertPtr(state, index, pointer, type, flags);
     if (SWIG_IsOK(result) && pointer && *pointer) {
         Card *card = qsgsDynamicCard(*pointer, type);
         if (!card)
