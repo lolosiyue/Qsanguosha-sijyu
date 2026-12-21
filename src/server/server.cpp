@@ -2532,6 +2532,7 @@ void Server::processNewConnection(ClientSocket *socket)
 	ServerHelloPayload hello;
 	hello.gameVersion = Sanguosha->getVersionNumber();
 	hello.modName = Sanguosha->getMODName();
+    hello.firebaseAuthRequired = m_firebase != nullptr;
     hello.cardCount = Sanguosha->getCardCount();
     hello.rulesBundle = Sanguosha->rulesBundleIdentity();
     if (QSanRules::validate(hello.rulesBundle))

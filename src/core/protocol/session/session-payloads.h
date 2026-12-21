@@ -24,6 +24,7 @@ struct ServerHelloPayload
     int cardCount = 0;
     QJsonObject rulesBundle;
     QJsonObject rulesContent;
+    bool firebaseAuthRequired = false;
 
     QVariantMap toVariant() const;
     static bool parse(const QVariant &value, ServerHelloPayload *payload,

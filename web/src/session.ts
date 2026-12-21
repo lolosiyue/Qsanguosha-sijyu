@@ -105,7 +105,7 @@ function renew(current: Credentials): Promise<void> {
 export const firebaseLogin = {
   enabled: env?.VITE_FIREBASE_AUTH_ENABLED === "true" && !!apiKey && !!project && !!domain,
   project, domain, logout,
-  signedIn: () => !!credentials,
+  signedIn: (server?: string) => !!credentials && (!server || credentials.server === server),
   async login(server: string, email: string, password: string): Promise<void> {
     logout();
     if (!window.isSecureContext || !safeServer(server))
@@ -131,10 +131,13 @@ export type SessionPhase =
   | "finished"
   | "failed";
 
+export type FirebaseLoginResult = { firebaseIdToken: string } | { useFirebaseLogin: true };
+
 export interface SessionOptions {
   wsUrl: string;
   firebaseIdToken?: string;
   useFirebaseLogin?: boolean;
+  promptFirebaseLogin?: (server: string) => Promise<FirebaseLoginResult | null>;
   screenName: string;
   avatar: string;
   reconnect: boolean;
@@ -196,6 +199,7 @@ export class LiveSession {
   private rulesBundle: JsonObject | null = null;
   private rulesProvider: RulesProvider | null = null;
   private reopened = false;
+  private legacyHello = false;
   private startedAt = 0;
   private frameSink: FrameSink | null = null;
   private focusDeadline: number | null = null;
@@ -362,6 +366,24 @@ export class LiveSession {
     }).catch(error => {
       if (generation === this.generation)
         this.fail(error instanceof Error ? error.message : String(error));
+    });
+  }
+
+  private promptLogin(options: SessionOptions): void {
+    if (!safeServer(options.wsUrl)) throw new Error("Firebase 登录需要 WSS 或本机服务器。");
+    if (!options.promptFirebaseLogin) throw new Error("服务器要求 Firebase 登录。");
+    // Give the player unlimited input time. A fresh generation also resets
+    // native rules ingress so the probe Hello cannot reach the new session.
+    this.disconnect();
+    const generation = this.generation;
+    this.phase = "connecting";
+    this.notify();
+    void options.promptFirebaseLogin(options.wsUrl).then(result => {
+      if (this.generation !== generation) return;
+      if (!result) throw new Error("已取消登录。");
+      this.connect({ ...options, ...result, promptFirebaseLogin: undefined });
+    }).catch(error => {
+      if (this.generation === generation) this.fail((error as Error).message);
     });
   }
 
@@ -549,6 +571,12 @@ export class LiveSession {
           || message.source !== "lobby")
         throw new Error("first frame must be SERVER_HELLO");
       this.lastIncoming = incoming;
+      const required = message.payload.firebase_auth_required;
+      if (required !== undefined && typeof required !== "boolean")
+        throw new Error("invalid firebase_auth_required");
+      this.legacyHello = required === undefined;
+      if (required && !options.firebaseIdToken && !options.useFirebaseLogin)
+        return this.promptLogin(options);
       this.phase = "hello";
       this.state.setCardIdSpace(asNumber(message.payload.card_count));
       const generation = this.generation;
@@ -569,10 +597,10 @@ export class LiveSession {
           avatar: options.avatar,
           rules_bundle: identity
         };
-        if (options.useFirebaseLogin) {
+        if (required !== false && options.useFirebaseLogin) {
           signup.firebase_id_token = await firebaseLogin.token(options.wsUrl);
           if (generation !== this.generation || this.phase !== "hello") return;
-        } else if (options.firebaseIdToken) {
+        } else if (required !== false && options.firebaseIdToken) {
           signup.firebase_id_token = options.firebaseIdToken;
           delete options.firebaseIdToken;
         }
@@ -607,6 +635,9 @@ export class LiveSession {
       this.lastIncoming = incoming;
       if (!asBool(message.payload.accepted)) {
         const code = asString(message.payload.error_code);
+        if (this.legacyHello && code === "firebase_token_required" && !options.useFirebaseLogin
+            && options.promptFirebaseLogin)
+          return this.promptLogin(options);
         if (code === "firebase_subject_mismatch") throw new Error("请使用原账号重新连接。");
         if (code.startsWith("firebase_")) throw new Error("服务器未能验证登录凭证，请重新登录或联系管理员。");
         throw new Error(code || asString(message.payload.message));

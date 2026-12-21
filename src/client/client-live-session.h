@@ -52,8 +52,8 @@ public:
 
     using TokenCallback = std::function<void(QString)>;
     using TokenProvider = std::function<void(TokenCallback)>;
-    static void prepareFirebaseLogin(const QString &host, quint16 port, const QString &token,
-                                     TokenProvider provider = {});
+    using LoginPrompt = std::function<void(const QString &, std::function<void(TokenProvider)>)>;
+    static void setFirebaseLoginPrompt(LoginPrompt prompt);
     void connectToServer(const ClientLiveSessionOptions &options,
                          ClientSocket *injectedSocket = nullptr);
     void reconnect();
@@ -92,6 +92,8 @@ signals:
     void fatalError(int exitCode, const QString &code, const QString &message);
 
 private:
+    void detachSocket();
+    void promptFirebaseLogin();
     bool sendSignup(const QString &token, QString *error);
     void beginConnection(bool reconnectRequested, ClientSocket *injectedSocket = nullptr);
     bool consumeFrame(const QByteArray &frame, quint64 generation);
@@ -105,7 +107,9 @@ private:
     ClientCore *m_core = nullptr;
     QPointer<ClientSocket> m_socket;
     ClientLiveSessionOptions m_options;
-    QString m_firebaseIdToken;
+    bool m_legacyHello = false;
+    bool m_sendFirebaseToken = false;
+    bool m_canPrompt = false;
     TokenProvider m_tokenProvider;
     QSanProtocol::ProtocolCodecRouter m_router;
     QSanProtocol::ClientSessionController m_session;

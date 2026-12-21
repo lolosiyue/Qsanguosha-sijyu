@@ -219,7 +219,8 @@ QVariantMap ServerHelloPayload::toVariant() const
     QVariantMap result{{QStringLiteral("schema_version"), SchemaVersion},
             {QStringLiteral("game_version"), gameVersion},
             {QStringLiteral("mod_name"), modName},
-            {QStringLiteral("card_count"), cardCount}};
+            {QStringLiteral("card_count"), cardCount},
+            {QStringLiteral("firebase_auth_required"), firebaseAuthRequired}};
     if (!rulesBundle.isEmpty())
         result.insert(QStringLiteral("rules_bundle"), rulesBundle.toVariantMap());
     if (!rulesContent.isEmpty())
@@ -239,6 +240,8 @@ bool ServerHelloPayload::parse(const QVariant &value, ServerHelloPayload *payloa
                            QStringLiteral("ServerHelloPayload"), error)
         || !requiredString(object, QStringLiteral("mod_name"), &parsed.modName,
                            QStringLiteral("ServerHelloPayload"), error)
+        || !optionalBool(object, QStringLiteral("firebase_auth_required"), false,
+                         &parsed.firebaseAuthRequired, QStringLiteral("ServerHelloPayload"), error)
         || !requiredInt(object, QStringLiteral("card_count"), &parsed.cardCount,
                         QStringLiteral("ServerHelloPayload"), error)) {
         return false;

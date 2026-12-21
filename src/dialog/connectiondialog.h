@@ -24,7 +24,6 @@ public:
 private:
     Ui::ConnectionDialog *ui;
     FirebaseLoginDialog *login = nullptr;
-    QLineEdit *firebaseToken = nullptr;
     MainWindowServerList *mwServerList;
     void setPreferredWidth(int width);
 

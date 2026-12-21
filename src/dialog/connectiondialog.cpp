@@ -50,34 +50,18 @@ ConnectionDialog::ConnectionDialog(QWidget *parent)
     fields->setRowWrapPolicy(QFormLayout::WrapLongRows);
     fields->addRow(ui->nameLabel, ui->nameLineEdit);
     fields->addRow(ui->hostLabel, ui->hostComboBox);
-    firebaseToken = new QLineEdit(this);
-    firebaseToken->setEchoMode(QLineEdit::Password);
-    firebaseToken->setMaxLength(16384);
-    firebaseToken->setPlaceholderText(tr("Optional, local tunnel only"));
-    if (FirebaseLoginDialog::enabled()) {
-        login = new FirebaseLoginDialog(this);
-        auto *button = new QPushButton(QStringLiteral("登录"), this);
-        fields->addRow(QStringLiteral("Firebase"), button);
-        auto logout = [this, button] {
-            login->logout();
-            button->setText(QStringLiteral("登录"));
-            firebaseToken->setEnabled(true);
-            ClientLiveSession::prepareFirebaseLogin({}, 0, {});
-        };
-        connect(ui->hostComboBox, &QComboBox::currentTextChanged, this, logout);
-        connect(button, &QPushButton::clicked, this, [this, button, logout] {
-            if (login->signedIn())
-                return logout();
-            if (login->exec() == QDialog::Accepted) {
-                firebaseToken->clear();
-                firebaseToken->setEnabled(false);
-                button->setText(QStringLiteral("已登录 · 退出登录"));
-            }
-        });
-    }
-    fields->addRow(tr("Firebase ID token"), firebaseToken);
-    connect(ui->hostComboBox, &QComboBox::currentTextChanged, firebaseToken, &QLineEdit::clear);
-    connect(this, &QDialog::rejected, firebaseToken, &QLineEdit::clear);
+    login = new FirebaseLoginDialog(this);
+    auto *logout = new QPushButton(QStringLiteral("退出登录"), this);
+    logout->hide();
+    fields->addRow(logout);
+    connect(logout, &QPushButton::clicked, login, &FirebaseLoginDialog::logout);
+    connect(ui->hostComboBox, &QComboBox::currentTextChanged, login, &FirebaseLoginDialog::logout);
+    connect(ui->hostComboBox, &QComboBox::currentTextChanged, logout, &QWidget::hide);
+    connect(logout, &QPushButton::clicked, logout, &QWidget::hide);
+    connect(login, &QDialog::finished, logout, [this, logout] {
+        logout->setVisible(login->signedIn());
+    });
+    ClientLiveSession::setFirebaseLoginPrompt(login->prompt());
     auto *body = new QVBoxLayout(ui->groupBox);
     body->addLayout(fields);
     body->addWidget(ui->avatarLabel);
@@ -145,22 +129,6 @@ void ConnectionDialog::on_connectButton_clicked()
         return;
     }
 
-#if !defined(QSAN_XP_LEGACY)
-    const QString token = firebaseToken->text().trimmed();
-    const QString address = ui->hostComboBox->currentText();
-    const QString host = address.section(':', 0, 0);
-    const quint16 port = address.contains(':') ? address.section(':', 1).toUShort()
-        : Config.value("ServerPort", "9527").toString().toUShort();
-    const bool authenticated = login && login->signedIn();
-    if ((authenticated || !token.isEmpty()) && ((host != "127.0.0.1" && host != "localhost") || !port)) {
-        QMessageBox::warning(this, tr("Firebase login"),
-            QStringLiteral("请使用 127.0.0.1 或 localhost 连接本机服务器或加密隧道。"));
-        return;
-    }
-    ClientLiveSession::prepareFirebaseLogin(host, port, token,
-        authenticated ? login->provider() : ClientLiveSession::TokenProvider{});
-    firebaseToken->clear();
-#endif
     Config.UserName = username;
     Config.HostAddress = ui->hostComboBox->lineEdit()->text();
 

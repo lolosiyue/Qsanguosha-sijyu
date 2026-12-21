@@ -30,18 +30,38 @@ public:
         font.setPixelSize(20);
         title->setFont(font);
         form->addRow(title);
-        auto *identity = new QLabel(project() + " · " + domain());
-        identity->setTextFormat(Qt::PlainText);
-        identity->setWordWrap(true);
-        form->addRow(identity);
-        form->addRow(QStringLiteral("邮箱"), &email);
-        form->addRow(QStringLiteral("密码"), &password);
-        password.setEchoMode(QLineEdit::Password);
+        form->addRow(&destination);
+        if (enabled()) {
+            auto *identity = new QLabel(project() + " · " + domain());
+            identity->setTextFormat(Qt::PlainText);
+            identity->setWordWrap(true);
+            form->addRow(identity);
+            form->addRow(QStringLiteral("邮箱"), &email);
+            form->addRow(QStringLiteral("密码"), &password);
+            password.setEchoMode(QLineEdit::Password);
+            submit.setText(QStringLiteral("登录"));
+            form->addRow(&submit);
+        }
+        manual.setEchoMode(QLineEdit::Password);
+        manual.setMaxLength(16384);
+        form->addRow(QStringLiteral("Firebase ID token"), &manual);
+        auto *paste = new QPushButton(QStringLiteral("使用手动凭证"));
+        form->addRow(paste);
         form->addRow(&status);
-        submit.setText(QStringLiteral("登录"));
-        form->addRow(&submit);
+        connect(paste, &QPushButton::clicked, this, [this] {
+            const auto token = manual.text().trimmed();
+            if (token.isEmpty()) {
+                status.setText(QStringLiteral("请粘贴 ID token。"));
+                return;
+            }
+            password.clear();
+            accept();
+        });
         setMinimumWidth(350);
-        submit.setDefault(true);
+        if (enabled())
+            submit.setDefault(true);
+        else
+            paste->setDefault(true);
         timer.setSingleShot(true);
         connect(&timer, &QTimer::timeout, this, [this] { refresh(); });
         connect(&submit, &QPushButton::clicked, this, [this] {
@@ -56,7 +76,37 @@ public:
             password.clear();
             post(false, QJsonDocument(body).toJson(QJsonDocument::Compact));
         });
-        connect(this, &QDialog::rejected, this, [this] { logout(); });
+        connect(this, &QDialog::finished, this, [this](int result) {
+            auto done = std::exchange(onLogin, {});
+            if (result != Accepted)
+                logout();
+            const auto token = manual.text().trimmed();
+            manual.clear();
+            if (!done) return;
+            if (signedIn())
+                done(provider());
+            else if (!token.isEmpty()) {
+                logout();
+                done([token](ClientLiveSession::TokenCallback send) { send(token); });
+            } else
+                done({});
+        });
+    }
+
+    ClientLiveSession::LoginPrompt prompt()
+    {
+        QPointer<FirebaseLoginDialog> self(this);
+        return [self](const QString &endpoint, std::function<void(ClientLiveSession::TokenProvider)> done) {
+            if (!self || self->onLogin)
+                return done({});
+            if (self->signedIn() && self->server == endpoint)
+                return done(self->provider());
+            self->logout();
+            self->server = endpoint;
+            self->destination.setText(QStringLiteral("登录凭证将发送至 ") + endpoint);
+            self->onLogin = std::move(done);
+            self->open();
+        };
     }
 
     static QString project() { return qEnvironmentVariable("QSAN_FIREBASE_PROJECT_ID").trimmed(); }
@@ -83,6 +133,7 @@ public:
         refreshToken.clear();
         email.clear();
         password.clear();
+        manual.clear();
         status.clear();
         submit.setEnabled(true);
         ++epoch;
@@ -166,7 +217,10 @@ private:
         });
     }
 
-    QLineEdit email, password;
+    std::function<void(ClientLiveSession::TokenProvider)> onLogin;
+    QString server;
+    QLabel destination;
+    QLineEdit email, password, manual;
     QLabel status;
     QPushButton submit;
     QNetworkAccessManager network;
