@@ -7,6 +7,7 @@
 #include "protocol/protocol-runtime.h"
 #include "protocol/session/client-session-controller.h"
 
+#include <functional>
 #include <QHash>
 #include <QList>
 #include <QObject>
@@ -49,7 +50,10 @@ class ClientLiveSession final : public QObject
 public:
     explicit ClientLiveSession(ClientCore *core, QObject *parent = nullptr);
 
-    static void prepareFirebaseLogin(const QString &host, quint16 port, const QString &token);
+    using TokenCallback = std::function<void(QString)>;
+    using TokenProvider = std::function<void(TokenCallback)>;
+    static void prepareFirebaseLogin(const QString &host, quint16 port, const QString &token,
+                                     TokenProvider provider = {});
     void connectToServer(const ClientLiveSessionOptions &options,
                          ClientSocket *injectedSocket = nullptr);
     void reconnect();
@@ -88,6 +92,7 @@ signals:
     void fatalError(int exitCode, const QString &code, const QString &message);
 
 private:
+    bool sendSignup(const QString &token, QString *error);
     void beginConnection(bool reconnectRequested, ClientSocket *injectedSocket = nullptr);
     bool consumeFrame(const QByteArray &frame, quint64 generation);
     bool dispatchMessage(const QSanProtocol::ProtocolMessage &message);
@@ -101,6 +106,7 @@ private:
     QPointer<ClientSocket> m_socket;
     ClientLiveSessionOptions m_options;
     QString m_firebaseIdToken;
+    TokenProvider m_tokenProvider;
     QSanProtocol::ProtocolCodecRouter m_router;
     QSanProtocol::ClientSessionController m_session;
     QTimer m_phaseTimer;

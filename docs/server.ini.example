@@ -12,9 +12,28 @@ GameMode=10p
 BindAddress=any-ipv4
 ; Optional player login. Set both values in a private local overlay.
 ; Requires Qt HTTPS, OpenSSL 3 headers at build time and libcrypto 3 at runtime.
-; Players copy a fresh currentUser.getIdToken(true) result from the operator's
-; Firebase sign-in page into the connection form. Use WSS or a local encrypted
-; tunnel to 127.0.0.1 for native TCP. Never enable QSAN_PROTOCOL_DEBUG_SENSITIVE.
+; Enable Email/Password in Firebase Authentication and provision player accounts.
+; The server never distributes client settings. Configure each client separately.
+; Desktop launch environment (not server.ini):
+;   QSAN_FIREBASE_AUTH_ENABLED=true
+;   QSAN_FIREBASE_API_KEY=<Firebase Web API key>
+;   QSAN_FIREBASE_PROJECT_ID=<same project as FirebaseProjectId>
+;   QSAN_FIREBASE_AUTH_DOMAIN=<project-id>.firebaseapp.com
+; Web build environment (set in deployment shell before npm run build):
+;   VITE_FIREBASE_AUTH_ENABLED=true
+;   VITE_FIREBASE_API_KEY=<Firebase Web API key>
+;   VITE_FIREBASE_PROJECT_ID=<same project as FirebaseProjectId>
+;   VITE_FIREBASE_AUTH_DOMAIN=<project-id>.firebaseapp.com
+; Missing fields or a flag other than true hide built-in login. Web build values
+; are public. Never supply a service account key. Project and domain identify
+; the deployment on screen. The API key selects the project for Google REST.
+; Serve over HTTPS and allow connect-src to https://identitytoolkit.googleapis.com
+; and https://securetoken.googleapis.com plus the trusted game WSS endpoint.
+; Native TCP requires localhost or 127.0.0.1 (use an encrypted tunnel remotely).
+; Sign in, then join. ID and refresh tokens stay in memory until logout, server
+; address edit or exit/reload. Logout clears local credentials only. As fallback,
+; paste a fresh currentUser.getIdToken(true) manually and replace it on expiry.
+; Never enable QSAN_PROTOCOL_DEBUG_SENSITIVE.
 ; Signup v2 adds optional firebase_id_token. With auth off v1/v2 need no token.
 ; With auth on, reconnect requires the same name and Firebase UID.
 FirebaseAuthEnabled=false

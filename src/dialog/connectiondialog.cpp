@@ -3,6 +3,7 @@
 #include "settings.h"
 #if !defined(QSAN_XP_LEGACY)
 #include "client-live-session.h"
+#include "firebase-login-dialog.h"
 #endif
 #include "engine.h"
 #include "detector.h"
@@ -53,6 +54,27 @@ ConnectionDialog::ConnectionDialog(QWidget *parent)
     firebaseToken->setEchoMode(QLineEdit::Password);
     firebaseToken->setMaxLength(16384);
     firebaseToken->setPlaceholderText(tr("Optional, local tunnel only"));
+    if (FirebaseLoginDialog::enabled()) {
+        login = new FirebaseLoginDialog(this);
+        auto *button = new QPushButton(QStringLiteral("登录"), this);
+        fields->addRow(QStringLiteral("Firebase"), button);
+        auto logout = [this, button] {
+            login->logout();
+            button->setText(QStringLiteral("登录"));
+            firebaseToken->setEnabled(true);
+            ClientLiveSession::prepareFirebaseLogin({}, 0, {});
+        };
+        connect(ui->hostComboBox, &QComboBox::currentTextChanged, this, logout);
+        connect(button, &QPushButton::clicked, this, [this, button, logout] {
+            if (login->signedIn())
+                return logout();
+            if (login->exec() == QDialog::Accepted) {
+                firebaseToken->clear();
+                firebaseToken->setEnabled(false);
+                button->setText(QStringLiteral("已登录 · 退出登录"));
+            }
+        });
+    }
     fields->addRow(tr("Firebase ID token"), firebaseToken);
     connect(ui->hostComboBox, &QComboBox::currentTextChanged, firebaseToken, &QLineEdit::clear);
     connect(this, &QDialog::rejected, firebaseToken, &QLineEdit::clear);
@@ -129,12 +151,14 @@ void ConnectionDialog::on_connectButton_clicked()
     const QString host = address.section(':', 0, 0);
     const quint16 port = address.contains(':') ? address.section(':', 1).toUShort()
         : Config.value("ServerPort", "9527").toString().toUShort();
-    if (!token.isEmpty() && ((host != "127.0.0.1" && host != "localhost") || !port)) {
+    const bool authenticated = login && login->signedIn();
+    if ((authenticated || !token.isEmpty()) && ((host != "127.0.0.1" && host != "localhost") || !port)) {
         QMessageBox::warning(this, tr("Firebase login"),
-            tr("Use 127.0.0.1 or localhost with a local server or encrypted tunnel."));
+            QStringLiteral("请使用 127.0.0.1 或 localhost 连接本机服务器或加密隧道。"));
         return;
     }
-    ClientLiveSession::prepareFirebaseLogin(host, port, token);
+    ClientLiveSession::prepareFirebaseLogin(host, port, token,
+        authenticated ? login->provider() : ClientLiveSession::TokenProvider{});
     firebaseToken->clear();
 #endif
     Config.UserName = username;

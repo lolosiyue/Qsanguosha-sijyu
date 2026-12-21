@@ -2,7 +2,7 @@ import { assetImg, generalFaceUrls } from "./assets";
 import { drawQr } from "./qr";
 import { tr } from "./i18n";
 import { asBool, asNumber, asString } from "./protocol";
-import { defaultWsUrl, roomShareUrl } from "./session";
+import { defaultWsUrl, firebaseLogin, roomShareUrl } from "./session";
 import { el } from "./ui-dom";
 import type { UiBind } from "./ui-types";
 
@@ -35,6 +35,50 @@ export function connectProgressText({ session, rules }: UiBind): string {
   return `${text} · 已用 ${elapsed} 秒`;
 }
 
+function loginDialog(server: string, update: () => void): void {
+  const dialog = el("dialog", { class: "firebase-login", "aria-label": "Firebase 登录" });
+  const form = el("form", { class: "form" });
+  const email = el("input", { type: "email", required: "", autocomplete: "username", autofocus: "" });
+  const password = el("input", { type: "password", required: "", autocomplete: "off" });
+  const error = el("div", { class: "error", role: "alert" });
+  const submit = el("button", { type: "submit", class: "primary" }, ["登录"]);
+  const cancel = el("button", { type: "button" }, ["取消"]);
+  const cancelLogin = () => { firebaseLogin.logout(); dialog.close(); };
+  cancel.onclick = cancelLogin;
+  dialog.oncancel = cancelLogin;
+  form.append(
+    el("h2", {}, ["Firebase 登录"]),
+    el("small", {}, [firebaseLogin.project + " · " + firebaseLogin.domain]),
+    el("label", { class: "field" }, ["邮箱", email]),
+    el("label", { class: "field" }, ["密码", password]),
+    el("small", {}, ["登录凭证将发送至 " + server + "，请确认服务器可信。"]),
+    error, submit, cancel
+  );
+  form.onsubmit = async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    error.textContent = "正在登录…";
+    const attempt = firebaseLogin.login(server, email.value.trim(), password.value);
+    password.value = "";
+    try {
+      await attempt;
+      if (!dialog.open) return;
+      update();
+      dialog.close();
+    } catch (reason) {
+      error.textContent = (reason as Error).message;
+      submit.disabled = false;
+    }
+  };
+  dialog.onclose = () => {
+    form.reset();
+    dialog.remove();
+  };
+  dialog.append(form);
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 export function connectForm(bind: UiBind): HTMLElement {
   const { session, ui, route } = bind;
   const form = el("form", { class: "form connect-form", "aria-labelledby": "connect-heading" });
@@ -63,6 +107,22 @@ export function connectForm(bind: UiBind): HTMLElement {
     el("label", { class: "check-field" }, [reconnect, "重新接回既有席位"]),
     submit
   );
+  if (firebaseLogin.enabled) {
+    const login = el("button", { type: "button" });
+    const update = () => {
+      token.value = "";
+      token.disabled = firebaseLogin.signedIn();
+      login.textContent = token.disabled ? "已登录 · 退出登录" : "使用 Firebase 登录";
+    };
+    const logout = () => { firebaseLogin.logout(); update(); };
+    ws.addEventListener("input", logout);
+    login.onclick = () => {
+      if (firebaseLogin.signedIn()) logout();
+      else loginDialog(ws.value.trim() || defaultWsUrl(), update);
+    };
+    update();
+    token.closest("label")!.before(login);
+  }
   if (session.phase === "connecting")
     form.append(el("p", { class: "status connect-progress" }, [connectProgressText(bind)]));
   if (session.error)
@@ -84,11 +144,13 @@ export function connectForm(bind: UiBind): HTMLElement {
     session.connect({
       wsUrl: ui.ws,
       firebaseIdToken: token.value.trim(),
+      useFirebaseLogin: firebaseLogin.signedIn(),
       screenName: ui.name,
       avatar: ui.avatar,
       reconnect: ui.reconnect,
       roomId: route.roomId
     });
+    token.value = "";
   });
   return form;
 }

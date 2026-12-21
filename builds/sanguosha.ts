@@ -8303,6 +8303,10 @@ Waiting for %1 to respond</source>
 <context>
     <name>ReplayerControlBar</name>
     <message>
+        <source>This turn&apos;s takeover snapshot could not be loaded.</source>
+        <translation>无法载入这一回合的接管快照。</translation>
+    </message>
+    <message>
         <source>Perspective</source>
         <translation>視角</translation>
     </message>
@@ -8766,10 +8770,6 @@ diagnostics.json：%3
         <location filename="../src/ui/room-replay-controller.cpp" line="594"/>
         <source>Save replay record</source>
         <translation>保存录像</translation>
-    </message>
-    <message>
-        <source>This turn&apos;s takeover snapshot could not be loaded.</source>
-        <translation>无法载入这一回合的接管快照。</translation>
     </message>
 </context>
 <context>

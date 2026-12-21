@@ -17,11 +17,12 @@ using namespace QSanProtocol;
 namespace {
 
 // The GUI creates its session after the dialog closes. Keep credentials
-// out of Config and consume them only on the next matching native connection.
+// out of Config and restrict them to the selected native endpoint.
 struct PendingLogin {
     QString host;
     quint16 port = 0;
     QString token;
+    ClientLiveSession::TokenProvider provider;
 };
 thread_local PendingLogin pendingLogin;
 
@@ -40,18 +41,23 @@ ClientLiveSession::ClientLiveSession(ClientCore *core, QObject *parent)
     m_phaseTimer.setSingleShot(true);
 }
 
-void ClientLiveSession::prepareFirebaseLogin(const QString &host, quint16 port, const QString &token)
+void ClientLiveSession::prepareFirebaseLogin(const QString &host, quint16 port, const QString &token,
+                                             TokenProvider provider)
 {
-    pendingLogin = {host, port, token};
+    pendingLogin = {host, port, token, std::move(provider)};
 }
 
 void ClientLiveSession::connectToServer(const ClientLiveSessionOptions &options,
                                         ClientSocket *injectedSocket)
 {
     m_firebaseIdToken.clear();
-    if (!injectedSocket && options.host == pendingLogin.host && options.port == pendingLogin.port)
+    m_tokenProvider = {};
+    if (!injectedSocket && options.host == pendingLogin.host && options.port == pendingLogin.port) {
         m_firebaseIdToken = pendingLogin.token;
-    pendingLogin = {};
+        m_tokenProvider = pendingLogin.provider;
+    }
+    // Manual tokens are one-shot. A new client may resume the same endpoint.
+    pendingLogin.token.clear();
     m_options = options;
     beginConnection(options.reconnectRequested, injectedSocket);
 }
@@ -226,6 +232,12 @@ bool ClientLiveSession::consumeFrame(const QByteArray &frame, quint64 generation
                 // Start a fresh connection when the server has no seat to restore.
                 beginConnection(false);
                 return true;
+            }
+            if (reply.errorCode.startsWith(QStringLiteral("firebase_"))) {
+                fail(5, reply.errorCode, reply.errorCode == QStringLiteral("firebase_subject_mismatch")
+                    ? QStringLiteral("请使用原账号重新连接。")
+                    : QStringLiteral("服务器未能验证登录凭证，请重新登录或联系管理员。"));
+                return false;
             }
             fail(5, reply.errorCode.isEmpty() ? QStringLiteral("signup_rejected") : reply.errorCode,
                  reply.message);
@@ -416,11 +428,32 @@ bool ClientLiveSession::dispatchMessage(const ProtocolMessage &message)
 
 bool ClientLiveSession::requestSignup(QString *error)
 {
+    if (!m_tokenProvider)
+        return sendSignup(m_firebaseIdToken, error);
+
+    const auto generation = m_session.generation();
+    QPointer<ClientLiveSession> self(this);
+    m_tokenProvider([self, generation](const QString &token) {
+        if (!self || self->m_shuttingDown || self->m_failureEmitted
+            || generation != self->m_session.generation() || !self->m_socket
+            || !self->m_socket->isConnected())
+            return;
+        QString detail;
+        if (token.isEmpty())
+            self->fail(5, QStringLiteral("firebase_refresh"), QStringLiteral("登录已失效，请重新登录。"));
+        else if (!self->sendSignup(token, &detail))
+            self->fail(5, QStringLiteral("signup_send"), detail);
+    });
+    return true;
+}
+
+bool ClientLiveSession::sendSignup(const QString &token, QString *error)
+{
     SignupRequestPayload signup;
     signup.reconnectRequested = m_reconnectAttempt;
     signup.screenName = m_options.screenName;
     signup.avatar = m_options.avatar;
-    signup.firebaseIdToken = m_firebaseIdToken;
+    signup.firebaseIdToken = token;
     // Only a sealed identity is admission metadata. The desktop Engine's
     // error stub is omitted so native TCP keeps legacy signup; WebSocket
     // still fails closed because that transport requires a bundle.
@@ -564,7 +597,7 @@ bool ClientLiveSession::writeFrame(const ProtocolMessage &message, QString *erro
     if (m_socket == nullptr || !m_socket->isConnected())
         return reject(error, QStringLiteral("socket write failed"));
     m_socket->send(frame);
-    if (message.command == S_COMMAND_SIGNUP && !m_firebaseIdToken.isEmpty()) {
+    if (message.command == S_COMMAND_SIGNUP) {
         auto redacted = message;
         auto payload = message.payload.toMap();
         payload.remove(QStringLiteral("firebase_id_token"));
