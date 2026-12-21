@@ -49,6 +49,6 @@ private:
     std::atomic_bool m_cancel{false};
     qint64 m_offset = 0;
     int m_redirects = 0;
-    bool m_download = false, m_headers = false;
+    bool m_githubCatalog = false, m_download = false, m_headers = false;
 };
 #endif

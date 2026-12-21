@@ -1551,6 +1551,12 @@ if(QSAN_BUILD_GUI)
         target_sources(${QSAN_GUI_TARGET} PRIVATE
             src/dialog/package-manager-dialog.cpp src/dialog/package-manager-dialog.h
             src/dialog/update-dialog.cpp src/dialog/update-dialog.h
+        )
+    endif()
+    if(NOT QSAN_BUILD_XP_LEGACY AND NOT EMSCRIPTEN)
+        target_sources(${QSAN_GUI_TARGET} PRIVATE
+            src/core/auto-update.cpp src/core/auto-update.h
+            src/core/auto-update-linux.h src/core/auto-update-windows.h
             src/core/update-catalog.cpp src/core/update-catalog.h
             src/core/update-transfer.cpp src/core/update-transfer.h)
         add_custom_target(qsan_update_build_identity

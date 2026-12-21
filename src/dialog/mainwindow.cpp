@@ -43,6 +43,9 @@
 #include "replay-takeover-validation.h"
 // Automated-test diagnostics and the --asset-root forwarding both use QSanRuntimePaths, not just the XP legacy path.
 #include "runtime-paths.h"
+#if !defined(QSAN_XP_LEGACY) && !defined(Q_OS_WASM)
+#include "auto-update.h"
+#endif
 #if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
 #include "package-manager-dialog.h"
 #include "update-dialog.h"
@@ -479,6 +482,12 @@ MainWindow::MainWindow(QWidget *parent)
 	}
 
 	systray = nullptr;
+#if QSAN_ENABLE_QML && !defined(QSAN_XP_LEGACY) && !defined(Q_OS_WASM)
+	QSanUpdates::startAutomaticUpdate(this, QSanRuntimePaths::userDataRoot(), [this] {
+		return pageStack->currentWidget() == homePageWidget && !server
+			&& !QApplication::activeModalWidget();
+	});
+#endif
 }
 
 void MainWindow::setupHomePage()

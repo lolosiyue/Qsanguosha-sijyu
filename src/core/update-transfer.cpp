@@ -78,6 +78,7 @@ void UpdateTransfer::fail(const QString &message, bool discardPartial) {
 }
 void UpdateTransfer::catalog(const QUrl &url) {
     if (busy()) return;
+    m_githubCatalog = url.host() == QStringLiteral("api.github.com");
     m_download = false; m_cancel = false; m_bytes.clear(); m_redirects = 0;
     request(url);
 }
@@ -124,6 +125,12 @@ void UpdateTransfer::download(const QSanUpdates::Entry &entry, const QString &us
 }
 void UpdateTransfer::request(const QUrl &url) {
     if (!QSanUpdates::safeHttps(url)) { fail(tr("Update endpoints and redirects must use HTTPS without credentials.")); return; }
+    if (m_redirects && ((!m_download && m_githubCatalog && url.host() != QStringLiteral("api.github.com"))
+        || (m_download && !m_entry.material && url.host() != QStringLiteral("github.com")
+            && url.host() != QStringLiteral("release-assets.githubusercontent.com")
+            && url.host() != QStringLiteral("objects.githubusercontent.com")))) {
+        fail(tr("Unexpected GitHub redirect.")); return;
+    }
     QNetworkRequest req(url);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setRawHeader("User-Agent", "QSanguosha-CheckUpdates/1");
