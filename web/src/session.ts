@@ -29,6 +29,7 @@ export type SessionPhase =
 
 export interface SessionOptions {
   wsUrl: string;
+  firebaseIdToken?: string;
   screenName: string;
   avatar: string;
   reconnect: boolean;
@@ -250,6 +251,12 @@ export class LiveSession {
       if (generation !== this.generation) return;
       if (identity !== null && !isRulesIdentity(identity)) throw new Error("rules_identity_invalid");
       this.rulesBundle = identity;
+      if (options.firebaseIdToken) {
+        const url = new URL(options.wsUrl);
+        if (url.protocol !== "wss:" && !(url.protocol === "ws:"
+            && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
+          throw new Error("Firebase login requires WSS or localhost");
+      }
       this.openSocket(options);
     }).catch(error => {
       if (generation === this.generation)
@@ -406,7 +413,12 @@ export class LiveSession {
     this.sending = true;
     try {
       this.socket.send(frame);
-      this.observeFrame(true, frame);
+      if (message.command === Command.SIGNUP && message.payload.firebase_id_token) {
+        delete message.payload.firebase_id_token;
+        this.observeFrame(true, encodeMessage(message));
+      } else {
+        this.observeFrame(true, frame);
+      }
     } finally {
       this.sending = false;
       this.flushTransport();
@@ -456,6 +468,10 @@ export class LiveSession {
           avatar: options.avatar,
           rules_bundle: identity
         };
+        if (options.firebaseIdToken) {
+          signup.firebase_id_token = options.firebaseIdToken;
+          delete options.firebaseIdToken;
+        }
         if (options.roomId !== undefined)
           signup.room_id = options.roomId;
         this.signupId = nextId(this.outgoing);

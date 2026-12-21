@@ -269,6 +269,8 @@ QVariantMap SignupRequestPayload::toVariant() const
         object.insert(QStringLiteral("room_id"), roomId);
     if (hasRulesBundle)
         object.insert(QStringLiteral("rules_bundle"), rulesBundle.toVariantMap());
+    if (!firebaseIdToken.isEmpty())
+        object.insert(QStringLiteral("firebase_id_token"), firebaseIdToken);
     if (hasMaxPlayers)
         object.insert(QStringLiteral("max_players"), maxPlayers);
     return object;
@@ -289,6 +291,13 @@ bool SignupRequestPayload::parse(const QVariant &value, SignupRequestPayload *pa
         return fail(error, QStringLiteral("SignupRequestPayload schema_version must be integral 1 or 2"));
     }
     SignupRequestPayload parsed;
+    const QVariant token = object.value(QStringLiteral("firebase_id_token"));
+    if (token.isValid()) {
+        if (schemaVersion != 2 || token.userType() != QMetaType::QString
+            || token.toString().size() > 16384)
+            return fail(error, QStringLiteral("Invalid schema 2 firebase_id_token"));
+        parsed.firebaseIdToken = token.toString();
+    }
     parsed.hasRulesBundle = object.contains(QStringLiteral("rules_bundle"));
     if (parsed.hasRulesBundle) {
         if (object.value(QStringLiteral("rules_bundle")).userType() != QMetaType::QVariantMap)

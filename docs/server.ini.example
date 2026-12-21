@@ -10,6 +10,15 @@
 ServerName=QSanguosha Linux Server
 GameMode=10p
 BindAddress=any-ipv4
+; Optional player login. Set both values in a private local overlay.
+; Requires Qt HTTPS, OpenSSL 3 headers at build time and libcrypto 3 at runtime.
+; Players copy a fresh currentUser.getIdToken(true) result from the operator's
+; Firebase sign-in page into the connection form. Use WSS or a local encrypted
+; tunnel to 127.0.0.1 for native TCP. Never enable QSAN_PROTOCOL_DEBUG_SENSITIVE.
+; Signup v2 adds optional firebase_id_token. With auth off v1/v2 need no token.
+; With auth on, reconnect requires the same name and Firebase UID.
+FirebaseAuthEnabled=false
+FirebaseProjectId=
 ServerPort=9527
 WebSocketPort=9528
 ; Set HealthPort (for example 9530) and a shared HealthToken to enable HTTP health.

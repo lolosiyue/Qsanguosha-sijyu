@@ -153,6 +153,8 @@ const QList<SettingSpec> &settingSpecs()
         stringListSetting("AllowedIP"),
         booleanSetting("AllowListEnabled", false),
         booleanSetting("MaintenanceMode", false),
+        booleanSetting("FirebaseAuthEnabled", false),
+        stringSetting("FirebaseProjectId"),
         stringListSetting("ForbidPackages"),
         stringSetting("LuaPackages"),
         booleanSetting("OfficialServer", false),

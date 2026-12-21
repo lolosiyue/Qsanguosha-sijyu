@@ -16,6 +16,15 @@ using namespace QSanProtocol;
 
 namespace {
 
+// The GUI creates its session after the dialog closes. Keep credentials
+// out of Config and consume them only on the next matching native connection.
+struct PendingLogin {
+    QString host;
+    quint16 port = 0;
+    QString token;
+};
+thread_local PendingLogin pendingLogin;
+
 bool reject(QString *error, const QString &detail)
 {
     if (error != nullptr)
@@ -31,9 +40,18 @@ ClientLiveSession::ClientLiveSession(ClientCore *core, QObject *parent)
     m_phaseTimer.setSingleShot(true);
 }
 
+void ClientLiveSession::prepareFirebaseLogin(const QString &host, quint16 port, const QString &token)
+{
+    pendingLogin = {host, port, token};
+}
+
 void ClientLiveSession::connectToServer(const ClientLiveSessionOptions &options,
                                         ClientSocket *injectedSocket)
 {
+    m_firebaseIdToken.clear();
+    if (!injectedSocket && options.host == pendingLogin.host && options.port == pendingLogin.port)
+        m_firebaseIdToken = pendingLogin.token;
+    pendingLogin = {};
     m_options = options;
     beginConnection(options.reconnectRequested, injectedSocket);
 }
@@ -402,6 +420,7 @@ bool ClientLiveSession::requestSignup(QString *error)
     signup.reconnectRequested = m_reconnectAttempt;
     signup.screenName = m_options.screenName;
     signup.avatar = m_options.avatar;
+    signup.firebaseIdToken = m_firebaseIdToken;
     // Only a sealed identity is admission metadata. The desktop Engine's
     // error stub is omitted so native TCP keeps legacy signup; WebSocket
     // still fails closed because that transport requires a bundle.
@@ -545,7 +564,15 @@ bool ClientLiveSession::writeFrame(const ProtocolMessage &message, QString *erro
     if (m_socket == nullptr || !m_socket->isConnected())
         return reject(error, QStringLiteral("socket write failed"));
     m_socket->send(frame);
-    emit protocolMessageSent(message);
+    if (message.command == S_COMMAND_SIGNUP && !m_firebaseIdToken.isEmpty()) {
+        auto redacted = message;
+        auto payload = message.payload.toMap();
+        payload.remove(QStringLiteral("firebase_id_token"));
+        redacted.payload = payload;
+        emit protocolMessageSent(redacted);
+    } else {
+        emit protocolMessageSent(message);
+    }
     return true;
 }
 

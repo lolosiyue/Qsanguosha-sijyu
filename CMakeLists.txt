@@ -478,6 +478,8 @@ add_library(qsanguosha_engine STATIC
     src/core/wrapped-card.h
     src/server/server.cpp
     src/server/server-core.h
+    src/server/firebase-id-token-verify.cpp
+    src/server/firebase-id-token-verify.h
     src/server/server-connection-context.cpp
     src/server/server-connection-context.h
     src/server/external-agent-json.cpp

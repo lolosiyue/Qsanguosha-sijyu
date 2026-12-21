@@ -41,6 +41,8 @@ export function connectForm(bind: UiBind): HTMLElement {
   const name = el("input", { id: "connect-name", "data-focus-key": "connect-name", value: ui.name, placeholder: "例如：赵云", autocomplete: "nickname" });
   const avatar = el("input", { id: "connect-avatar", "data-focus-key": "connect-avatar", value: ui.avatar, placeholder: "例如：caocao", autocomplete: "off" });
   const ws = el("input", { id: "connect-ws", "data-focus-key": "connect-ws", value: ui.ws, placeholder: "ws://host:9528", inputmode: "url", autocomplete: "url", "aria-describedby": "connect-ws-help" });
+  const token = el("input", { type: "password", autocomplete: "off", placeholder: "选填，仅用于可信服务器" });
+  ws.addEventListener("input", () => { token.value = ""; });
   const reconnect = el("input", { id: "connect-reconnect", "data-focus-key": "connect-reconnect", type: "checkbox" });
   reconnect.checked = ui.reconnect;
   name.addEventListener("input", () => { ui.name = name.value; });
@@ -57,6 +59,7 @@ export function connectForm(bind: UiBind): HTMLElement {
     el("label", { class: "field" }, ["昵称", name, el("small", {}, ["其他玩家会看见的名称。"])]),
     el("label", { class: "field" }, ["头像代号", avatar, el("small", {}, ["使用现有武将美术代号，例如 caocao。"])]),
     el("label", { class: "field" }, ["WebSocket 地址", ws, el("small", { id: "connect-ws-help" }, ["服务器提供的连接地址，通常以 ws:// 开头。"])]),
+    el("label", { class: "field" }, ["Firebase ID token", token, el("small", {}, ["从运营者的登录页获取，仅限 WSS 或本机。"])]),
     el("label", { class: "check-field" }, [reconnect, "重新接回既有席位"]),
     submit
   );
@@ -80,6 +83,7 @@ export function connectForm(bind: UiBind): HTMLElement {
     localStorage.setItem("qsan-avatar", ui.avatar);
     session.connect({
       wsUrl: ui.ws,
+      firebaseIdToken: token.value.trim(),
       screenName: ui.name,
       avatar: ui.avatar,
       reconnect: ui.reconnect,

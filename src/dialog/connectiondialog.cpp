@@ -1,6 +1,9 @@
 #include "connectiondialog.h"
 #include "ui_connectiondialog.h"
 #include "settings.h"
+#if !defined(QSAN_XP_LEGACY)
+#include "client-live-session.h"
+#endif
 #include "engine.h"
 #include "detector.h"
 #include "skin-bank.h"
@@ -46,6 +49,13 @@ ConnectionDialog::ConnectionDialog(QWidget *parent)
     fields->setRowWrapPolicy(QFormLayout::WrapLongRows);
     fields->addRow(ui->nameLabel, ui->nameLineEdit);
     fields->addRow(ui->hostLabel, ui->hostComboBox);
+    firebaseToken = new QLineEdit(this);
+    firebaseToken->setEchoMode(QLineEdit::Password);
+    firebaseToken->setMaxLength(16384);
+    firebaseToken->setPlaceholderText(tr("Optional, local tunnel only"));
+    fields->addRow(tr("Firebase ID token"), firebaseToken);
+    connect(ui->hostComboBox, &QComboBox::currentTextChanged, firebaseToken, &QLineEdit::clear);
+    connect(this, &QDialog::rejected, firebaseToken, &QLineEdit::clear);
     auto *body = new QVBoxLayout(ui->groupBox);
     body->addLayout(fields);
     body->addWidget(ui->avatarLabel);
@@ -113,6 +123,20 @@ void ConnectionDialog::on_connectButton_clicked()
         return;
     }
 
+#if !defined(QSAN_XP_LEGACY)
+    const QString token = firebaseToken->text().trimmed();
+    const QString address = ui->hostComboBox->currentText();
+    const QString host = address.section(':', 0, 0);
+    const quint16 port = address.contains(':') ? address.section(':', 1).toUShort()
+        : Config.value("ServerPort", "9527").toString().toUShort();
+    if (!token.isEmpty() && ((host != "127.0.0.1" && host != "localhost") || !port)) {
+        QMessageBox::warning(this, tr("Firebase login"),
+            tr("Use 127.0.0.1 or localhost with a local server or encrypted tunnel."));
+        return;
+    }
+    ClientLiveSession::prepareFirebaseLogin(host, port, token);
+    firebaseToken->clear();
+#endif
     Config.UserName = username;
     Config.HostAddress = ui->hostComboBox->lineEdit()->text();
 

@@ -43,6 +43,7 @@ struct SignupRequestPayload
     // Optional frontend admission cap; zero or omitted means unlimited.
     bool hasMaxPlayers = false;
     int maxPlayers = 0;
+    QString firebaseIdToken;
 
     QVariantMap toVariant() const;
     static bool parse(const QVariant &value, SignupRequestPayload *payload,

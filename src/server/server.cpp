@@ -6,6 +6,7 @@
 #include "protocol/rules-bundle-identity.h"
 #include "rules-bundle-exporter.h"
 #include "settings.h"
+#include "firebase-id-token-verify.h"
 #include "room.h"
 #include "game-session-controller.h"
 #include "game-snapshot-service.h"
@@ -1805,6 +1806,8 @@ Server::Server(QObject *parent, const GameSessionConfig &initialSessionConfig,
     if (qApp) qApp->setProperty("restrictedRewindLabRequested", QVariant());
     if (m_restrictedRewindLab) qInfo("Restricted rewind profile explicitly enabled for this server (native AI 02p)");
 	m_uptimeTimer.start();
+	if (Config.value("FirebaseAuthEnabled", false).toBool())
+		m_firebase = new FirebaseIdTokenVerifier(Config.value("FirebaseProjectId").toString().trimmed(), this);
 	m_maintenanceMode = Config.value("MaintenanceMode", false).toBool();
 	connect(this, SIGNAL(server_message(QString)), this, SIGNAL(logMessage(QString)));
 	if (injectedSocket != nullptr) {
@@ -2564,8 +2567,19 @@ void Server::processRequest(const QByteArray &request)
 		return;
 	}
 	socket->disconnect(this, SLOT(processRequest(QByteArray)));
-	socket->timerSignup.stop();
-	finalizeSignup(context, signup, requestId);
+	if (!m_firebase || !accessPolicy().accepts(socket->peerAddress())) {
+		finalizeSignup(context, signup, requestId, {}, {});
+		return;
+	}
+	const QString token = signup.firebaseIdToken;
+	signup.firebaseIdToken.clear();
+	m_firebase->verify(token, context, [this, context, signup, requestId](QString subject, QString error) {
+		ClientSocket *socket = context->socket();
+		if (!socket || m_connectionContexts.value(socket) != context || m_shuttingDown
+			|| !socket->timerSignup.isActive() || !socket->isConnected())
+			return;
+		finalizeSignup(context, signup, requestId, subject, error);
+	});
 }
 
 void Server::rejectConnection(ServerConnectionContext *context,
@@ -2593,11 +2607,13 @@ void Server::rejectConnection(ServerConnectionContext *context,
 }
 
 void Server::finalizeSignup(ServerConnectionContext *context,
-	const SignupRequestPayload &signup, quint64 requestId)
+	const SignupRequestPayload &signup, quint64 requestId,
+	const QString &subject, const QString &authError)
 {
 	if (context == nullptr || context->socket() == nullptr)
 		return;
 	ClientSocket *socket = context->socket();
+	socket->timerSignup.stop();
 	auto rejectSignup = [this, context, requestId](const QString &code,
 		const QString &message) {
 		SignupReplyPayload reply;
@@ -2612,6 +2628,12 @@ void Server::finalizeSignup(ServerConnectionContext *context,
     // The policy may have changed between hello and signup (including reconnect).
     if (!accessPolicy().accepts(socket->peerAddress())) {
         rejectSignup(QStringLiteral("access_denied"), QStringLiteral("Connection refused by server access policy"));
+        return;
+    }
+
+    if (m_firebase && (subject.isEmpty() || !authError.isEmpty())) {
+        const QString code = authError.isEmpty() ? QStringLiteral("firebase_token_invalid") : authError;
+        rejectSignup(code, QStringLiteral("Firebase login failed (%1)").arg(code));
         return;
     }
 
@@ -2640,6 +2662,11 @@ void Server::finalizeSignup(ServerConnectionContext *context,
 		foreach (QString objname, name2objname.values(signup.screenName)) {
 			ServerPlayer *player = players.value(objname,nullptr);
 			if (player) {
+				if (m_firebase && m_firebaseSubjects.value(player) != subject) {
+					rejectSignup(QStringLiteral("firebase_subject_mismatch"),
+								 QStringLiteral("Firebase account does not own this seat"));
+					return;
+				}
 				has = true;
 				QString state = player->getState();
 				if (auto *lab = player->getRoom()->restrictedRewind()) {
@@ -2743,6 +2770,12 @@ void Server::finalizeSignup(ServerConnectionContext *context,
 	}
 
 	ServerPlayer *player = target->addSocket(socket);
+	if (m_firebase) {
+		m_firebaseSubjects.insert(player, subject);
+		connect(player, &QObject::destroyed, this, [this, player]() {
+			m_firebaseSubjects.remove(player);
+		});
+	}
 	// Claim the name for the lobby right away: name2objname is only written
 	// when the game starts, so until then nothing else would reject a duplicate.
 	m_lobbyScreenNames.insert(socket, signup.screenName);

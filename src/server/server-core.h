@@ -114,9 +114,11 @@ private:
     void scheduleDisposeRoom(Room *room);
     void waitForDisposingRooms();
     bool disposingRoomStillRunning() const;
+    class FirebaseIdTokenVerifier *m_firebase = nullptr;
+    QHash<ServerPlayer *, QString> m_firebaseSubjects;
     void finalizeSignup(ServerConnectionContext *context,
                         const QSanProtocol::SignupRequestPayload &signup,
-                        quint64 requestId);
+                        quint64 requestId, const QString &subject, const QString &authError);
     void rejectConnection(ServerConnectionContext *context,
                           const QString &code, const QString &detail);
     // name2objname only fills up when a game starts, so it cannot answer for

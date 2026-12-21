@@ -49,6 +49,7 @@ class ClientLiveSession final : public QObject
 public:
     explicit ClientLiveSession(ClientCore *core, QObject *parent = nullptr);
 
+    static void prepareFirebaseLogin(const QString &host, quint16 port, const QString &token);
     void connectToServer(const ClientLiveSessionOptions &options,
                          ClientSocket *injectedSocket = nullptr);
     void reconnect();
@@ -99,6 +100,7 @@ private:
     ClientCore *m_core = nullptr;
     QPointer<ClientSocket> m_socket;
     ClientLiveSessionOptions m_options;
+    QString m_firebaseIdToken;
     QSanProtocol::ProtocolCodecRouter m_router;
     QSanProtocol::ClientSessionController m_session;
     QTimer m_phaseTimer;
