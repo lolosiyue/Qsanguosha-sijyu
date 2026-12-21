@@ -34,6 +34,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/resource/icon/sgs.icns")
 endif()
 
 if(qsan_ios)
+    set_target_properties(${QSAN_GUI_TARGET} PROPERTIES
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ios/Info.plist"
+    )
     # Official Qt iOS kits ship FFmpeg as xcframeworks. The arm64 simulator kit
     # built from source may omit FFmpeg; link a slice only when it is present.
     set(qsan_ffmpeg_root "${QT_PREFIX}/lib/ffmpeg")

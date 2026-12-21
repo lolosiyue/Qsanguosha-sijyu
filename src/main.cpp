@@ -814,7 +814,11 @@ int main(int argc, char *argv[]) {
 
             MainWindow *main_window = new MainWindow;
             Sanguosha->setParent(main_window);
+#ifdef Q_OS_IOS
+            main_window->showFullScreen();
+#else
             main_window->show();
+#endif
 
 #ifdef AUDIO_SUPPORT
             Audio::init();
@@ -903,7 +907,11 @@ int main(int argc, char *argv[]) {
     if (bootSplash)
         bootSplash->cover(main_window);
 #endif
+#ifdef Q_OS_IOS
+    main_window->showFullScreen();
+#else
     main_window->show();
+#endif
 
 #ifdef Q_OS_UNIX
     // Only touch Qt on the GUI thread. closeEvent may run a nested event loop.
