@@ -195,13 +195,12 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
  <div class="plate">
   <div>
    <h1>Qsanguosha 伺服器管理</h1>
-   <p class="sub">在本機修改伺服器的啟動設定，重啟後生效。</p>
   </div>
   <div class="top-right">
    <div class="script-switch" role="group" aria-label="繁體 / 简体" data-no-convert><button type="button" data-script="hant" title="繁體中文">繁</button><button type="button" data-script="hans" title="简体中文">简</button></div>
    <div class="who" id="who" hidden>
     <span class="user">管理員 <b id="who-name" data-no-convert></b></span>
-    <span class="sess" id="sess" title="會話由登入起計固定 30 分鐘，不會延長">會話剩 <b id="sess-left">--:--</b></span>
+    <span class="sess" id="sess">會話剩 <b id="sess-left">--:--</b></span>
     <button class="btn" id="logout" type="button">登出</button>
    </div>
   </div>
@@ -215,15 +214,13 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
 
  <section class="panel login" id="view-login" hidden>
   <h2 class="group">管理員登入</h2>
-  <p class="caption">使用伺服器本機設定的管理員帳號。本頁與唯讀狀態頁（/health/ui）分開，HealthToken 不適用。</p>
   <form id="login-form" novalidate>
    <label>帳號<input id="login-user" name="username" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="64" required></label>
-   <label>密碼<input id="login-pass" name="password" type="password" autocomplete="current-password" required></label>
+   <label>密碼<input id="login-pass" name="password" type="password" autocomplete="current-password" required title="密碼只隨本次登入請求送出，頁面不會保存。"></label>
    <button class="btn primary" id="login-btn" type="submit">登入</button>
   </form>
   <!-- Below the button: showing an error must not move the fields the user is about to click. -->
   <p class="note" id="login-msg" role="alert" hidden></p>
-  <p class="fine">會話由登入起計固定 30 分鐘，操作不會延長。密碼只隨本次登入請求送出，頁面不會保存。</p>
  </section>
 
  <section id="view-app" hidden>
@@ -231,15 +228,14 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
    <div class="group-row">
     <h2 class="group">啟動設定</h2>
     <div class="ph-r">
-     <span class="rev" title="設定快照版本（不含任何秘密）">版本 <code id="rev">—</code></span>
+     <span class="rev">版本 <code id="rev">—</code></span>
      <button class="btn" id="reload" type="button">重新讀取</button>
     </div>
    </div>
-   <p class="caption">每次只改一項，經確認後寫入本機 QSettings，<b>下次重啟伺服器後生效</b>。本頁不會重啟伺服器，亦不影響現有房間。</p>
+   <p class="caption">每次只改一項，經確認後寫入本機 QSettings，<b>下次重啟伺服器後生效</b>，亦不影響現有房間。</p>
    <div id="banners"></div>
    <div class="rows" id="rows"></div>
   </section>
-  <p class="foot">第一版只提供登入、登出及六項允許設定。重啟、踢人、關房、封 IP 等操作不在本頁。</p>
  </section>
 </main>
 
@@ -249,12 +245,11 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
   <p class="note warn" id="cf-conflict" hidden><b>設定已被其他操作更改。</b>以下為重新讀取後的最新值，請再次確認。</p>
   <dl class="cf-dl">
    <dt>設定</dt><dd id="cf-key"></dd>
-   <dt>目前生效值</dt><dd id="cf-eff"></dd>
-   <dt>已保存值</dt><dd id="cf-per"></dd>
+   <dt id="cf-eff-dt">目前生效值</dt><dd id="cf-eff"></dd>
+   <dt id="cf-per-dt">已保存值</dt><dd id="cf-per"></dd>
    <dt>下次啟動值</dt><dd id="cf-next"></dd>
    <dt>將保存新值</dt><dd class="new" id="cf-new"></dd>
   </dl>
-  <p class="note info">寫入本機 QSettings，重啟後生效。目前運行中的伺服器及房間不受影響。</p>
  </div>
  <div class="cf-a">
   <button class="btn" id="cf-cancel" type="button">取消</button>
@@ -271,12 +266,12 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
   'use strict';
 
   var SPEC = [
-    { key: 'ServerName', label: '伺服器名稱', type: 'str', rule: '1–64 個字元，須含非空白字元，不可含控制字元；原樣保存。' },
-    { key: 'OperationTimeout', label: '出牌時限', type: 'int', min: 5, max: 60, unit: '秒', rule: '5–60 秒。開啟「出牌不限時」時遊戲不使用此值，但仍保留。' },
+    { key: 'ServerName', label: '伺服器名稱', type: 'str', rule: '' },
+    { key: 'OperationTimeout', label: '出牌時限', type: 'int', min: 5, max: 60, unit: '秒', rule: '' },
     { key: 'OperationNoLimit', label: '出牌不限時', type: 'bool', rule: '開啟後忽略出牌時限；不會連帶修改出牌時限。' },
-    { key: 'CountDownSeconds', label: '倒數秒數', type: 'int', min: 0, max: 10, unit: '秒', rule: '0–10 秒。' },
-    { key: 'NullificationCountDown', label: '無懈可擊倒數', type: 'int', min: 5, max: 15, unit: '秒', rule: '5–15 秒。' },
-    { key: 'RandomSeat', label: '隨機座位', type: 'bool', rule: '開或關。' }
+    { key: 'CountDownSeconds', label: '倒數秒數', type: 'int', min: 0, max: 10, unit: '秒', rule: '' },
+    { key: 'NullificationCountDown', label: '無懈可擊倒數', type: 'int', min: 5, max: 15, unit: '秒', rule: '' },
+    { key: 'RandomSeat', label: '隨機座位', type: 'bool', rule: '' }
   ];
   var BY = {};
   SPEC.forEach(function (s) { BY[s.key] = s; });
@@ -288,25 +283,25 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
     store_unwritable: ['本機設定檔不可寫', '伺服器無法寫入正常 QSettings 儲存。請檢查檔案權限，然後按「重新讀取」。']
   };
   var ERR = {
-    invalid_request: '請求格式有誤（invalid_request）。',
-    unexpected_query: '網址含不允許的查詢參數（unexpected_query）。',
+    invalid_request: '請求格式有誤。',
+    unexpected_query: '網址含不允許的查詢參數。',
     invalid_credentials: '帳號或密碼錯誤。',
     session_required: '會話已失效，請重新登入。',
-    origin_denied: '來源檢查失敗（origin_denied）。請以伺服器設定的本機地址及管理埠開啟本頁。',
-    csrf_failed: '安全驗證失敗（csrf_failed）。',
-    forbidden_key: '此設定鍵禁止經管理頁修改（forbidden_key）。',
-    route_not_found: '管理服務找不到此路徑（route_not_found）。',
-    method_not_allowed: '管理服務不接受此操作（method_not_allowed）。',
-    confirmation_mismatch: '確認內容與提交值不符（confirmation_mismatch）。',
-    revision_conflict: '設定已被其他操作更改（revision_conflict）。',
-    setting_overridden: '此設定已改由命令列或 overlay 控制（setting_overridden）。',
-    body_too_large: '請求內容過大（body_too_large）。',
-    unsupported_media_type: '請求格式不受支援（unsupported_media_type）。',
-    unknown_key: '管理服務不認識此設定鍵（unknown_key）。',
-    invalid_type: '值的型別不正確（invalid_type）。',
-    invalid_value: '值超出允許範圍或格式不符（invalid_value）。',
+    origin_denied: '來源檢查失敗。請以伺服器設定的本機地址及管理埠開啟本頁。',
+    csrf_failed: '安全驗證失敗。',
+    forbidden_key: '此設定鍵禁止經管理頁修改。',
+    route_not_found: '管理服務找不到此路徑。',
+    method_not_allowed: '管理服務不接受此操作。',
+    confirmation_mismatch: '確認內容與提交值不符。',
+    revision_conflict: '設定已被其他操作更改。',
+    setting_overridden: '此設定已改由命令列或 overlay 控制。',
+    body_too_large: '請求內容過大。',
+    unsupported_media_type: '請求格式不受支援。',
+    unknown_key: '管理服務不認識此設定鍵。',
+    invalid_type: '值的型別不正確。',
+    invalid_value: '值超出允許範圍或格式不符。',
     login_rate_limited: '登入嘗試過多，已暫時封鎖。',
-    persistence_unavailable: '伺服器未能可靠寫入或核實本機設定（persistence_unavailable）。'
+    persistence_unavailable: '伺服器未能可靠寫入或核實本機設定。'
   };
 
   // Session state lives only in this closure: never written to storage, cookies (HttpOnly, server-managed) or logs.
@@ -324,7 +319,7 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
   function mmss(s) { var m = Math.floor(s / 60); s = s % 60; return m + ':' + (s < 10 ? '0' : '') + s; }
   function errText(r) {
     if (r.status === 0) return '未能連線管理服務。';
-    return ERR[r.code] || ('未預期回覆（HTTP ' + r.status + (r.code ? '，' + r.code : '') + '）。');
+    return ERR[r.code] || ('未預期回覆（HTTP ' + r.status + '）。');
   }
   // A setting value for display, as a list of parts for put(). Stored strings are user data:
   // { raw } parts become data-no-convert spans, so the 繁/简 switch never rewrites them and
@@ -379,11 +374,12 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
     ['boot', 'login', 'app'].forEach(function (v) { $('view-' + v).hidden = v !== view; });
     $('who').hidden = view !== 'app';
   }
-  function globalErr(text) { var g = $('global-err'); g.textContent = text || ''; g.hidden = !text; }
-  function loginMsg(text, kind) {
+  function globalErr(text, code) { var g = $('global-err'); g.textContent = text || ''; g.dataset.code = code || ''; g.hidden = !text; }
+  function loginMsg(text, kind, code) {
     var m = $('login-msg');
     m.textContent = text || '';
     m.className = 'note ' + (kind || 'bad');
+    m.dataset.code = code || '';
     m.hidden = !text;
   }
   // Confirm a write where it happened: the row message sits under the row's buttons, so it only
@@ -407,11 +403,11 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
     $('rev').textContent = '—';
     $('who-name').textContent = '';
   }
-  function toLogin(text, kind) {
+  function toLogin(text, kind, code) {
     clearSession();
     globalErr(null);
     $('login-pass').value = '';
-    loginMsg(text, kind);
+    loginMsg(text, kind, code);
     show('login');
     syncLoginBtn();
   }
@@ -449,7 +445,7 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
     api('GET', '/admin/session').then(function (r) {
       if (r.status === 200 && acceptSession(r.data)) return enterApp();
       if (r.status === 401) return toLogin(null);
-      toLogin(r.status === 0 ? '未能連線管理服務。請確認伺服器已啟用管理埠，然後重新載入本頁。' : errText(r), 'bad');
+      toLogin(r.status === 0 ? '未能連線管理服務。請確認伺服器已啟用管理埠，然後重新載入本頁。' : errText(r), 'bad', r.code);
     });
   }
 
@@ -493,9 +489,9 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
         startRateLimit(s > 0 ? s : 300);
         return;
       }
-      if (r.code === 'invalid_credentials') loginMsg('帳號或密碼錯誤。同一電腦 5 分鐘內失敗 5 次會暫時封鎖登入 5 分鐘。', 'bad');
+      if (r.code === 'invalid_credentials') loginMsg('帳號或密碼錯誤。同一電腦 5 分鐘內失敗 5 次會暫時封鎖登入 5 分鐘。', 'bad', r.code);
       else if (r.status === 201) loginMsg('登入回覆格式異常，請重新載入本頁。', 'bad');
-      else loginMsg(r.status === 0 ? '未能連線管理服務，請稍後再試。' : errText(r), 'bad');
+      else loginMsg(r.status === 0 ? '未能連線管理服務，請稍後再試。' : errText(r), 'bad', r.code);
       $('login-pass').focus();
     });
   }
@@ -511,10 +507,10 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
       if (r.status === 401) return toLogin('會話已失效，已返回登入頁。', 'warn');
       if (r.code === 'csrf_failed') {
         return refreshCsrf().then(function (ok) {
-          if (ok) globalErr('登出失敗：安全驗證失敗（csrf_failed）。已重新載入會話，請再按一次「登出」。');
+          if (ok) globalErr('登出失敗：安全驗證失敗。已重新載入會話，請再按一次「登出」。', r.code);
         });
       }
-      globalErr(r.status === 0 ? '登出結果未知（連線中斷）。請再按「登出」；如仍無法連線，會話會於到期時自動失效。' : '登出失敗：' + errText(r));
+      globalErr(r.status === 0 ? '登出結果未知（連線中斷）。請再按「登出」；如仍無法連線，會話會於到期時自動失效。' : '登出失敗：' + errText(r), r.code);
     });
   }
 
@@ -522,7 +518,7 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
     return api('GET', '/admin/session').then(function (r) {
       if (r.status === 200 && acceptSession(r.data)) return true;
       if (r.status === 401) { sessionLost(); return false; }
-      globalErr('未能重新載入會話：' + errText(r));
+      globalErr('未能重新載入會話：' + errText(r), r.code);
       return false;
     });
   }
@@ -546,7 +542,7 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
       $('reload').disabled = false;
       if (r.status === 401) { sessionLost(); return false; }
       if (r.status !== 200 || !validSnap(r.data)) {
-        globalErr('未能讀取設定：' + (r.status === 0 ? '連線中斷。' : errText(r)) + ' 請按「重新讀取」。');
+        globalErr('未能讀取設定：' + (r.status === 0 ? '連線中斷。' : errText(r)) + ' 請按「重新讀取」。', r.code);
         renderBanners(); renderAll();
         return false;
       }
@@ -637,11 +633,12 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
 
     var head = el('div', 'r-head');
     head.appendChild(el('h3', null, sp.label));
-    head.appendChild(el('span', 'key', key));
+    var keyEl = el('span', 'key', key);
+    keyEl.hidden = true;
+    head.appendChild(keyEl);
     // Status is a short sentence under the name, not a badge.
-    if (ok && s.pendingRestart) head.appendChild(el('p', 'state warn', '已保存，待重啟'));
     if (ok && !s.writable) head.appendChild(el('p', 'state lock', '本頁唯讀'));
-    head.appendChild(el('p', 'rule', sp.rule));
+    if (sp.rule) head.appendChild(el('p', 'rule', sp.rule));
     row.appendChild(head);
 
     if (!ok) {
@@ -653,9 +650,13 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
 
     var vals = el('dl', 'vals');
     var src = s.effectiveSource;
-    vals.appendChild(valCell('eff', '目前生效', fmtV(sp, s.effectiveValue), '來源：' + (SRC[src] || String(src)), src));
-    vals.appendChild(valCell('per', '已保存（QSettings）', s.persistedValue === null ? ['（未保存）'] : fmtV(sp, s.persistedValue)));
-    vals.appendChild(valCell('next' + (s.pendingRestart ? ' diff' : ''), '下次啟動', fmtV(sp, s.nextStartValue), s.pendingRestart ? '重啟後生效' : '與生效值相同'));
+    var effCell = valCell('eff', '目前生效', fmtV(sp, s.effectiveValue), '來源：' + (SRC[src] || String(src)), src);
+    vals.appendChild(effCell);
+    var allSame = same(s.effectiveValue, s.persistedValue) && same(s.effectiveValue, s.nextStartValue);
+    if (!allSame || s.pendingRestart) {
+      vals.appendChild(valCell('per', '已保存', s.persistedValue === null ? ['（未保存）'] : fmtV(sp, s.persistedValue)));
+      vals.appendChild(valCell('next' + (s.pendingRestart ? ' diff' : ''), '下次啟動', fmtV(sp, s.nextStartValue)));
+    }
     var body = el('div', 'r-body');
     body.appendChild(vals);
     row.appendChild(body);
@@ -664,8 +665,8 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
     if (!s.writable) {
       var b = BLOCK[s.blockReason] || ['目前不可修改', '原因：' + String(s.blockReason) + '。'];
       var lb = el('div', 'lockbox');
+      lb.title = b[1];
       lb.appendChild(el('b', null, b[0]));
-      lb.appendChild(document.createTextNode(b[1]));
       edit.appendChild(lb);
     } else {
       edit.appendChild(buildField(sp));
@@ -693,6 +694,7 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
     if (m) {
       var p = put(el('p', 'note rmsg ' + m.k), m.t);
       p.setAttribute('role', 'status');
+      if (m.c) p.dataset.code = m.c;
       row.appendChild(p);
     }
     return row;
@@ -745,7 +747,7 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
       vm.textContent = (key in st.draft ? '' : '目前下次啟動值不在本頁可提交範圍（只作顯示，未有修改）。') + p.e;
       vm.classList.add('bad');
     } else if (same(p.v, s.nextStartValue)) {
-      vm.textContent = '與下次啟動值相同，無需寫入。';
+      vm.textContent = key in st.draft ? '與下次啟動值相同，無需寫入。' : '';
     } else {
       put(vm, ['將由 ', fmtV(sp, s.nextStartValue), ' 改為 ', fmtV(sp, p.v), '。']);
       enable = true;
@@ -781,6 +783,9 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
     put($('cf-per'), s.persistedValue === null ? '（未保存）' : fmtV(sp, s.persistedValue));
     put($('cf-next'), fmtV(sp, s.nextStartValue));
     put($('cf-new'), fmtV(sp, value));
+    var sameEff = same(s.effectiveValue, value), samePer = same(s.persistedValue, value);
+    $('cf-eff-dt').hidden = sameEff; $('cf-eff').hidden = sameEff;
+    $('cf-per-dt').hidden = samePer; $('cf-per').hidden = samePer;
     $('cf-conflict').hidden = !conflict;
     $('cf-ok').disabled = false;
     $('cf-cancel').disabled = false;
@@ -824,11 +829,18 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
         st.rev = d.revision;
         st.set[key] = d.setting;
         delete st.draft[key];
-        var lead = sp.label + (!d.changed ? '：無變更。' : d.setting.pendingRestart ? '：已寫入，重啟後生效。' : '：已寫入，已改回目前生效值。'), t;
-        if (!d.changed) t = '值與已保存值相同，未有改動（版本不變）。';
-        else if (d.setting.pendingRestart) t = ['已寫入本機 QSettings：下次啟動值為 ', fmtV(sp, d.setting.nextStartValue), '，重啟伺服器後生效。'];
-        else t = '已寫入本機 QSettings：下次啟動值與目前生效值相同，已清除待重啟。';
-        st.msg[key] = { k: 'ok', t: [{ b: lead }, ' ', t] };
+        var lead, t;
+        if (!d.changed) {
+          lead = sp.label + '：無變更，值與已保存值相同（版本不變）。';
+          t = [{ b: lead }];
+        } else if (d.setting.pendingRestart) {
+          lead = sp.label + '：已寫入，重啟後生效。';
+          t = [{ b: sp.label + '：已寫入，下次啟動值為 ' }, fmtV(sp, d.setting.nextStartValue), { b: '，重啟後生效。' }];
+        } else {
+          lead = sp.label + '：已寫入，已改回目前生效值。';
+          t = [{ b: sp.label + '：已寫入，已改回目前生效值 ' }, fmtV(sp, d.setting.nextStartValue), { b: '。' }];
+        }
+        st.msg[key] = { k: 'ok', t: t };
         $('rev').textContent = st.rev.length > 14 ? st.rev.slice(0, 12) + '…' : st.rev;
         $('rev').title = st.rev;
         rerenderRow(key);
@@ -846,15 +858,15 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
     if (r.status === 401) return sessionLost();
     if (r.code === 'revision_conflict') return onConflict(p);
     if (r.code === 'setting_overridden' || r.code === 'confirmation_mismatch') {
-      st.msg[key] = { k: 'bad', t: errText(r) + ' 未有寫入，已重新讀取最新設定。' };
+      st.msg[key] = { k: 'bad', c: r.code, t: errText(r) + ' 未有寫入，已重新讀取最新設定。' };
       return loadSettings();
     }
     if (r.code === 'csrf_failed') {
-      st.msg[key] = { k: 'bad', t: '安全驗證失敗（csrf_failed），未有寫入。已重新載入會話，請重新檢視並確認。' };
+      st.msg[key] = { k: 'bad', c: r.code, t: '安全驗證失敗，未有寫入。已重新載入會話，請重新檢視並確認。' };
       rerenderRow(key);
       return refreshCsrf();
     }
-    st.msg[key] = { k: 'bad', t: errText(r) + ' 未有寫入。' };
+    st.msg[key] = { k: 'bad', c: r.code, t: errText(r) + ' 未有寫入。' };
     rerenderRow(key);
   }
 
@@ -868,12 +880,12 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
 
   function onConflict(p) {
     var sp = BY[p.key];
-    st.msg[p.key] = { k: 'warn', t: ERR.revision_conflict + ' 未有寫入，正在重新讀取…' };
+    st.msg[p.key] = { k: 'warn', c: 'revision_conflict', t: ERR.revision_conflict + ' 未有寫入，正在重新讀取…' };
     rerenderRow(p.key);
     return loadSettings().then(function (ok) {
       if (!ok) {
         if (!st.set) return;
-        st.msg[p.key] = { k: 'bad', t: ERR.revision_conflict + ' 未有寫入；重新讀取失敗，請按「重新讀取」後再修改。' };
+        st.msg[p.key] = { k: 'bad', c: 'revision_conflict', t: ERR.revision_conflict + ' 未有寫入；重新讀取失敗，請按「重新讀取」後再修改。' };
         return rerenderRow(p.key);
       }
       var s = st.set[p.key];
@@ -883,7 +895,7 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
         st.msg[p.key] = { k: 'info', t: ['重新讀取後，下次啟動值已是 ', fmtV(sp, p.value), '，無需再寫入。'] };
         delete st.draft[p.key];
       } else {
-        st.msg[p.key] = { k: 'warn', t: ERR.revision_conflict + ' 已重新讀取，請重新確認。' };
+        st.msg[p.key] = { k: 'warn', c: 'revision_conflict', t: ERR.revision_conflict + ' 已重新讀取，請重新確認。' };
         st.draft[p.key] = sp.type === 'bool' ? p.value : String(p.value);
         rerenderRow(p.key);
         return openConfirm(p.key, p.value, true);
@@ -912,15 +924,12 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
       a.setAttribute('role', 'status');
       var h = el('b', null, pend.length + ' 項設定已保存但未生效，需重啟伺服器。');
       a.appendChild(h);
-      a.appendChild(document.createTextNode(' 重啟由操作員在本機執行，本頁不提供重啟。'));
       var ul = el('ul');
       pend.forEach(function (x) {
         ul.appendChild(put(el('li'), [x[0].label + '：目前 ', fmtV(x[0], x[1].effectiveValue), '，下次啟動為 ', fmtV(x[0], x[1].nextStartValue)]));
       });
       a.appendChild(ul);
       box.appendChild(a);
-    } else {
-      box.appendChild(el('p', 'note ok', '所有設定的下次啟動值與目前生效值一致，無待重啟項目。'));
     }
     if (lock.length) {
       box.appendChild(el('p', 'note lock', lock.length + ' 項設定於本頁唯讀：' + lock.map(function (x) {
