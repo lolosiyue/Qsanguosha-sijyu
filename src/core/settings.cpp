@@ -231,6 +231,9 @@ Settings::Settings()
         : QStringLiteral("config.ini"), QSettings::IniFormat)
 #elif defined(Q_OS_ANDROID)
     : QSettings(getAndroidConfigPath(), QSettings::IniFormat)
+#elif defined(Q_OS_IOS)
+    // Native CFPreferences sync during static initialization aborts on iOS.
+    : QSettings(QStringLiteral("config.ini"), QSettings::IniFormat)
 #else
     : QSettings("QSanguosha.org", "QSanguosha")
 #endif

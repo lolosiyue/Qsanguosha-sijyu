@@ -272,6 +272,9 @@ int main(int argc, char *argv[]) {
     // Pair software Qt Quick with the existing raster FitView viewport.
     QQuickWindow::setSceneGraphBackend(QStringLiteral("software"));
     qInfo("Android rendering: Qt Quick software, raster viewport");
+#elif defined(Q_OS_IOS)
+    // The simulator's OpenGL path fails under QRhi. Metal matches the raster viewport.
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::Metal);
 #else
     // QOpenGLWidget and QQuickWidget must use the same graphics API when
     // they are composed in the same top-level window.

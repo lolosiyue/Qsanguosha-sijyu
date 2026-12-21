@@ -34,6 +34,22 @@
       }
     },
     {
+      "name": "macos-ninja",
+      "displayName": "macOS GUI client (Ninja, Release)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/builds/cmake-macos",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_PREFIX_PATH": "$env{QTDIR}",
+        "QSAN_BUILD_GUI": "ON"
+      }
+    },
+    {
       "name": "linux-server-gcc-debug",
       "displayName": "Linux dedicated server (GCC, Debug)",
       "generator": "Ninja",

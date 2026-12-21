@@ -257,6 +257,12 @@ bool resolve(const QStringList &arguments, QString *error)
                      QStringLiteral("installed-prefix"), AssetRootSource::InstalledPrefix)
             || tryCandidate(appDir.filePath(QStringLiteral("share/qsanguosha")),
                             QStringLiteral("portable-bundle"), AssetRootSource::PortableBundle)
+#if defined(Q_OS_MACOS)
+            // The executable lives in Contents/MacOS; game data is copied into Contents/Resources.
+            || tryCandidate(appDir.filePath(QStringLiteral("../Resources")),
+                            QStringLiteral("macos-bundle-resources"),
+                            AssetRootSource::ApplicationDir)
+#endif
             || tryCandidate(QDir::currentPath(), QStringLiteral("working-directory"),
                             AssetRootSource::WorkingDirectory)
             // application-parent ranks above application-dir: a build output directory

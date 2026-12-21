@@ -23,7 +23,7 @@ endif()
 
 # GUI client and dedicated server are independent products; platform affects defaults only.
 # Product availability is not permanently determined by platform.
-if(WIN32 OR ANDROID)
+if(WIN32 OR ANDROID OR APPLE)
     set(QSAN_BUILD_GUI_DEFAULT ON)
 else()
     set(QSAN_BUILD_GUI_DEFAULT OFF)
@@ -35,7 +35,7 @@ option(QSAN_BUILD_GUI
 )
 if(QSAN_BUILD_XP_LEGACY)
     set(QSAN_BUILD_SERVER_DEFAULT OFF)
-elseif(ANDROID)
+elseif(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(QSAN_BUILD_SERVER_DEFAULT OFF)
 else()
     set(QSAN_BUILD_SERVER_DEFAULT ON)
@@ -44,7 +44,7 @@ option(QSAN_BUILD_SERVER
     "Build the dedicated QSanguosha server"
     ${QSAN_BUILD_SERVER_DEFAULT}
 )
-if(ANDROID)
+if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(QSAN_BUILD_TUI_DEFAULT OFF)
 else()
     set(QSAN_BUILD_TUI_DEFAULT ON)
@@ -636,6 +636,10 @@ target_compile_definitions(qsanguosha_engine PRIVATE
     QSAN_SERVER_CORE_ONLY
     "$<$<CONFIG:Release>:QSG_CRASH_HANDLER>"
 )
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    # Lua's os.execute uses system(), which the iOS SDK does not provide.
+    target_compile_definitions(qsanguosha_engine PRIVATE LUA_USE_IOS)
+endif()
 
 if(QSAN_BUILD_XP_LEGACY)
     target_compile_definitions(qsanguosha_engine PRIVATE
@@ -1391,7 +1395,7 @@ if(UNIX AND NOT ANDROID)
     )
 endif()
 
-if(UNIX AND NOT ANDROID AND QSAN_BUILD_SERVER)
+if(UNIX AND NOT ANDROID AND NOT APPLE AND QSAN_BUILD_SERVER)
     target_compile_definitions(qsanguosha_server PRIVATE
         QSAN_BIN_TO_DATA_RELATIVE="${QSAN_BIN_TO_DATA_RELATIVE}"
     )
@@ -1494,7 +1498,12 @@ if(QSAN_BUILD_GUI)
     set_target_properties(${QSAN_GUI_TARGET} PROPERTIES FOLDER "Clients")
 
     # One action router, with Qt Android remote input or the desktop SDL backend.
-    option(QSAN_ENABLE_CONTROLLER "Enable controller and Android TV remote input" ON)
+    set(QSAN_ENABLE_CONTROLLER_DEFAULT ON)
+    if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        # SDL3 is fetched as a desktop library; iOS keeps touch input only.
+        set(QSAN_ENABLE_CONTROLLER_DEFAULT OFF)
+    endif()
+    option(QSAN_ENABLE_CONTROLLER "Enable controller and Android TV remote input" ${QSAN_ENABLE_CONTROLLER_DEFAULT})
     option(QSAN_FETCH_SDL3 "Fetch the pinned official SDL3 source if no package is installed" ON)
     if(QSAN_ENABLE_CONTROLLER AND NOT QSAN_BUILD_XP_LEGACY)
         target_sources(${QSAN_GUI_TARGET} PRIVATE
@@ -1873,10 +1882,24 @@ if(QSAN_BUILD_GUI)
         # FreeType is supplied by the Android toolchain and must remain a
         # static target; never search the host's desktop installation.
         target_link_libraries(${QSAN_GUI_TARGET} PRIVATE Freetype::Freetype)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        # The iOS SDK has no FreeType. Link the cross-built static library and
+        # never search the host desktop installation.
+        if(NOT QSAN_FREETYPE_INCLUDE_DIR OR NOT QSAN_FREETYPE_LIBRARY)
+            message(FATAL_ERROR
+                "iOS builds require QSAN_FREETYPE_INCLUDE_DIR and QSAN_FREETYPE_LIBRARY")
+        endif()
+        target_include_directories(${QSAN_GUI_TARGET} PRIVATE "${QSAN_FREETYPE_INCLUDE_DIR}")
+        target_link_libraries(${QSAN_GUI_TARGET} PRIVATE "${QSAN_FREETYPE_LIBRARY}")
+        target_compile_definitions(${QSAN_GUI_TARGET} PRIVATE QSAN_USE_RASTER_VIEWPORT=1)
     else()
-        # Linux uses system FreeType and does not link bundled libraries or FMOD.
+        # Linux and macOS use system FreeType and do not link bundled libraries or FMOD.
         find_package(Freetype REQUIRED)
         target_link_libraries(${QSAN_GUI_TARGET} PRIVATE Freetype::Freetype)
+    endif()
+
+    if(APPLE)
+        include(cmake/AppleGui.cmake)
     endif()
 
     if(MSVC)
@@ -1897,6 +1920,11 @@ if(QSAN_BUILD_GUI)
         # Android qt_add_executable() creates a shared MODULE in the build
         # tree. Keep its ABI-specific output beside the Ninja build files so
         # androiddeployqt can package it without touching the source tree.
+        set(qsan_gui_debug_output "${CMAKE_CURRENT_BINARY_DIR}")
+        set(qsan_gui_release_output "${CMAKE_CURRENT_BINARY_DIR}")
+        set(qsan_gui_relwithdebinfo_output "${CMAKE_CURRENT_BINARY_DIR}")
+    elseif(APPLE)
+        # macOS and iOS bundles must not share the source-tree release folder.
         set(qsan_gui_debug_output "${CMAKE_CURRENT_BINARY_DIR}")
         set(qsan_gui_release_output "${CMAKE_CURRENT_BINARY_DIR}")
         set(qsan_gui_relwithdebinfo_output "${CMAKE_CURRENT_BINARY_DIR}")
@@ -2069,7 +2097,7 @@ if(WIN32)
 endif()
 source_group("Generated" FILES "${qsan_swig_wrapper}")
 
-if(UNIX AND NOT ANDROID AND QSAN_BUILD_GUI)
+if(UNIX AND NOT ANDROID AND NOT APPLE AND QSAN_BUILD_GUI)
     set_target_properties(QSanguosha PROPERTIES
         INSTALL_RPATH "$ORIGIN/${QSAN_BIN_TO_QT_LIB_RELATIVE}"
     )

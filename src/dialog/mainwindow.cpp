@@ -2461,7 +2461,10 @@ void MainWindow::enableDialogButtons()
 
 void MainWindow::startGameInAnotherInstance()
 {
-#ifdef QSAN_XP_LEGACY
+#ifdef Q_OS_IOS
+	QMessageBox::information(this, windowTitle(),
+		tr("Starting another game instance is not supported on iOS."));
+#elif defined(QSAN_XP_LEGACY)
 	if (!localServer->isReady()) return;
 	QProcess::startDetached(QApplication::applicationFilePath(),
 		QStringList() << ("-connect:" + localServer->endpoint())
