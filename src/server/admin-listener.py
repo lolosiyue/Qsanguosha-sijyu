@@ -82,7 +82,9 @@ def validate(key, value):
     if type(value) is not expected:
         raise Error(422, "invalid_type")
     if expected is str:
-        valid = (1 <= len(value) <= 64 and value.strip()
+        zero_width = "\u200b\u200c\u200d\u2060\ufeff"
+        valid = (1 <= len(value) <= 64
+                 and any(not c.isspace() and c not in zero_width for c in value)
                  and all(unicodedata.category(c) not in ("Cc", "Cs") for c in value))
     elif expected is int:
         low, high = LIMITS[key]

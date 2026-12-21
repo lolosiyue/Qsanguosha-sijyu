@@ -593,7 +593,7 @@ dialog h2{font-size:1.3rem;color:var(--accent)}
     var len = Array.from(s).length;
     if (len < 1 || len > 64) return { ok: false, e: '長度須為 1–64 個字元（目前 ' + len + '）。' };
     if (/\p{Cc}/u.test(s)) return { ok: false, e: '不可包含控制字元（例如換行或 Tab）。' };
-    if (!/\S/u.test(s)) return { ok: false, e: '須包含至少一個非空白字元。' };
+    if (!/[^\s\u200B\u200C\u200D\u2060\uFEFF]/u.test(s)) return { ok: false, e: '須包含至少一個非空白字元。' };
     return { ok: true, v: s };
   }
 
