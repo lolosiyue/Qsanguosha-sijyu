@@ -6,6 +6,14 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Qsanguosha 伺服器狀態</title>
+<script>
+(function () {
+  try {
+    var t = localStorage.getItem('qsan.admin.theme');
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+  } catch (e) {}
+})();
+</script>
 <style>
   /* Same look as /admin/ui and the game's settings page (qml/home/SettingsScene.qml, HomeTheme
      light scheme): a slanted header plate with the dark-gold top line, one tonal panel with
@@ -18,8 +26,30 @@
     --text: #073b5b; --text2: #355e77; --muted: #526b80; --off: #7d8c97; --accent: #8a5a00; --gold: #ffd84d;
     --act: #126f9b; --focus: #073b5b;
     --ok-c: #23794a; --bad-c: #a52535; --mnt-c: #9a6417; --inf-c: #126f9b; --unk-c: #5e6e7a;
+    --btn-a: #fff; --btn-b: #e8f3fa; --btn-hov: #dceaf6; --btn-dis: #e4ebf0; --btn-dis-line: #b6c8d4;
+    --shadow: rgba(10, 42, 80, 0.15); --stripe: rgba(255, 255, 255, 0.5); --row-hover: #fff; --meter-bg: #f5f9fd;
     --song: "SimSun", "NSimSun", "宋体", "PMingLiU", "MingLiU", "新細明體", "Songti TC", "Songti SC", "STSong", "Noto Serif CJK TC", "Noto Serif CJK SC", "Source Han Serif TC", "Source Han Serif SC", serif;
     --song-sc: "SimSun", "NSimSun", "宋体", "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "PMingLiU", "Noto Serif CJK TC", serif;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --window: #0d1921; --panel-t: #1a2e3a; --panel-b: #12212b; --line: #365f74; --ice: #1d3542;
+    --text: #e8f2f7; --text2: #b6cdda; --muted: #93acba; --off: #839aa6; --accent: #f0c05a; --gold: #ffd84d;
+    --act: #6ab9dd; --focus: #d6eef8;
+    --ok-c: #63d394; --bad-c: #ff8794; --mnt-c: #f2b95a; --inf-c: #6ab9dd; --unk-c: #a4b8c4;
+    --btn-a: #27414f; --btn-b: #162a36; --btn-hov: #203b49; --btn-dis: #1a2a34; --btn-dis-line: #2d4350;
+    --shadow: rgba(0, 0, 0, 0.45); --stripe: rgba(255, 255, 255, 0.04); --row-hover: #1b3442; --meter-bg: #0e1c26;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) {
+      color-scheme: dark;
+      --window: #0d1921; --panel-t: #1a2e3a; --panel-b: #12212b; --line: #365f74; --ice: #1d3542;
+      --text: #e8f2f7; --text2: #b6cdda; --muted: #93acba; --off: #839aa6; --accent: #f0c05a; --gold: #ffd84d;
+      --act: #6ab9dd; --focus: #d6eef8;
+      --ok-c: #63d394; --bad-c: #ff8794; --mnt-c: #f2b95a; --inf-c: #6ab9dd; --unk-c: #a4b8c4;
+      --btn-a: #27414f; --btn-b: #162a36; --btn-hov: #203b49; --btn-dis: #1a2a34; --btn-dis-line: #2d4350;
+      --shadow: rgba(0, 0, 0, 0.45); --stripe: rgba(255, 255, 255, 0.04); --row-hover: #1b3442; --meter-bg: #0e1c26;
+    }
   }
   * { box-sizing: border-box; }
   body { margin: 0; min-height: 100vh; font: 16px/1.6 var(--song); color: var(--text); background: var(--window); }
@@ -38,13 +68,13 @@
   h1 { font-size: 1.8rem; }
   .sub { margin: 0.1rem 0 0; color: var(--text2); font-size: 0.85rem; }
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1.5rem; }
-  .script-switch { flex: none; display: inline-flex; gap: 0.25rem; }
-  .script-switch button {
+  .script-switch, .theme-switch { flex: none; display: inline-flex; gap: 0.25rem; }
+  .script-switch button, .theme-switch button {
     font: inherit; font-size: 0.95rem; background: transparent; color: var(--muted);
     border: 0; border-bottom: 3px solid transparent; padding: 0.1rem 0.45rem; cursor: pointer;
   }
-  .script-switch button:hover { color: var(--act); }
-  .script-switch button[aria-pressed="true"] { color: var(--text); font-weight: 700; border-bottom-color: var(--gold); }
+  .script-switch button:hover, .theme-switch button:hover { color: var(--act); }
+  .script-switch button[aria-pressed="true"], .theme-switch button[aria-pressed="true"] { color: var(--text); font-weight: 700; border-bottom-color: var(--gold); }
   dl.meta { margin: 0; display: grid; grid-template-columns: auto auto; gap: 0 0.75rem; font-size: 0.85rem; }
   dl.meta dt { color: var(--text2); }
   dl.meta dd { margin: 0; font-variant-numeric: tabular-nums; color: var(--text); }
@@ -56,12 +86,12 @@
     position: relative; isolation: isolate; font: inherit; font-size: 0.95rem; font-weight: 700; color: var(--text);
     background: none; border: 0; min-width: 7.5rem; min-height: 2.6rem; padding: 0 1.35rem; cursor: pointer; white-space: nowrap;
   }
-  #refresh::before { content: ""; position: absolute; inset: 0; z-index: -1; border: 1px solid var(--line); border-radius: 8px; background: linear-gradient(#fff, #e8f3fa); box-shadow: 0 3px 6px rgba(10, 42, 80, 0.15); transform: skewX(-5.7deg); }
-  #refresh:hover:not(:disabled)::before { background: linear-gradient(var(--panel-t), var(--ice)); border-color: var(--act); }
+  #refresh::before { content: ""; position: absolute; inset: 0; z-index: -1; border: 1px solid var(--line); border-radius: 8px; background: linear-gradient(var(--btn-a), var(--btn-b)); box-shadow: 0 3px 6px var(--shadow); transform: skewX(-5.7deg); }
+  #refresh:hover:not(:disabled)::before { background: linear-gradient(var(--panel-t), var(--btn-hov)); border-color: var(--act); }
   #refresh:focus-visible { outline: 0; }
   #refresh:focus-visible::before { outline: 2px solid var(--focus); outline-offset: 3px; border-width: 2px; }
   #refresh:disabled { color: var(--off); cursor: progress; }
-  #refresh:disabled::before { background: #e4ebf0; border-color: #b6c8d4; box-shadow: none; }
+  #refresh:disabled::before { background: var(--btn-dis); border-color: var(--btn-dis-line); box-shadow: none; }
 
   main.wrap { padding-top: 1rem; padding-bottom: 2.5rem; }
 
@@ -112,13 +142,13 @@
   table { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
   th, td { padding: 0.5rem 1rem; text-align: left; white-space: nowrap; }
   th { color: var(--text2); font-size: 0.85rem; font-weight: 700; background: var(--ice); }
-  tbody tr:nth-child(even) td { background: rgba(255, 255, 255, 0.5); }
-  tbody tr.room:hover td { background: #fff; }
+  tbody tr:nth-child(even) td { background: var(--stripe); }
+  tbody tr.room:hover td { background: var(--row-hover); }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   td.id { font-weight: 700; font-variant-numeric: tabular-nums; }
   .occ { display: inline-flex; align-items: center; gap: 0.6rem; font-variant-numeric: tabular-nums; }
   /* Occupancy track: the settings slider track. */
-  .meter { width: 4.5rem; height: 6px; border-radius: 3px; background: #f5f9fd; border: 1px solid var(--line); overflow: hidden; }
+  .meter { width: 4.5rem; height: 6px; border-radius: 3px; background: var(--meter-bg); border: 1px solid var(--line); overflow: hidden; }
   .meter span { display: block; height: 100%; background: var(--muted); }
   .meter.full span { background: var(--act); }
   .null { color: var(--muted); }
@@ -170,6 +200,7 @@
     </div>
     <div class="actions">
       <div class="script-switch" role="group" aria-label="繁體 / 简体" data-no-convert><button type="button" data-script="hant" title="繁體中文">繁</button><button type="button" data-script="hans" title="简体中文">简</button></div>
+      <div class="theme-switch" role="group" aria-label="淺色 / 深色"><button type="button" data-theme-pick="light" title="淺色">淺</button><button type="button" data-theme-pick="dark" title="深色">深</button></div>
       <dl class="meta">
         <dt>上次檢查</dt><dd id="checked">尚未檢查</dd>
         <dt>HTTP 回應</dt><dd id="http">&mdash;</dd>
@@ -664,6 +695,43 @@
     b.addEventListener('click', function () { apply(b.getAttribute('data-script')); });
   });
   apply(stored || (prefersHans ? 'hans' : 'hant'));
+})();
+</script>
+<script>
+// Light / dark theme switch, shared by the admin and health pages via qsan.admin.theme.
+// With no stored choice the page follows the system prefers-color-scheme.
+(function () {
+  var KEY = 'qsan.admin.theme';
+  var root = document.documentElement;
+  var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  function stored() {
+    try {
+      var v = localStorage.getItem(KEY);
+      return v === 'light' || v === 'dark' ? v : null;
+    } catch (e) { return null; }
+  }
+  function effective() {
+    var s = stored();
+    return s || (mq && mq.matches ? 'dark' : 'light');
+  }
+  function render() {
+    var s = stored(), eff = effective();
+    if (s) root.setAttribute('data-theme', s);
+    else root.removeAttribute('data-theme');
+    document.querySelectorAll('[data-theme-pick]').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.getAttribute('data-theme-pick') === eff));
+    });
+  }
+  document.querySelectorAll('[data-theme-pick]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var v = b.getAttribute('data-theme-pick');
+      try { localStorage.setItem(KEY, v); } catch (e) {}
+      render();
+    });
+  });
+  if (mq && mq.addEventListener) mq.addEventListener('change', render);
+  else if (mq && mq.addListener) mq.addListener(render);
+  render();
 })();
 </script>
 </body>
