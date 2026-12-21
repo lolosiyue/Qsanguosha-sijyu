@@ -1901,6 +1901,11 @@ if(QSAN_BUILD_GUI)
     if(APPLE)
         include(cmake/AppleGui.cmake)
     endif()
+    if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        # QOpenGLWidget does not paint on macOS Tahoe. Use the raster viewport
+        # already used by Android so the lobby and table stay visible.
+        target_compile_definitions(${QSAN_GUI_TARGET} PRIVATE QSAN_USE_RASTER_VIEWPORT=1)
+    endif()
 
     if(MSVC)
         target_link_options(${QSAN_GUI_TARGET} PRIVATE
