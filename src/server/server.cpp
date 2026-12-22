@@ -2533,6 +2533,18 @@ void Server::processNewConnection(ClientSocket *socket)
 	hello.gameVersion = Sanguosha->getVersionNumber();
 	hello.modName = Sanguosha->getMODName();
     hello.firebaseAuthRequired = m_firebase != nullptr;
+    if (m_firebase) {
+        hello.firebase.apiKey = Config.value("FirebaseApiKey").toString().trimmed();
+        hello.firebase.authDomain = Config.value("FirebaseAuthDomain").toString().trimmed();
+        hello.firebase.googleClientId = Config.value("FirebaseGoogleClientId").toString().trimmed();
+        // Browser origins and native loopback redirects can require distinct OAuth clients.
+        if (websocketServer && sender() == websocketServer) {
+            const auto webId = Config.value("FirebaseGoogleWebClientId").toString().trimmed();
+            if (!webId.isEmpty())
+                hello.firebase.googleClientId = webId;
+        }
+        hello.firebase.projectId = Config.value("FirebaseProjectId").toString().trimmed();
+    }
     hello.cardCount = Sanguosha->getCardCount();
     hello.rulesBundle = Sanguosha->rulesBundleIdentity();
     if (QSanRules::validate(hello.rulesBundle))

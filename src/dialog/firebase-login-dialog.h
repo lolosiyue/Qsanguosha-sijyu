@@ -3,7 +3,8 @@
 #include "client-live-session.h"
 #include <QDateTime>
 #include <QDialog>
-#include <QFormLayout>
+#include <QVBoxLayout>
+#include <QPainter>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -26,59 +27,91 @@ class FirebaseLoginDialog final : public QDialog
 public:
     explicit FirebaseLoginDialog(QWidget *parent) : QDialog(parent)
     {
-        setWindowTitle(QStringLiteral("Firebase 登录"));
-        auto *form = new QFormLayout(this);
-        form->setContentsMargins(20, 18, 20, 18);
-        form->setVerticalSpacing(12);
-        auto *title = new QLabel(QStringLiteral("Firebase 登录"));
-        auto font = title->font();
-        font.setBold(true);
-        font.setPixelSize(20);
-        title->setFont(font);
-        form->addRow(title);
-        form->addRow(&destination);
-        if (enabled()) {
-            auto *identity = new QLabel(project() + " · " + domain());
-            identity->setTextFormat(Qt::PlainText);
-            identity->setWordWrap(true);
-            form->addRow(identity);
-            form->addRow(QStringLiteral("邮箱"), &email);
-            form->addRow(QStringLiteral("密码"), &password);
-            password.setEchoMode(QLineEdit::Password);
-            submit.setText(QStringLiteral("登录"));
-            form->addRow(&submit);
-            google.setText(QStringLiteral("使用 Google 登录"));
-            google.setEnabled(!googleClient().isEmpty());
-            if (googleClient().isEmpty())
-                google.setToolTip(QStringLiteral("未配置 Google 客户端 ID"));
-            form->addRow(&google);
-            connect(&google, &QPushButton::clicked, this, [this] { startGoogle(); });
+        setWindowTitle(QStringLiteral("登录"));
+        setStyleSheet(QStringLiteral(R"(
+            QDialog, QWidget { background: white; color: #202332; font-size: 16px; }
+            QPushButton { background: #444ee6; color: white; border: none; border-radius: 9px;
+                          min-height: 62px; font-size: 21px; }
+            QPushButton:hover { background: #343dc9; }
+            QPushButton#google { background: white; color: #202124; border: 2px solid #74a4ff; min-height: 65px; }
+            QPushButton#link { color: #3643cd; background: white; min-height: 36px; font-size: 16px; }
+            QPushButton#google:hover, QPushButton#link:hover { background: #f2f6ff; }
+            QPushButton:disabled, QPushButton#google:disabled { color: #8a90a0; background: #eff1f5; }
+            QLineEdit { border: 1px solid #b9c1d3; border-radius: 7px; padding: 10px; }
+            QLineEdit:focus { border: 1px solid #444ee6; }
+        )"));
+        auto *layout = new QVBoxLayout(this);
+        layout->setSizeConstraint(QLayout::SetFixedSize);
+        layout->setContentsMargins(34, 36, 34, 36);
+        layout->setSpacing(0);
+        for (auto *page : {&choices, &form}) {
+            page->setFixedWidth(496);
+            layout->addWidget(page);
         }
+        status.setWordWrap(true);
+        status.setFixedWidth(496);
+        status.setAlignment(Qt::AlignCenter);
+        layout->addWidget(&status);
+
+        auto *main = new QVBoxLayout(&choices);
+        main->setContentsMargins(0, 0, 0, 0);
+        main->setSpacing(22);
+        google.setObjectName("google");
+        google.setText(QStringLiteral("Continue with Google"));
+        google.setIcon(googleIcon());
+        google.setIconSize(QSize(54, 34));
+        main->addWidget(&google);
+        auto *divider = new QHBoxLayout;
+        divider->setSpacing(66);
+        auto *label = new QLabel(QStringLiteral("OR"));
+        auto font = label->font();
+        font.setLetterSpacing(QFont::AbsoluteSpacing, 2);
+        label->setFont(font);
+        for (int i = 0; i < 2; ++i) {
+            auto *rule = new QWidget;
+            rule->setFixedHeight(1);
+            rule->setStyleSheet("background: #e8e9ed");
+            divider->addWidget(rule, 1);
+            if (!i) divider->addWidget(label);
+        }
+        main->addLayout(divider);
+        useEmail.setText(QStringLiteral("Continue with Email"));
+        main->addWidget(&useEmail);
+
+        auto *fields = new QVBoxLayout(&form);
+        fields->setContentsMargins(0, 0, 0, 0);
+        fields->setSpacing(12);
+        back.setText(QStringLiteral("← 返回"));
+        back.setObjectName("link");
+        toggle.setObjectName("link");
+        fields->addWidget(&back, 0, Qt::AlignLeft);
+        password.setEchoMode(QLineEdit::Password);
         manual.setEchoMode(QLineEdit::Password);
         manual.setMaxLength(16384);
-        form->addRow(QStringLiteral("Firebase ID token"), &manual);
-        auto *paste = new QPushButton(QStringLiteral("使用手动凭证"));
-        form->addRow(paste);
-        form->addRow(&status);
-        connect(paste, &QPushButton::clicked, this, [this] {
-            const auto token = manual.text().trimmed();
-            if (token.isEmpty()) {
-                status.setText(QStringLiteral("请粘贴 ID token。"));
-                return;
-            }
-            password.clear();
-            accept();
-        });
-        setMinimumWidth(350);
-        if (enabled())
-            submit.setDefault(true);
-        else
-            paste->setDefault(true);
+        fields->addWidget(&emailLabel);
+        fields->addWidget(&email);
+        fields->addWidget(&passwordLabel);
+        fields->addWidget(&password);
+        fields->addWidget(&manual);
+        fields->addWidget(&submit);
+        fields->addWidget(&toggle);
+        for (auto *button : {&back, &toggle, &google, &useEmail})
+            button->setAutoDefault(false);
+        connect(&google, &QPushButton::clicked, this, [this] { startGoogle(); });
+        connect(&useEmail, &QPushButton::clicked, this, [this] { showForm(true); });
+        connect(&back, &QPushButton::clicked, this, [this] { showForm(false); });
+        connect(&toggle, &QPushButton::clicked, this, [this] { setRegistration(!registering); });
+        showForm(false);
         deadline.setSingleShot(true);
         connect(&deadline, &QTimer::timeout, this, [this] { googleFailed(); });
         timer.setSingleShot(true);
         connect(&timer, &QTimer::timeout, this, [this] { refresh(); });
         connect(&submit, &QPushButton::clicked, this, [this] {
+            if (!enabled()) {
+                if (manual.text().trimmed().isEmpty())
+                    return status.setText(QStringLiteral("请粘贴 ID token。"));
+                return accept();
+            }
             if (email.text().trimmed().isEmpty() || password.text().isEmpty()) {
                 status.setText(QStringLiteral("请输入邮箱和密码。"));
                 return;
@@ -88,7 +121,7 @@ public:
             QJsonObject body{{"email", email.text().trimmed()}, {"password", password.text()},
                              {"returnSecureToken", true}};
             password.clear();
-            post(Request::Password, QJsonDocument(body).toJson(QJsonDocument::Compact));
+            post(registering ? Request::Register : Request::Password, QJsonDocument(body).toJson(QJsonDocument::Compact));
         });
         connect(this, &QDialog::finished, this, [this](int result) {
             auto done = std::exchange(onLogin, {});
@@ -110,26 +143,37 @@ public:
     ClientLiveSession::LoginPrompt prompt()
     {
         QPointer<FirebaseLoginDialog> self(this);
-        return [self](const QString &endpoint, std::function<void(ClientLiveSession::TokenProvider)> done) {
+        return [self](const QString &endpoint, const QSanProtocol::FirebaseClientConfig &config,
+                      std::function<void(ClientLiveSession::TokenProvider)> done) {
             if (!self || self->onLogin)
                 return done({});
             if (self->signedIn() && self->server == endpoint)
                 return done(self->provider());
             self->logout();
             self->server = endpoint;
-            self->destination.setText(QStringLiteral("登录凭证将发送至 ") + endpoint);
+            self->setWindowTitle(QStringLiteral("登录 · ") + endpoint);
+            self->config = config;
+            auto overrideValue = [](QString &field, const char *name) {
+                const auto value = qEnvironmentVariable(name).trimmed();
+                if (!value.isEmpty()) field = value;
+            };
+            overrideValue(self->config.apiKey, "QSAN_FIREBASE_API_KEY");
+            overrideValue(self->config.projectId, "QSAN_FIREBASE_PROJECT_ID");
+            overrideValue(self->config.authDomain, "QSAN_FIREBASE_AUTH_DOMAIN");
+            overrideValue(self->config.googleClientId, "QSAN_FIREBASE_GOOGLE_CLIENT_ID");
+            self->google.setToolTip(self->config.googleClientId.isEmpty()
+                ? QStringLiteral("未配置 Google 客户端 ID") : endpoint);
+            self->setBusy(false);
+            self->showForm(false);
             self->onLogin = std::move(done);
             self->open();
         };
     }
 
-    static QString project() { return qEnvironmentVariable("QSAN_FIREBASE_PROJECT_ID").trimmed(); }
-    static QString domain() { return qEnvironmentVariable("QSAN_FIREBASE_AUTH_DOMAIN").trimmed(); }
-    static QString key() { return qEnvironmentVariable("QSAN_FIREBASE_API_KEY").trimmed(); }
-    static bool enabled()
+    bool enabled() const
     {
-        return qEnvironmentVariable("QSAN_FIREBASE_AUTH_ENABLED") == "true"
-            && !key().isEmpty() && !project().isEmpty() && !domain().isEmpty();
+        return qEnvironmentVariable("QSAN_FIREBASE_AUTH_ENABLED") != "false"
+            && !config.apiKey.isEmpty() && !config.projectId.isEmpty() && !config.authDomain.isEmpty();
     }
 
     bool signedIn() const { return !refreshToken.isEmpty(); }
@@ -170,12 +214,61 @@ public:
     }
 
 private:
-    static QString googleClient() { return qEnvironmentVariable("QSAN_FIREBASE_GOOGLE_CLIENT_ID").trimmed(); }
+    static QIcon googleIcon()
+    {
+        QPixmap icon(108, 68); // Include space between the mark and button text.
+        icon.fill(Qt::transparent);
+        QPainter painter(&icon);
+        painter.setRenderHint(QPainter::Antialiasing);
+        auto arc = [&](const char *color, int start, int span) {
+            painter.setPen(QPen(QColor(color), 13, Qt::SolidLine, Qt::FlatCap));
+            painter.drawArc(QRectF(8, 8, 52, 52), start * 16, span * 16);
+        };
+        arc("#ea4335", 45, 110);
+        arc("#fbbc05", 154, 53);
+        arc("#34a853", 206, 106);
+        arc("#4285f4", 311, 50);
+        painter.fillRect(34, 28, 33, 12, QColor("#4285f4"));
+        painter.end();
+        return QIcon(icon);
+    }
+
+    void setRegistration(bool value)
+    {
+        registering = value;
+        password.clear();
+        status.clear();
+        submit.setText(registering ? QStringLiteral("注册并登录") : QStringLiteral("登录"));
+        toggle.setText(registering ? QStringLiteral("已有账号？登录") : QStringLiteral("没有账号？注册"));
+    }
+
+    void showForm(bool visible)
+    {
+        setRegistration(false);
+        manual.clear();
+        const bool available = enabled();
+        emailLabel.setText(available ? QStringLiteral("邮箱") : QStringLiteral("服务器未配置邮箱登录，请粘贴 Firebase ID token"));
+        email.setVisible(available);
+        passwordLabel.setVisible(available);
+        password.setVisible(available);
+        toggle.setVisible(available);
+        manual.setVisible(!available);
+        choices.setVisible(!visible);
+        form.setVisible(visible);
+        submit.setDefault(visible);
+        if (visible) (available ? email : manual).setFocus();
+        else useEmail.setFocus();
+    }
 
     void setBusy(bool busy)
     {
+        email.setEnabled(!busy);
+        password.setEnabled(!busy);
         submit.setEnabled(!busy);
-        google.setEnabled(!busy && !googleClient().isEmpty());
+        useEmail.setEnabled(!busy);
+        toggle.setEnabled(!busy);
+        back.setEnabled(!busy);
+        google.setEnabled(!busy && enabled() && !config.googleClientId.isEmpty());
     }
 
     static QByteArray randomString()
@@ -216,7 +309,7 @@ private:
         const auto challenge = QCryptographicHash::hash(verifier, QCryptographicHash::Sha256)
             .toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
         QUrl url("https://accounts.google.com/o/oauth2/v2/auth");
-        url.setQuery(QUrlQuery({{"client_id", googleClient()}, {"redirect_uri", redirect},
+        url.setQuery(QUrlQuery({{"client_id", config.googleClientId}, {"redirect_uri", redirect},
             {"scope", "openid email profile"}, {"response_type", "code"}, {"state", state},
             {"code_challenge", challenge}, {"code_challenge_method", "S256"}}));
         connect(listener, &QTcpServer::newConnection, listener, [this] {
@@ -261,7 +354,7 @@ private:
             return;
         if (!success)
             return googleFailed();
-        QByteArray body = "grant_type=authorization_code&client_id=" + QUrl::toPercentEncoding(googleClient())
+        QByteArray body = "grant_type=authorization_code&client_id=" + QUrl::toPercentEncoding(config.googleClientId)
             + "&code=" + QUrl::toPercentEncoding(code) + "&code_verifier=" + verifier
             + "&redirect_uri=" + QUrl::toPercentEncoding(redirect);
         const auto secret = qEnvironmentVariable("QSAN_FIREBASE_GOOGLE_CLIENT_SECRET");
@@ -285,7 +378,7 @@ private:
         post(Request::Refresh, "grant_type=refresh_token&refresh_token=" + QUrl::toPercentEncoding(refreshToken));
     }
 
-    enum class Request { Password, Google, Idp, Refresh };
+    enum class Request { Password, Register, Google, Idp, Refresh };
 
     void post(Request kind, const QByteArray &body)
     {
@@ -295,11 +388,12 @@ private:
         switch (kind) {
         case Request::Google: url = QUrl("https://oauth2.googleapis.com/token"); break;
         case Request::Idp: url = QUrl("https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp"); break;
+        case Request::Register: url = QUrl("https://identitytoolkit.googleapis.com/v1/accounts:signUp"); break;
         case Request::Password: url = QUrl("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword"); break;
         case Request::Refresh: url = QUrl("https://securetoken.googleapis.com/v1/token"); break;
         }
         QUrlQuery query;
-        query.addQueryItem("key", key());
+        query.addQueryItem("key", config.apiKey);
         if (!googleExchange) url.setQuery(query);
         QNetworkRequest request(url);
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
@@ -332,7 +426,8 @@ private:
                     renewAt = 0;
                     complete({});
                 } else {
-                    status.setText(QStringLiteral("登录失败，请检查账号和网络。"));
+                    status.setText(registering ? QStringLiteral("注册失败，请检查邮箱、密码和网络。")
+                                               : QStringLiteral("登录失败，请检查账号和网络。"));
                     setBusy(false);
                 }
                 return;
@@ -355,7 +450,11 @@ private:
 
     std::function<void(ClientLiveSession::TokenProvider)> onLogin;
     QString server;
-    QLabel destination;
+    QSanProtocol::FirebaseClientConfig config;
+    QWidget choices, form;
+    QLabel emailLabel, passwordLabel{QStringLiteral("密码")};
+    QPushButton useEmail, back, toggle;
+    bool registering = false;
     QLineEdit email, password, manual;
     QLabel status;
     QPushButton submit, google;

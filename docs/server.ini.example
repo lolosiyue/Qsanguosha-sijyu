@@ -10,53 +10,56 @@
 ServerName=QSanguosha Linux Server
 GameMode=10p
 BindAddress=any-ipv4
-; Optional player login. Set both values in a private local overlay.
+; Optional player login. Set FirebaseAuthEnabled=true and FirebaseProjectId
+; to require verified ID tokens. With false, clients skip login and omit tokens.
 ; Requires Qt HTTPS, OpenSSL 3 headers at build time and libcrypto 3 at runtime.
-; Enable Email/Password in Firebase Authentication and provision player accounts.
-; Hello advertises only firebase_auth_required (boolean). With false, clients
-; skip login and omit tokens even if configured. With true, connecting prompts
-; for credentials before signup. Configure built-in login separately:
-; Desktop launch environment (not server.ini):
-;   QSAN_FIREBASE_AUTH_ENABLED=true
-;   QSAN_FIREBASE_API_KEY=<Firebase Web API key>
-;   QSAN_FIREBASE_PROJECT_ID=<same project as FirebaseProjectId>
-;   QSAN_FIREBASE_AUTH_DOMAIN=<project-id>.firebaseapp.com
-; Web build environment (set in deployment shell before npm run build):
-;   VITE_FIREBASE_AUTH_ENABLED=true
-;   VITE_FIREBASE_API_KEY=<Firebase Web API key>
-;   VITE_FIREBASE_PROJECT_ID=<same project as FirebaseProjectId>
-;   VITE_FIREBASE_AUTH_DOMAIN=<project-id>.firebaseapp.com
-; Missing base fields or a flag other than true leave manual token entry.
+; Enable Email/Password in Firebase Authentication for login and registration.
+; Supply the Firebase Web API key, project ID and auth domain (typically
+; <project-id>.firebaseapp.com) below. Protected servers publish these values
+; and the applicable Google client ID in Hello. Use only public client values.
+; Desktop QSAN_FIREBASE_ and Web build VITE_FIREBASE_ variables can override
+; individual fields with nonempty API_KEY, PROJECT_ID, AUTH_DOMAIN and
+; GOOGLE_CLIENT_ID values. For example, QSAN_FIREBASE_API_KEY overrides
+; FirebaseApiKey. AUTH_ENABLED=false explicitly selects manual fallback.
+; Clients need no variables when the server supplies the required values.
 ; Optional Google button (requires the base settings above). Enable Google in
 ; Firebase Authentication. Use OAuth clients from the same Google Cloud project.
-; Desktop launch environment, Desktop app client with loopback redirect:
+; Set FirebaseGoogleClientId to the Desktop app client ID for loopback login.
+; Optional desktop launch overrides:
 ;   QSAN_FIREBASE_GOOGLE_CLIENT_ID=<desktop client ID>
 ;   QSAN_FIREBASE_GOOGLE_CLIENT_SECRET=<desktop client secret if issued>
 ; Use only installed-app credentials here. Never distribute a Web client secret.
 ; Allow the desktop audience in Firebase Google provider settings if required.
 ; Authorize localhost in Firebase for the desktop IdP exchange. The browser
 ; returns to http://127.0.0.1:<ephemeral-port>/ within two minutes (PKCE S256).
-; Web build environment, Web application client:
+; For WebSocket, set FirebaseGoogleWebClientId to the Web application client
+; ID. If empty, Hello uses FirebaseGoogleClientId on both transports.
+; Optional Web build override:
 ;   VITE_FIREBASE_GOOGLE_CLIENT_ID=<web client ID>
 ; Register the exact page origin in Google Authorized JavaScript origins and
 ; its host in Firebase Authorized domains. Allow popups and Google Identity
 ; Services in CSP (accounts.google.com/gsi/ script, frame, style and connect).
 ; Without the corresponding Google ID the Google button is disabled. Web values
-; are public. Never supply a service account key. Project and domain identify
-; the deployment on screen. The API key selects the project for Google REST.
+; are public. Never supply a service account key. The API key selects the
+; project for Firebase REST. Only connect to servers you trust.
 ; Serve over HTTPS and allow connect-src to https://identitytoolkit.googleapis.com
 ; and https://securetoken.googleapis.com plus the trusted game WSS endpoint.
 ; Native TCP requires localhost or 127.0.0.1 (use an encrypted tunnel remotely).
 ; Web requires WSS or loopback WS. After login the client reconnects and joins.
 ; Older servers without the flag can request login via firebase_token_required.
 ; ID and refresh tokens stay in memory until logout, server
-; address edit or exit/reload. Logout clears local credentials only. As fallback,
-; paste a fresh currentUser.getIdToken(true) manually and replace it on expiry.
+; address edit or exit/reload. Logout clears local credentials only.
+; If base settings are missing or built-in login is disabled, select Email
+; to paste a fresh currentUser.getIdToken(true) and replace it on expiry.
 ; Never enable QSAN_PROTOCOL_DEBUG_SENSITIVE.
 ; Signup v2 adds optional firebase_id_token. With auth off v1/v2 need no token.
 ; With auth on, reconnect requires the same name and Firebase UID.
 FirebaseAuthEnabled=false
 FirebaseProjectId=
+FirebaseApiKey=
+FirebaseAuthDomain=
+FirebaseGoogleClientId=
+FirebaseGoogleWebClientId=
 ServerPort=9527
 WebSocketPort=9528
 ; Set HealthPort (for example 9530) and a shared HealthToken to enable HTTP health.

@@ -87,14 +87,19 @@ payload range are rejected.
 
 The first lobby notification (`SERVER_HELLO`, command `CHECK_VERSION`) keeps
 schema 1. Its optional boolean `firebase_auth_required` reflects the server's
-`FirebaseAuthEnabled` setting. No Firebase client configuration or keys are
-sent. Older clients can ignore this field. The server still enforces its own
+`FirebaseAuthEnabled` setting. When required, the server can also send four
+optional public strings, `firebase_api_key`, `firebase_auth_domain`,
+`firebase_google_client_id` and `firebase_project_id`. The Google client ID
+can differ between TCP and WebSocket. No OAuth secret or private key belongs
+in Hello. Older clients can ignore the extra fields. Nonempty client overrides
+take precedence per field. The server enforces its own project and login
 policy on every signup, including reconnects.
 
 - `false` skips login and omits `firebase_id_token`, even with saved credentials.
 - `true` requires a Firebase ID token in schema 2 SIGNUP. The desktop GUI and
-  Web client use credentials for the selected endpoint or prompt for email
-  and password (when configured) or a manually pasted ID token. While waiting
+  Web client use credentials for the selected endpoint or offer Google and
+  email. The email screen supports password login and registration. If built-in
+  login is unavailable it offers manual ID token entry instead. While waiting
   for user input they close the socket to avoid the 30-second signup timeout,
   then reconnect and check the new Hello before sending SIGNUP.
 - If absent, clients without credentials try ordinary signup first. A correlated

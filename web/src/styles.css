@@ -394,6 +394,56 @@ body:has(.app.room) { background: var(--scene-bg), var(--bg); background-size: c
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
 }
 
-.firebase-login { width: min(26rem, 94vw); padding: 0; border: 0; border-radius: .8rem; color: var(--ink); background: var(--panel); overflow-wrap: anywhere; }
+.firebase-login {
+  color-scheme: light;
+  --focus: #3265d4;
+  width: min(564px, 94vw);
+  padding: 36px clamp(18px, 6vw, 34px);
+  border: 0;
+  border-radius: 14px;
+  color: #202332;
+  background: white;
+  font-size: 16px;
+}
 .firebase-login::backdrop { background: #050b0dcc; }
+.firebase-login .error { color: #922d21; margin-top: 12px; }
 .firebase-login .error:empty { display: none; }
+.firebase-login .choices, .firebase-login form, .firebase-login label { display: grid; gap: 12px; }
+.firebase-login .choices { gap: 22px; }
+.firebase-login .divider { display: flex; align-items: center; gap: 13%; letter-spacing: .15em; }
+.firebase-login .divider::before, .firebase-login .divider::after { content: ""; flex: 1; height: 1px; background: #e8e9ed; }
+.firebase-login button {
+  background: #444ee6;
+  color: white;
+  border: none;
+  border-radius: 9px;
+  min-height: 62px;
+  font-size: clamp(16px, 4vw, 21px);
+  box-shadow: 0 4px 20px #21296320;
+}
+.firebase-login button:hover:not(:disabled) { background: #343dc9; }
+.firebase-login .google {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1em;
+  min-height: 69px;
+  background: white;
+  color: #202124;
+  border: 2px solid #74a4ff;
+  box-shadow: none;
+}
+.firebase-login .google:focus-visible { outline: none; border-color: #3265d4; }
+.firebase-login .google-icon {
+  position: relative;
+  width: 1.6em;
+  aspect-ratio: 1;
+  background: conic-gradient(from 45deg, transparent 35deg, #4285f4 35deg 94deg, #34a853 94deg 199deg, #fbbc05 199deg 251deg, #ea4335 251deg);
+  border-radius: 50%;
+}
+.firebase-login .google-icon::before { content: ""; position: absolute; inset: 20%; background: white; border-radius: 50%; }
+.firebase-login .google-icon::after { content: ""; position: absolute; inset: 41% 0 40% 50%; background: #4285f4; }
+.firebase-login .link { background: white; color: #3643cd; min-height: 36px; font-size: 16px; box-shadow: none; padding: 0; }
+.firebase-login .back { justify-self: start; }
+.firebase-login .google:hover:not(:disabled), .firebase-login .link:hover:not(:disabled) { background: #f2f6ff; }
+.firebase-login input:not([type="checkbox"]) { background: white; color: inherit; border-color: #b9c1d3; width: 100%; }

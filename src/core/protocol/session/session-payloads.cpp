@@ -221,6 +221,16 @@ QVariantMap ServerHelloPayload::toVariant() const
             {QStringLiteral("mod_name"), modName},
             {QStringLiteral("card_count"), cardCount},
             {QStringLiteral("firebase_auth_required"), firebaseAuthRequired}};
+    if (firebaseAuthRequired) {
+        if (!firebase.apiKey.isEmpty())
+            result.insert(QStringLiteral("firebase_api_key"), firebase.apiKey);
+        if (!firebase.authDomain.isEmpty())
+            result.insert(QStringLiteral("firebase_auth_domain"), firebase.authDomain);
+        if (!firebase.googleClientId.isEmpty())
+            result.insert(QStringLiteral("firebase_google_client_id"), firebase.googleClientId);
+        if (!firebase.projectId.isEmpty())
+            result.insert(QStringLiteral("firebase_project_id"), firebase.projectId);
+    }
     if (!rulesBundle.isEmpty())
         result.insert(QStringLiteral("rules_bundle"), rulesBundle.toVariantMap());
     if (!rulesContent.isEmpty())
@@ -242,6 +252,10 @@ bool ServerHelloPayload::parse(const QVariant &value, ServerHelloPayload *payloa
                            QStringLiteral("ServerHelloPayload"), error)
         || !optionalBool(object, QStringLiteral("firebase_auth_required"), false,
                          &parsed.firebaseAuthRequired, QStringLiteral("ServerHelloPayload"), error)
+        || !optionalString(object, "firebase_api_key", &parsed.firebase.apiKey, "ServerHelloPayload", error)
+        || !optionalString(object, "firebase_auth_domain", &parsed.firebase.authDomain, "ServerHelloPayload", error)
+        || !optionalString(object, "firebase_google_client_id", &parsed.firebase.googleClientId, "ServerHelloPayload", error)
+        || !optionalString(object, "firebase_project_id", &parsed.firebase.projectId, "ServerHelloPayload", error)
         || !requiredInt(object, QStringLiteral("card_count"), &parsed.cardCount,
                         QStringLiteral("ServerHelloPayload"), error)) {
         return false;

@@ -197,7 +197,7 @@ bool ClientLiveSession::consumeFrame(const QByteArray &frame, quint64 generation
         m_legacyHello = !message.payload.toMap().contains(QStringLiteral("firebase_auth_required"));
         m_sendFirebaseToken = hello.firebaseAuthRequired || (m_legacyHello && m_tokenProvider);
         if (hello.firebaseAuthRequired && !m_tokenProvider && m_canPrompt) {
-            promptFirebaseLogin();
+            promptFirebaseLogin(hello.firebase);
             return true;
         }
         if (m_core != nullptr) {
@@ -429,7 +429,7 @@ bool ClientLiveSession::dispatchMessage(const ProtocolMessage &message)
     return true;
 }
 
-void ClientLiveSession::promptFirebaseLogin()
+void ClientLiveSession::promptFirebaseLogin(const QSanProtocol::FirebaseClientConfig &config)
 {
     if ((m_options.host != "localhost" && m_options.host != "127.0.0.1") || !m_options.port) {
         fail(5, QStringLiteral("firebase_transport"),
@@ -443,7 +443,7 @@ void ClientLiveSession::promptFirebaseLogin()
     QPointer<ClientLiveSession> self(this);
     const auto generation = m_session.generation();
     const QString endpoint = m_options.host + ":" + QString::number(m_options.port);
-    loginPrompt(endpoint, [self, generation](TokenProvider provider) {
+    loginPrompt(endpoint, config, [self, generation](TokenProvider provider) {
         if (!self || self->m_shuttingDown || self->m_session.generation() != generation)
             return;
         if (!provider) {

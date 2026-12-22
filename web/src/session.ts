@@ -19,9 +19,18 @@ import { autoTableBgUrl, imagePathToUrl, isLightbox, lightboxBackgroundUrl } fro
 import { playNotificationAudio } from "./audio";
 
 const env = import.meta.env;
-const apiKey = env?.VITE_FIREBASE_API_KEY?.trim();
-const project = env?.VITE_FIREBASE_PROJECT_ID?.trim();
-const domain = env?.VITE_FIREBASE_AUTH_DOMAIN?.trim();
+function firebaseConfig(hello: JsonObject = {}) {
+  const field = (override: string | undefined, key: string) =>
+    override?.trim() || (typeof hello[key] === "string" ? hello[key].trim() : "");
+  const apiKey = field(env?.VITE_FIREBASE_API_KEY, "firebase_api_key");
+  const project = field(env?.VITE_FIREBASE_PROJECT_ID, "firebase_project_id");
+  const domain = field(env?.VITE_FIREBASE_AUTH_DOMAIN, "firebase_auth_domain");
+  const googleClient = field(env?.VITE_FIREBASE_GOOGLE_CLIENT_ID, "firebase_google_client_id");
+  const enabled = env?.VITE_FIREBASE_AUTH_ENABLED !== "false" && !!apiKey && !!project && !!domain;
+  return { apiKey, project, domain, googleClient, enabled };
+}
+
+export type FirebaseConfig = ReturnType<typeof firebaseConfig>;
 
 function safeServer(address: string): boolean {
   try {
@@ -34,6 +43,7 @@ function safeServer(address: string): boolean {
 }
 
 interface Credentials {
+  apiKey: string;
   server: string;
   id: string;
   refresh: string;
@@ -54,8 +64,6 @@ function logout(): void {
   renewal = undefined;
 }
 
-const googleClient = env?.VITE_FIREBASE_GOOGLE_CLIENT_ID?.trim();
-
 interface GoogleOAuth {
   initTokenClient(config: {
     client_id: string;
@@ -70,11 +78,11 @@ function googleOAuth(): GoogleOAuth | undefined {
   return (window as Window & { google?: { accounts?: { oauth2?: GoogleOAuth } } }).google?.accounts?.oauth2;
 }
 
-async function exchange(server: string, body: string | URLSearchParams, google = false): Promise<void> {
+async function exchange(server: string, apiKey: string, body: string | URLSearchParams,
+                        method: "signInWithPassword" | "signUp" | "signInWithIdp" = "signInWithPassword"): Promise<void> {
   const refreshing = typeof body !== "string";
   const endpoint = refreshing ? "https://securetoken.googleapis.com/v1/token"
-    : google ? "https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp"
-    : "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword";
+    : "https://identitytoolkit.googleapis.com/v1/accounts:" + method;
   const controller = new AbortController();
   pending = controller;
   const timeout = window.setTimeout(() => controller.abort(), 12000);
@@ -94,13 +102,15 @@ async function exchange(server: string, body: string | URLSearchParams, google =
         || !Number.isInteger(seconds) || seconds < 1 || seconds > 86400)
       throw new Error();
     const delay = seconds * 1000 - Math.min(60000, seconds * 100);
-    const current = credentials = { server, id, refresh, renewAt: Date.now() + delay };
+    const current = credentials = { server, apiKey, id, refresh, renewAt: Date.now() + delay };
     window.clearTimeout(timer);
     timer = window.setTimeout(() => {
       if (credentials === current) void renew(current).catch(() => { /* retry on signup */ });
     }, delay);
   } catch {
-    throw new Error(refreshing ? "登录已失效，请重新登录。" : google ? "Google 登录失败，请重试。" : "登录失败，请检查邮箱、密码和网络。");
+    throw new Error(refreshing ? "登录已失效，请重新登录。"
+      : method === "signInWithIdp" ? "Google 登录失败，请重试。"
+      : method === "signUp" ? "注册失败，请检查邮箱、密码和网络。" : "登录失败，请检查邮箱、密码和网络。");
   } finally {
     window.clearTimeout(timeout);
     if (pending === controller) pending = undefined;
@@ -109,7 +119,7 @@ async function exchange(server: string, body: string | URLSearchParams, google =
 
 function renew(current: Credentials): Promise<void> {
   if (!renewal) {
-    const request = exchange(current.server, new URLSearchParams({
+    const request = exchange(current.server, current.apiKey, new URLSearchParams({
       grant_type: "refresh_token", refresh_token: current.refresh
     })).finally(() => {
       if (renewal === request) renewal = undefined;
@@ -120,17 +130,17 @@ function renew(current: Credentials): Promise<void> {
 }
 
 export const firebaseLogin = {
-  enabled: env?.VITE_FIREBASE_AUTH_ENABLED === "true" && !!apiKey && !!project && !!domain,
-  project, domain, logout,
+  logout,
   signedIn: (server?: string) => !!credentials && (!server || credentials.server === server),
-  async login(server: string, email: string, password: string): Promise<void> {
+  async login(server: string, email: string, password: string, config: FirebaseConfig, register: boolean): Promise<void> {
     logout();
-    if (!window.isSecureContext || !safeServer(server))
+    if (!config.enabled || !window.isSecureContext || !safeServer(server))
       throw new Error("请使用 HTTPS 页面和 WSS 服务器，或在本机登录。");
-    await exchange(server, JSON.stringify({ email, password, returnSecureToken: true }));
+    await exchange(server, config.apiKey, JSON.stringify({ email, password, returnSecureToken: true }),
+      register ? "signUp" : "signInWithPassword");
   },
-  prepareGoogle(ready: () => void, failed: () => void): void {
-    if (!googleClient || !window.isSecureContext) return failed();
+  prepareGoogle(config: FirebaseConfig, ready: () => void, failed: () => void): void {
+    if (!config.enabled || !config.googleClient || !window.isSecureContext) return failed();
     if (googleOAuth()) return ready();
     const script = document.createElement("script");
     script.src = "https://accounts.google.com/gsi/client";
@@ -138,10 +148,10 @@ export const firebaseLogin = {
     script.onerror = failed;
     document.head.append(script);
   },
-  async google(server: string): Promise<void> {
+  async google(server: string, config: FirebaseConfig): Promise<void> {
     logout();
     const oauth = googleOAuth();
-    if (!window.isSecureContext || !safeServer(server) || !googleClient || !oauth)
+    if (!window.isSecureContext || !safeServer(server) || !config.enabled || !config.googleClient || !oauth)
       throw new Error("Google 登录不可用。");
     const controller = pending = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 120000);
@@ -150,7 +160,7 @@ export const firebaseLogin = {
       token = await new Promise<string>((resolve, reject) => {
         controller.signal.onabort = () => reject();
         oauth.initTokenClient({
-          client_id: googleClient, scope: "openid email profile", include_granted_scopes: false,
+          client_id: config.googleClient, scope: "openid email profile", include_granted_scopes: false,
           callback: result => result.access_token && !result.error ? resolve(result.access_token) : reject(),
           error_callback: () => reject()
         }).requestAccessToken();
@@ -162,11 +172,11 @@ export const firebaseLogin = {
       window.clearTimeout(timeout);
       if (pending === controller) pending = undefined;
     }
-    await exchange(server, JSON.stringify({
+    await exchange(server, config.apiKey, JSON.stringify({
       requestUri: window.location.origin + "/",
       postBody: new URLSearchParams({ providerId: "google.com", access_token: token }).toString(),
       returnSecureToken: true
-    }), true);
+    }), "signInWithIdp");
   },
   async token(server: string): Promise<string> {
     if (credentials?.server !== server)
@@ -193,7 +203,7 @@ export interface SessionOptions {
   wsUrl: string;
   firebaseIdToken?: string;
   useFirebaseLogin?: boolean;
-  promptFirebaseLogin?: (server: string) => Promise<FirebaseLoginResult | null>;
+  promptFirebaseLogin?: (server: string, config: FirebaseConfig) => Promise<FirebaseLoginResult | null>;
   screenName: string;
   avatar: string;
   reconnect: boolean;
@@ -425,7 +435,7 @@ export class LiveSession {
     });
   }
 
-  private promptLogin(options: SessionOptions): void {
+  private promptLogin(options: SessionOptions, hello?: JsonObject): void {
     if (!safeServer(options.wsUrl)) throw new Error("Firebase 登录需要 WSS 或本机服务器。");
     if (!options.promptFirebaseLogin) throw new Error("服务器要求 Firebase 登录。");
     // Give the player unlimited input time. A fresh generation also resets
@@ -434,7 +444,7 @@ export class LiveSession {
     const generation = this.generation;
     this.phase = "connecting";
     this.notify();
-    void options.promptFirebaseLogin(options.wsUrl).then(result => {
+    void options.promptFirebaseLogin(options.wsUrl, firebaseConfig(hello)).then(result => {
       if (this.generation !== generation) return;
       if (!result) throw new Error("已取消登录。");
       this.connect({ ...options, ...result, promptFirebaseLogin: undefined });
@@ -632,7 +642,7 @@ export class LiveSession {
         throw new Error("invalid firebase_auth_required");
       this.legacyHello = required === undefined;
       if (required && !options.firebaseIdToken && !options.useFirebaseLogin)
-        return this.promptLogin(options);
+        return this.promptLogin(options, message.payload);
       this.phase = "hello";
       this.state.setCardIdSpace(asNumber(message.payload.card_count));
       const generation = this.generation;

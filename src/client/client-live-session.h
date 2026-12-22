@@ -6,6 +6,7 @@
 #include "protocol/protocol-message.h"
 #include "protocol/protocol-runtime.h"
 #include "protocol/session/client-session-controller.h"
+#include "protocol/session/session-payloads.h"
 
 #include <functional>
 #include <QHash>
@@ -52,7 +53,8 @@ public:
 
     using TokenCallback = std::function<void(QString)>;
     using TokenProvider = std::function<void(TokenCallback)>;
-    using LoginPrompt = std::function<void(const QString &, std::function<void(TokenProvider)>)>;
+    using LoginPrompt = std::function<void(const QString &, const QSanProtocol::FirebaseClientConfig &,
+                                           std::function<void(TokenProvider)>)>;
     static void setFirebaseLoginPrompt(LoginPrompt prompt);
     void connectToServer(const ClientLiveSessionOptions &options,
                          ClientSocket *injectedSocket = nullptr);
@@ -93,7 +95,7 @@ signals:
 
 private:
     void detachSocket();
-    void promptFirebaseLogin();
+    void promptFirebaseLogin(const QSanProtocol::FirebaseClientConfig &config = {});
     bool sendSignup(const QString &token, QString *error);
     void beginConnection(bool reconnectRequested, ClientSocket *injectedSocket = nullptr);
     bool consumeFrame(const QByteArray &frame, quint64 generation);
