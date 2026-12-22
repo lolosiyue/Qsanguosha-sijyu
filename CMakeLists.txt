@@ -2003,6 +2003,25 @@ if(QSAN_BUILD_GUI)
             NO_GLOBAL_TARGET
         )
 
+        if(APPLE)
+            # AppleGui.cmake is included before lrelease, so the generated
+            # catalog is copied here, beside the tracked qt_zh_CN.qm.
+            if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+                set(qsan_bundle_qm_dir "$<TARGET_FILE_DIR:${QSAN_GUI_TARGET}>")
+            else()
+                set(qsan_bundle_qm_dir "$<TARGET_BUNDLE_CONTENT_DIR:${QSAN_GUI_TARGET}>/Resources")
+            endif()
+            foreach(qsan_qm IN LISTS qsan_qm_files)
+                get_filename_component(qsan_qm_name "${qsan_qm}" NAME)
+                add_custom_command(TARGET ${QSAN_GUI_TARGET} POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${qsan_qm}"
+                        "${qsan_bundle_qm_dir}/${qsan_qm_name}"
+                    VERBATIM
+                )
+            endforeach()
+        endif()
+
         if(ANDROID)
             get_filename_component(qsan_android_qt_prefix "${Qt6_DIR}/../../.." ABSOLUTE)
             file(GLOB qsan_android_qt_translations
