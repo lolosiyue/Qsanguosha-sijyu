@@ -3,6 +3,8 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QLockFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkReply>
 #include <QRegularExpression>
 #include <QThread>
@@ -83,9 +85,28 @@ void UpdateTransfer::catalog(const QUrl &url) {
     request(url);
 }
 void UpdateTransfer::download(const QSanUpdates::Entry &entry, const QString &userDataRoot) {
+    startDownload(entry, userDataRoot, entry.material ? QSanUpdates::PackageLimit : QSanUpdates::GameLimit);
+}
+void UpdateTransfer::downloadMedia(const QByteArray &manifest, const QString &cacheRoot) {
+    if (busy()) return;
+    const auto object = manifest.size() <= QSanUpdates::CatalogLimit
+        ? QJsonDocument::fromJson(manifest).object() : QJsonObject();
+    if (object.value("schema_version").toInt() != 1 || object.value("role").toString() != "media") {
+        emit failed(tr("Invalid full media manifest.")); return;
+    }
+    QSanUpdates::Entry entry;
+    entry.material = true;
+    entry.downloadable = true;
+    entry.url = QUrl(object.value("url").toString(), QUrl::StrictMode);
+    entry.sha256 = object.value("sha256").toString();
+    entry.size = object.value("size").toInteger();
+    // Full media uses the ZIP reader's bound. Keep modular packages at 256 MiB.
+    startDownload(entry, cacheRoot, 3LL * 1024 * 1024 * 1024);
+}
+void UpdateTransfer::startDownload(const QSanUpdates::Entry &entry, const QString &userDataRoot, qint64 limit) {
     if (busy()) return;
     if (!entry.downloadable || !QSanUpdates::safeHttps(entry.url) || entry.size <= 0
-        || entry.size > (entry.material ? QSanUpdates::PackageLimit : QSanUpdates::GameLimit)
+        || entry.size > limit
         || !QRegularExpression(QStringLiteral("^[0-9a-f]{64}$")).match(entry.sha256).hasMatch()) {
         emit failed(tr("The download descriptor is invalid.")); return;
     }
@@ -135,7 +156,8 @@ void UpdateTransfer::request(const QUrl &url) {
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setRawHeader("User-Agent", "QSanguosha-CheckUpdates/1");
     req.setRawHeader("Accept-Encoding", "identity");
-    req.setRawHeader("Accept", m_download ? "application/octet-stream" : "application/vnd.github+json");
+    req.setRawHeader("Accept", m_download ? "application/octet-stream"
+        : m_githubCatalog ? "application/vnd.github+json" : "application/json");
     if (url.host() == QStringLiteral("api.github.com")) req.setRawHeader("X-GitHub-Api-Version", "2022-11-28");
     if (m_download && m_offset) req.setRawHeader("Range", "bytes=" + QByteArray::number(m_offset) + '-');
     m_headers = false;

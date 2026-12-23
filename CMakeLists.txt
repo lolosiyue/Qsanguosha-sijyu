@@ -575,6 +575,16 @@ if(ANDROID)
     endif()
 endif()
 
+if(APPLE)
+    set(QSAN_MEDIA_MANIFEST_URL "" CACHE STRING "Public HTTPS URL of the full media manifest")
+    target_compile_definitions(qsanguosha_engine PUBLIC QSAN_APPLE_MEDIA)
+    target_sources(qsanguosha_engine PRIVATE
+        src/core/android-content-store.cpp src/core/android-content-store.h)
+    if(IOS)
+        target_link_libraries(qsanguosha_engine PUBLIC "-framework CoreFoundation")
+    endif()
+endif()
+
 # Desktop package installation uses the same bounded ZIP reader as Android.
 if(NOT ANDROID AND NOT EMSCRIPTEN AND NOT QSAN_BUILD_XP_LEGACY)
     find_package(ZLIB QUIET)
@@ -1539,11 +1549,17 @@ if(QSAN_BUILD_GUI)
         src/dialog/android-dialog-fit.cpp
         src/dialog/android-dialog-fit.h
     )
-    if(ANDROID)
+    if(ANDROID OR APPLE)
         target_sources(${QSAN_GUI_TARGET} PRIVATE
             src/dialog/android-content-dialog.cpp
             src/dialog/android-content-dialog.h
         )
+    endif()
+    if(APPLE)
+        target_compile_definitions(${QSAN_GUI_TARGET} PRIVATE
+            QSAN_MEDIA_MANIFEST_URL="${QSAN_MEDIA_MANIFEST_URL}")
+    endif()
+    if(ANDROID)
         qsan_configure_android_target(${QSAN_GUI_TARGET})
         qsan_add_android_runtime_assets(${QSAN_GUI_TARGET})
     endif()

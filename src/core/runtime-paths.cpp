@@ -9,6 +9,15 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QSet>
+#ifdef QSAN_APPLE_MEDIA
+#include <QFile>
+#include <QUuid>
+#include <QTemporaryDir>
+#include <memory>
+#ifdef Q_OS_IOS
+#include <CoreFoundation/CoreFoundation.h>
+#endif
+#endif
 
 #ifdef Q_OS_ANDROID
 #include "android_assets.h"
@@ -27,6 +36,10 @@ namespace
 using QSanRuntimePaths::AssetRootSource;
 
 QSanRuntimePaths::Resolution g_resolution;
+#ifdef QSAN_APPLE_MEDIA
+QString g_mediaRoot;
+std::unique_ptr<QTemporaryDir> g_legacyView;
+#endif
 QMutex g_packageDiagnosticMutex;
 QSet<QString> g_packageDiagnostics;
 
@@ -156,7 +169,9 @@ bool assetRootIsPackaged(AssetRootSource source)
 
 QString xdgUserDataRoot()
 {
-#ifdef Q_OS_ANDROID
+#ifdef QSAN_APPLE_MEDIA
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+#elif defined(Q_OS_ANDROID)
     // Keep settings/logs and the editable Lua runtime separate, all under app-private storage.
     const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     return appData.isEmpty() ? QString() : QDir(appData).filePath(QStringLiteral("userdata"));
@@ -230,6 +245,14 @@ bool resolve(const QStringList &arguments, QString *error)
         // Installed/portable layouts come first: a packaged binary must not use the assets
         // of some old source tree just because the user happened to launch it from inside
         // one.
+#ifdef QSAN_APPLE_MEDIA
+        // Contents/MacOS on macOS, flat .app on iOS.
+        tryCandidate(appDir.filePath(QStringLiteral("../Resources")), QStringLiteral("apple-resources"),
+                     AssetRootSource::PortableBundle)
+            || tryCandidate(g_resolution.applicationDir, QStringLiteral("apple-bundle"),
+                            AssetRootSource::PortableBundle)
+            ||
+#endif
         tryCandidate(appDir.filePath(QStringLiteral(QSAN_BIN_TO_DATA_RELATIVE)),
                      QStringLiteral("installed-prefix"), AssetRootSource::InstalledPrefix)
             || tryCandidate(appDir.filePath(QStringLiteral("share/qsanguosha")),
@@ -254,16 +277,27 @@ bool resolve(const QStringList &arguments, QString *error)
             "QSAN_ASSET_ROOT to a directory that contains lua/config.lua.");
     }
 
+#ifdef Q_OS_IOS
+    const QString userOverride; // Always use the app container on iOS.
+#else
     const QString userOverride = qEnvironmentVariable("QSAN_USER_DATA_ROOT");
+#endif
     if (!userOverride.isEmpty())
         g_resolution.userDataRoot = cleanedAbsolutePath(userOverride);
+#ifndef QSAN_APPLE_MEDIA
     else if (assetRootIsPackaged(g_resolution.assetRootSource))
         g_resolution.userDataRoot = cleanedAbsolutePath(xdgUserDataRoot());
     else if (!g_resolution.assetRoot.isEmpty())
         g_resolution.userDataRoot = g_resolution.assetRoot;
+#endif
     else
         g_resolution.userDataRoot = cleanedAbsolutePath(xdgUserDataRoot());
 
+#ifdef QSAN_APPLE_MEDIA
+    // Resolve Apple's /var alias before applying the store's no-symlink checks.
+    if (!g_resolution.userDataRoot.isEmpty() && QDir().mkpath(g_resolution.userDataRoot))
+        g_resolution.userDataRoot = QFileInfo(g_resolution.userDataRoot).canonicalFilePath();
+#endif
     g_resolution.resolved = true;
 
     if (g_resolution.error.isEmpty()) {
@@ -273,6 +307,10 @@ bool resolve(const QStringList &arguments, QString *error)
         if (!QDir::setCurrent(g_resolution.assetRoot))
             g_resolution.error = QStringLiteral("Unable to enter the QSanguosha data directory: %1")
                                      .arg(g_resolution.assetRoot);
+#ifdef QSAN_APPLE_MEDIA
+        else
+            refreshMediaRoot();
+#endif
     }
 
     if (error != nullptr)
@@ -305,11 +343,102 @@ QString userDataRoot()
     return g_resolution.userDataRoot;
 }
 
+#ifdef QSAN_APPLE_MEDIA
+QString prepareMediaCache(const QString &userRoot, QString *error)
+{
+    const QString cache = QDir(userRoot).filePath(QStringLiteral("media-cache"));
+    if (userRoot.isEmpty() || !QDir::isAbsolutePath(userRoot) || QFileInfo(cache).isSymLink()
+        || !QDir().mkpath(cache) || QFileInfo(cache).canonicalFilePath() != cache) {
+        if (error) *error = QCoreApplication::translate("RuntimePaths", "Cannot create the media cache.");
+        return {};
+    }
+#ifdef Q_OS_IOS
+    const QByteArray path = QFile::encodeName(cache);
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(nullptr,
+        reinterpret_cast<const UInt8 *>(path.constData()), path.size(), true);
+    const bool excluded = url && CFURLSetResourcePropertyForKey(url,
+        kCFURLIsExcludedFromBackupKey, kCFBooleanTrue, nullptr);
+    if (url) CFRelease(url);
+    if (!excluded) {
+        if (error) *error = QCoreApplication::translate("RuntimePaths", "Cannot exclude media from iCloud backup.");
+        return {};
+    }
+#endif
+    return cache;
+}
+
+bool hasFullMedia(const QString &root)
+{
+    // Match the skin bank's card-back probe and also check a base UI sound.
+    for (const auto &name : {QStringLiteral("image/system/card-back.png"),
+                             QStringLiteral("audio/system/button-down.ogg")}) {
+        const QFileInfo file(root.isEmpty() ? assetPath(name) : QDir(root).filePath(name));
+        if (!file.isFile() || !file.isReadable() || file.size() <= 0) return false;
+    }
+    return true;
+}
+
+void refreshMediaRoot()
+{
+    if (g_legacyView) {
+        QDir::setCurrent(assetRoot());
+        g_legacyView.reset();
+    }
+    g_mediaRoot.clear();
+    if (userDataRoot().isEmpty() || assetRoot().isEmpty()) return;
+    const QString cache = userDataRoot() + "/media-cache";
+    QFile pointer(cache + "/current");
+    if (QFileInfo(cache).isSymLink() || QFileInfo(pointer).isSymLink()
+        || !pointer.open(QIODevice::ReadOnly)) return;
+    const QString id = QString::fromLatin1(pointer.read(37));
+    if (QUuid(id).isNull() || QUuid(id).toString(QUuid::WithoutBraces) != id) return;
+    const QString path = cache + '/' + id;
+    if (QFileInfo(path).isSymLink() || !hasFullMedia(path)) return;
+    g_mediaRoot = path;
+
+    // Old HTML, QML and audio probes still open CWD-relative files. Give each
+    // process a fresh view so links to a relocated bundle never persist across
+    // updates. Explicit package and Lua resolution keeps the original assetRoot.
+    auto view = std::make_unique<QTemporaryDir>();
+    if (!view->isValid()) {
+        qWarning() << "Cannot create legacy media view:" << view->errorString();
+        return;
+    }
+    const QDir bundle(assetRoot());
+    QMap<QString, QString> links;
+    for (const QString &name : bundle.entryList(QDir::AllEntries | QDir::NoDotAndDotDot))
+        links.insert(name, bundle.filePath(name));
+    for (const QString &name : {QStringLiteral("image"), QStringLiteral("audio"), QStringLiteral("font")}) {
+        const QString media = path + '/' + name;
+        if (QFileInfo(media).isDir() && !QFileInfo(media).isSymLink()) links.insert(name, media);
+    }
+    for (auto it = links.cbegin(); it != links.cend(); ++it) {
+        const QString &source = it.value();
+        const QString &name = it.key();
+        if (!QFile::link(source, view->filePath(name))) {
+            qWarning() << "Cannot link legacy asset:" << name;
+            return;
+        }
+    }
+    if (QDir::setCurrent(view->path())) g_legacyView = std::move(view);
+}
+#endif
+
 QString assetPath(const QString &relative)
 {
     const QString root = assetRoot();
     if (relative.isEmpty())
         return root;
+#ifdef QSAN_APPLE_MEDIA
+    if (!g_mediaRoot.isEmpty() && (relative == "image" || relative == "audio" || relative == "font"
+        || relative.startsWith("image/") || relative.startsWith("audio/")
+        || relative.startsWith("font/")) && !relative.contains('\\') && !relative.contains(':')
+        && !relative.contains(QChar::Null) && QDir::cleanPath(relative) == relative) {
+        const QFileInfo file(g_mediaRoot + '/' + relative);
+        if (file.exists() && file.canonicalFilePath().startsWith(g_mediaRoot + '/'))
+            return file.absoluteFilePath();
+    }
+#endif
     if (relative.startsWith(QLatin1String("package://"))
         || relative.startsWith(QLatin1String("image/")) || relative.startsWith(QLatin1String("audio/"))) {
         QString error;
@@ -426,6 +555,11 @@ QVariantMap describe()
 
 void resetForTesting()
 {
+#ifdef QSAN_APPLE_MEDIA
+    if (g_legacyView && QDir::currentPath() == g_legacyView->path()) QDir::setCurrent(assetRoot());
+    g_legacyView.reset();
+    g_mediaRoot.clear();
+#endif
     g_resolution = Resolution();
     QSanPackages::clearCatalog();
     QMutexLocker lock(&g_packageDiagnosticMutex);

@@ -1,8 +1,12 @@
 #include "android-content-store.h"
 #include "android-zip-reader.h"
+#ifdef QSAN_APPLE_MEDIA
+#include "runtime-paths.h"
+#else
 #include "android_assets.h"
 #include "package-catalog.h"
 #include "rules-content-manifest.h"
+#endif
 
 #include <QBuffer>
 #include <QDir>
@@ -32,6 +36,7 @@
 namespace {
 constexpr qint64 kJsonLimit = 32 * 1024 * 1024;
 constexpr quint64 kReserve = 64 * 1024 * 1024;
+#ifndef QSAN_APPLE_MEDIA
 // 3 refreshes lua/ai/mode-ai.lua. The room calls sgs.registerStandardModeAI after loading it.
 constexpr int kBootstrapVersion = 3;
 constexpr int kPresentationVersion = 1;
@@ -41,6 +46,7 @@ constexpr bool kDevContentSync = true;
 #else
 constexpr bool kDevContentSync = false;
 #endif
+#endif
 bool cancelled(AndroidContentStore::Cancelled *cancel, QString *error);
 bool fail(QString *error, const QString &message)
 {
@@ -48,6 +54,7 @@ bool fail(QString *error, const QString &message)
     return false;
 }
 QString uuid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
+#ifndef QSAN_APPLE_MEDIA
 bool versionId(const QString &id)
 {
     static const QRegularExpression pattern(QStringLiteral("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"));
@@ -58,6 +65,7 @@ bool packageId(const QString &id)
     static const QRegularExpression pattern(QStringLiteral("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"));
     return pattern.match(id).hasMatch();
 }
+#endif
 bool safePath(const QString &path)
 {
     if (path.isEmpty() || path.startsWith('/') || path.contains('\\')
@@ -75,6 +83,7 @@ bool mediaPath(const QString &path)
 {
     return safePath(path) && (path.startsWith("image/") || path.startsWith("audio/") || path.startsWith("font/"));
 }
+#ifndef QSAN_APPLE_MEDIA
 bool optionalMediaPath(const QString &path)
 {
     if (mediaPath(path)) return true;
@@ -92,6 +101,7 @@ bool extensionPath(const QString &path)
     if (!safePath(path) || !path.endsWith(".lua")) return false;
     return !coreLuaPath(path) && (path.startsWith("extensions/") || path.startsWith("lua/") || path.startsWith("lang/"));
 }
+#endif
 bool directory(const QString &path, QString *error, QSet<QString> *checked = nullptr)
 {
     QFileInfo info(path);
@@ -103,6 +113,7 @@ bool directory(const QString &path, QString *error, QSet<QString> *checked = nul
     if (checked) checked->insert(info.absoluteFilePath());
     return true;
 }
+#ifndef QSAN_APPLE_MEDIA
 bool realParents(const QString &path, QSet<QString> *checked = nullptr)
 {
     QDir parent = QFileInfo(path).dir();
@@ -175,6 +186,7 @@ bool jsonWrite(const QString &path, const QVariantMap &map, QString *error)
         || file.write(bytes) != bytes.size() || !file.commit()) return fail(error, AndroidContentStore::tr("cannot atomically publish metadata: %1").arg(path));
     return true;
 }
+#endif
 bool space(const QString &path, quint64 bytes, QString *error)
 {
     QStorageInfo storage(path);
@@ -184,6 +196,7 @@ bool space(const QString &path, quint64 bytes, QString *error)
         return fail(error, AndroidContentStore::tr("insufficient private storage for a complete content version"));
     return true;
 }
+#ifndef QSAN_APPLE_MEDIA
 bool copyFile(const QString &source, const QString &target, QString *error, bool shareMedia = false,
               AndroidContentStore::Cancelled *cancel = nullptr, QSet<QString> *checked = nullptr,
               bool optionalMedia = false)
@@ -451,6 +464,7 @@ bool mergeBaselinePackages(const QVariantMap &snapshot, const QVariantMap &base,
     merged->insert("baseline_packages", baselineIds);
     return true;
 }
+#endif
 bool cancelled(AndroidContentStore::Cancelled *cancel, QString *error)
 {
     if (!cancel || !cancel->load()) return false;
@@ -472,6 +486,7 @@ bool readZipJson(AndroidZipReader &reader, const AndroidZipReader::Entry &entry,
 }
 }
 
+#ifndef QSAN_APPLE_MEDIA
 AndroidContentStore::AndroidContentStore(const QString &appDataRoot)
 {
     const QString selected = appDataRoot.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) : appDataRoot;
@@ -1423,6 +1438,9 @@ QVariantMap withPackage(const QVariantMap &snapshot, QVariantMap package)
     if (package.value("role").toString() == "extension") result.insert("last_extension_import", package.value("id"));
     return result;
 }
+#else
+namespace {
+#endif
 bool extractFile(AndroidZipReader &reader, const AndroidZipReader::Entry &entry,
                  const QString &path, AndroidContentStore::Cancelled *cancel,
                  const AndroidContentStore::Progress &progress, QString *error,
@@ -1445,6 +1463,7 @@ bool extractFile(AndroidZipReader &reader, const AndroidZipReader::Entry &entry,
     return output.commit() || fail(error, AndroidContentStore::tr("cannot publish imported file"));
 #endif
 }
+#ifndef QSAN_APPLE_MEDIA
 bool syncStagedPayload(const QString &root, QString *error)
 {
 #ifdef Q_OS_ANDROID
@@ -1497,14 +1516,30 @@ bool coverage(const QVariantList &entries, const QStringList &files, QString *er
         if (path.endsWith(".lua") && !declared.contains(key(path))) return fail(error, AndroidContentStore::tr("undeclared Lua in extension package: %1").arg(path));
     return !entries.isEmpty() || fail(error, AndroidContentStore::tr("extension package contains no extension script"));
 }
+#endif
 }
 
+#ifdef QSAN_APPLE_MEDIA
+bool AndroidContentStore::installMedia(const QString &userRoot, QIODevice &source,
+                                       Cancelled *cancel, const Progress &progress, QString *error)
+{
+    const QString m_storeRoot = QSanRuntimePaths::prepareMediaCache(userRoot, error);
+    if (m_storeRoot.isEmpty()) return false;
+    QLockFile lock(m_storeRoot + "/install.lock");
+    if (!lock.tryLock(0)) return fail(error, tr("Another media import is running."));
+    if (!directory(m_storeRoot + "/staging", error)) return false;
+    // An interrupted install never changes the current pointer.
+    QDir staging(m_storeRoot + "/staging");
+    for (const QString &name : staging.entryList({"media-*"}, QDir::Dirs | QDir::NoSymLinks))
+        QDir(staging.filePath(name)).removeRecursively();
+#else
 bool AndroidContentStore::stageMedia(QIODevice &source, Cancelled *cancel, const Progress &progress, QString *error)
 {
     QElapsedTimer timer;
     timer.start();
     if (!m_prepared) return fail(error, tr("content store has not been prepared"));
     QLockFile lock(m_lockPath); if (!lock.tryLock(1000)) return fail(error, tr("content store is busy"));
+#endif
     ImportLimits limits;
     limits.maxArchiveBytes = quint64(3) * 1024 * 1024 * 1024;
     limits.maxExpandedBytes = quint64(4) * 1024 * 1024 * 1024;
@@ -1512,7 +1547,9 @@ bool AndroidContentStore::stageMedia(QIODevice &source, Cancelled *cancel, const
     limits.maxEntries = 200000; limits.maxCompressionRatio = 200;
     AndroidZipReader reader(m_storeRoot + QStringLiteral("/staging"));
     if (!reader.open(source, limits, cancel, error)) return false;
+#ifndef QSAN_APPLE_MEDIA
     const qint64 archiveReady = timer.elapsed();
+#endif
     const AndroidZipReader::Entry *manifestEntry = nullptr;
     QMap<QString, const AndroidZipReader::Entry *> payload;
     quint64 total = 0;
@@ -1552,6 +1589,28 @@ bool AndroidContentStore::stageMedia(QIODevice &source, Cancelled *cancel, const
         completed += it.value()->uncompressedSize;
     }
     const QString blob = uuid();
+#ifdef QSAN_APPLE_MEDIA
+    const QString target = m_storeRoot + '/' + blob;
+    if (!QSanRuntimePaths::hasFullMedia(temp.path() + "/runtime"))
+        return fail(error, tr("The ZIP must include the card back and sound effects."));
+    if (cancelled(cancel, error)) return false;
+    if (!QDir().rename(temp.path() + "/runtime", target))
+        return fail(error, tr("Cannot publish media directory."));
+    QSaveFile pointer(m_storeRoot + "/current");
+    const QByteArray bytes = blob.toLatin1();
+    if (!pointer.open(QIODevice::WriteOnly) || pointer.write(bytes) != bytes.size()
+        || !pointer.commit()) {
+        QDir(target).removeRecursively();
+        return fail(error, tr("Cannot activate imported media."));
+    }
+    // Only directories created by this store can be retired.
+    QDir cache(m_storeRoot);
+    for (const QString &name : cache.entryList(QDir::Dirs | QDir::NoSymLinks | QDir::NoDotAndDotDot)) {
+        if (name != blob && !QUuid(name).isNull() && QUuid(name).toString(QUuid::WithoutBraces) == name)
+            QDir(cache.filePath(name)).removeRecursively();
+    }
+    return true;
+#else
     QVariantMap package = infoMap("media", blob, payload.keys(), {}, false);
     package.insert("role", "media"); package.insert("complete_media", true);
     package.insert("media_records", manifest.value("files"));
@@ -1569,8 +1628,10 @@ bool AndroidContentStore::stageMedia(QIODevice &source, Cancelled *cancel, const
           static_cast<long long>(payloadReady - archiveReady), static_cast<long long>(timer.elapsed() - payloadReady),
           static_cast<long long>(timer.elapsed()));
     return result;
+#endif
 }
 
+#ifndef QSAN_APPLE_MEDIA
 bool AndroidContentStore::stageExtension(QIODevice &source, const QString &filename,
                                         const QString &bundleId, Cancelled *cancel,
                                         const Progress &progress, QString *error)
@@ -1732,3 +1793,5 @@ bool AndroidContentStore::stageModularPackage(QIODevice &source, const QString &
     if (!result) collectUnusedVersions();
     return result;
 }
+
+#endif

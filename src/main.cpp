@@ -59,6 +59,10 @@
 #include "testing/ui-startup-smoke-controller.h"
 #include "testing/replay-inspector.h"
 #include "websocket-gateway.h"
+#ifdef QSAN_APPLE_MEDIA
+#include "android-content-dialog.h"
+#include "skin-bank.h"
+#endif
 #ifdef Q_OS_ANDROID
 #include "android-content-store.h"
 #include "android-content-dialog.h"
@@ -337,7 +341,8 @@ int main(int argc, char *argv[]) {
     } else if (headlessApp)
         new QCoreApplication(argc, argv);
     else {
-#if QSAN_CONTROLLER_ENABLED && !defined(Q_OS_ANDROID)
+#if QSAN_CONTROLLER_ENABLED && !defined(Q_OS_ANDROID) && !defined(QSAN_APPLE_MEDIA)
+        // Android SAF and Apple document providers require the system picker.
         // Native platform file pickers do not expose a Qt focus/control tree.
         // Controller builds use Qt's widget picker and on-screen text entry.
         QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
@@ -545,6 +550,15 @@ int main(int argc, char *argv[]) {
     qApp->installTranslator(&qt_translator);
     qApp->installTranslator(&translator);
 
+#ifdef QSAN_APPLE_MEDIA
+    auto media = AndroidContentDialog::Choice::Ready;
+    if (!headlessApp && !uiStartupSmoke && !multimediaSmoke && !effectsSmoke
+        && !replayInspection && !NetworkUiSmokeController::isRequested(appArgs)) {
+        media = AndroidContentDialog::prepareMedia();
+        if (media == AndroidContentDialog::Choice::Quit) return 0;
+    }
+#endif
+
 #if QSAN_ENABLE_QML && !defined(Q_OS_ANDROID)
     // The boot animation runs on its own render thread while the engine blocks this one.
     BootSplash *bootSplash = nullptr;
@@ -580,6 +594,12 @@ int main(int argc, char *argv[]) {
                 QStringLiteral("EngineBootstrap::initialize failed"), 1);
         return 1;
     }
+#ifdef QSAN_APPLE_MEDIA
+    if (media == AndroidContentDialog::Choice::Text) {
+        auto &factory = QSanSkinFactory::getInstance();
+        factory.switchSkin(factory.S_TEXT_SKIN_NAME);
+    }
+#endif
     startupPhase.next("main.engine_connections");
     // Do not destroy Engine from aboutToQuit: deferred deletion can invalidate the global Sanguosha pointer during teardown.
     QObject::disconnect(qApp, SIGNAL(aboutToQuit()), Sanguosha, SLOT(deleteLater()));

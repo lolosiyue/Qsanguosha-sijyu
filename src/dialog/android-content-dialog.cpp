@@ -27,6 +27,100 @@
 #include <QVBoxLayout>
 #include <memory>
 
+#ifdef QSAN_APPLE_MEDIA
+#include "runtime-paths.h"
+#include "update-dialog.h"
+#include <QProgressDialog>
+
+namespace {
+bool importMedia(QWidget *parent, const QString &path, QString *error)
+{
+    QProgressDialog dialog(AndroidContentDialog::tr("Installing media…"),
+                           AndroidContentDialog::tr("Cancel"), 0, 1000, parent);
+    dialog.setAutoClose(false);
+    dialog.setAutoReset(false);
+    std::atomic_bool cancel{false};
+    bool ok = false;
+    std::unique_ptr<QThread> worker(QThread::create([&] {
+        QFile source(path);
+        if (!source.open(QIODevice::ReadOnly)) {
+            *error = source.errorString();
+            return;
+        }
+        int last = -1;
+        auto report = [&](quint64 done, quint64 total) {
+            const int value = total ? int(done * 1000 / total) : 0;
+            if (last == value) return;
+            last = value;
+            QMetaObject::invokeMethod(&dialog, [&, value] { dialog.setValue(value); }, Qt::QueuedConnection);
+        };
+        ok = AndroidContentStore::installMedia(QSanRuntimePaths::userDataRoot(), source,
+                                               &cancel, report, error);
+    }));
+    QObject::connect(worker.get(), &QThread::finished, &dialog, &QDialog::accept);
+    worker->start();
+    dialog.exec();
+    cancel = true;
+    worker->wait();
+    return ok;
+}
+}
+
+AndroidContentDialog::Choice AndroidContentDialog::prepareMedia(QNetworkAccessManager *network)
+{
+    using namespace QSanRuntimePaths;
+    if (hasFullMedia())
+        return Choice::Ready;
+
+    QDialog page;
+    page.setWindowTitle(tr("Game resources"));
+    page.setAttribute(Qt::WA_QuitOnClose, false);
+    auto *layout = new QVBoxLayout(&page);
+    auto *status = new QLabel(tr("Pictures or sound effects are missing. You can play with text cards now and install media on a later launch."));
+    status->setTextFormat(Qt::PlainText);
+    status->setWordWrap(true);
+    layout->addWidget(status);
+    auto *url = new QLineEdit(QString::fromUtf8(QSAN_MEDIA_MANIFEST_URL));
+    url->setPlaceholderText(tr("Public HTTPS media manifest URL"));
+    url->setAccessibleName(url->placeholderText());
+    layout->addWidget(url);
+    auto *download = new QPushButton(tr("Download from R2"));
+    auto *local = new QPushButton(tr("Import media ZIP…"));
+    auto *skip = new QPushButton(tr("Play with text cards"));
+    for (auto *button : {download, local, skip}) {
+        button->setMinimumHeight(44);
+        layout->addWidget(button);
+    }
+    auto install = [&](const QString &path, bool downloaded) {
+        QString error;
+        if (!importMedia(&page, path, &error)) {
+            status->setText(error.isEmpty() ? tr("Import cancelled.") : error);
+            return;
+        }
+        refreshMediaRoot();
+        if (downloaded) QFile::remove(path);
+        page.accept();
+    };
+    QObject::connect(download, &QPushButton::clicked, &page, [&] {
+        QString error;
+        const QUrl manifest(url->text().trimmed(), QUrl::StrictMode);
+        const QString path = UpdateDialog::downloadMedia(&page, manifest, &error, network);
+        if (!path.isEmpty()) install(path, true);
+        else if (!error.isEmpty()) status->setText(error);
+    });
+    QObject::connect(local, &QPushButton::clicked, &page, [&] {
+        // Keep the native picker (Files on iOS). Never retain a provider URL across launches.
+        const QString path = QFileDialog::getOpenFileName(&page, tr("Select media ZIP"), {}, tr("ZIP (*.zip)"));
+        if (!path.isEmpty()) install(path, false);
+    });
+    Choice choice = Choice::Ready;
+    QObject::connect(skip, &QPushButton::clicked, &page, [&] {
+        choice = Choice::Text;
+        page.accept();
+    });
+    return page.exec() == QDialog::Accepted ? choice : Choice::Quit;
+}
+#else
 namespace {
 AndroidContentStore *contentStore = nullptr;
 
@@ -509,3 +603,5 @@ void AndroidContentDialog::exportOrder()
         || !contentStore->exportDescriptor(file, &error) || !file.flush())
         QMessageBox::warning(this, tr("Export failed"), error.isEmpty() ? file.errorString() : error);
 }
+
+#endif

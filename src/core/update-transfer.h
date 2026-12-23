@@ -21,6 +21,7 @@ public:
     ~UpdateTransfer() override;
     void catalog(const QUrl &url);
     void download(const QSanUpdates::Entry &entry, const QString &userDataRoot);
+    void downloadMedia(const QByteArray &manifest, const QString &cacheRoot);
     void cancel();
     bool busy() const;
 signals:
@@ -29,6 +30,7 @@ signals:
     void failed(const QString &message);
     void progress(qint64 bytes, qint64 total);
 private:
+    void startDownload(const QSanUpdates::Entry &entry, const QString &root, qint64 limit);
     void request(const QUrl &url);
     bool headers();
     void consume();
