@@ -15,7 +15,7 @@
 #include <QStandardPaths>
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
-#else
+#elif !defined(Q_OS_IOS)
 #include <QProcess>
 #include <QTemporaryDir>
 #ifdef Q_OS_WIN
@@ -122,6 +122,10 @@ private:
         QJniObject::callStaticMethod<void>("org/qsanguosha/game/UpdateInstaller", "install",
             "(Landroid/content/Context;Ljava/lang/String;)V", context.object(),
             QJniObject::fromString(file).object<jstring>());
+        deleteLater();
+#elif defined(Q_OS_IOS)
+        // iOS has no QProcess, and catalog() never selects a desktop payload.
+        Q_UNUSED(file);
         deleteLater();
 #else
         // The helper stages the verified payload before asking the GUI to exit.

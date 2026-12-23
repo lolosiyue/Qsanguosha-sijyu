@@ -136,6 +136,15 @@ void UpdateTransfer::startDownload(const QSanUpdates::Entry &entry, const QStrin
     if (m_offset == entry.size) { m_file.close(); verify(m_partial, false); return; }
     // Budget the full response even when resuming: an endpoint may ignore Range.
     QStorageInfo storage(root); storage.refresh();
+#ifdef Q_OS_MACOS
+    // APFS can report the sealed system volume for a path that lives on Data.
+    if (storage.isReadOnly() && QFileInfo(root).isWritable()) {
+        QStorageInfo data(QStringLiteral("/System/Volumes/Data"));
+        data.refresh();
+        if (data.isValid() && data.isReady() && !data.isReadOnly())
+            storage = data;
+    }
+#endif
     constexpr qint64 reserve = 512LL * 1024 * 1024;
     if (!storage.isValid() || !storage.isReady() || storage.isReadOnly()
         || storage.bytesAvailable() < entry.size + reserve) {
