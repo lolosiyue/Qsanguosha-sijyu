@@ -1402,6 +1402,14 @@ void MainWindow::applyBigPictureMode()
 
 void MainWindow::restoreWindowPlacement()
 {
+#ifdef Q_OS_IOS
+	// The desktop window size is landscape. Fill the phone instead, and leave
+	// rotation free so portrait and both landscape orientations can resize it.
+	if (QScreen *screen = QGuiApplication::primaryScreen())
+		setGeometry(screen->geometry());
+	setWindowState(windowState() | Qt::WindowFullScreen);
+	return;
+#endif
 	const QSize requested = Config.value("WindowSize", QSize(1366, 706)).toSize();
 	const QRect placed = placedOnScreen(requested,
 		Config.value("WindowPosition", QPoint(0, 0)).toPoint());
@@ -2461,7 +2469,10 @@ void MainWindow::enableDialogButtons()
 
 void MainWindow::startGameInAnotherInstance()
 {
-#ifdef QSAN_XP_LEGACY
+#ifdef Q_OS_IOS
+	QMessageBox::information(this, windowTitle(),
+		tr("Starting another game instance is not supported on iOS."));
+#elif defined(QSAN_XP_LEGACY)
 	if (!localServer->isReady()) return;
 	QProcess::startDetached(QApplication::applicationFilePath(),
 		QStringList() << ("-connect:" + localServer->endpoint())

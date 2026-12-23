@@ -7,6 +7,10 @@
 #include "crashhandler.h"
 #include <QMutexLocker>
 #include <atomic>
+#ifdef Q_OS_IOS
+#include <QDir>
+#include <QStandardPaths>
+#endif
 #if !defined(QSAN_ENGINE_BUILD)
 #include <QApplication>
 #include <QStyleFactory>
@@ -15,6 +19,22 @@
 #endif
 
 Settings Config;
+
+#ifdef Q_OS_IOS
+namespace {
+QString iosConfigFile()
+{
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (dir.isEmpty())
+        dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    if (!dir.isEmpty())
+        QDir().mkpath(dir);
+    return dir.isEmpty()
+        ? QStringLiteral("config.ini")
+        : QDir(dir).filePath(QStringLiteral("config.ini"));
+}
+}
+#endif
 
 #if !defined(QSAN_ENGINE_BUILD)
 // Build the light/dark base palette without relying on standardPalette().
@@ -231,6 +251,11 @@ Settings::Settings()
         : QStringLiteral("config.ini"), QSettings::IniFormat)
 #elif defined(Q_OS_ANDROID)
     : QSettings(getAndroidConfigPath(), QSettings::IniFormat)
+#elif defined(Q_OS_IOS)
+    // Native CFPreferences sync during static initialization aborts on iOS.
+    // A relative name would follow the process working directory, which is
+    // not the app sandbox when this global is constructed.
+    : QSettings(iosConfigFile(), QSettings::IniFormat)
 #else
     : QSettings("QSanguosha.org", "QSanguosha")
 #endif

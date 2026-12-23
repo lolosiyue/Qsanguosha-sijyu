@@ -35,8 +35,15 @@
 namespace {
 bool importMedia(QWidget *parent, const QString &path, QString *error)
 {
+#ifdef Q_OS_IOS
+    // An empty cancel label omits the QPushButton. Destroying that button on
+    // iOS crashes Qt's accessibility bridge during the Import click.
+    QProgressDialog dialog(AndroidContentDialog::tr("Installing media…"),
+                           QString(), 0, 1000, parent);
+#else
     QProgressDialog dialog(AndroidContentDialog::tr("Installing media…"),
                            AndroidContentDialog::tr("Cancel"), 0, 1000, parent);
+#endif
     dialog.setAutoClose(false);
     dialog.setAutoReset(false);
     std::atomic_bool cancel{false};
@@ -72,7 +79,16 @@ AndroidContentDialog::Choice AndroidContentDialog::prepareMedia(QNetworkAccessMa
     if (hasFullMedia())
         return Choice::Ready;
 
-    QDialog page;
+    // On iOS, destroying this dialog's QPushButtons crashes Qt accessibility
+    // (QAccessibleButton::role -> QAbstractButton::isCheckable on a null button).
+    // Keep the startup dialog alive for the process instead of deleting it.
+#ifdef Q_OS_IOS
+    auto *pageHeap = new QDialog;
+    QDialog &page = *pageHeap;
+#else
+    QDialog pageStorage;
+    QDialog &page = pageStorage;
+#endif
     page.setWindowTitle(tr("Game resources"));
     page.setAttribute(Qt::WA_QuitOnClose, false);
     auto *layout = new QVBoxLayout(&page);
@@ -99,7 +115,7 @@ AndroidContentDialog::Choice AndroidContentDialog::prepareMedia(QNetworkAccessMa
         }
         refreshMediaRoot();
         if (downloaded) QFile::remove(path);
-        page.accept();
+        QTimer::singleShot(0, &page, [&page] { page.accept(); });
     };
     QObject::connect(download, &QPushButton::clicked, &page, [&] {
         QString error;
@@ -116,9 +132,13 @@ AndroidContentDialog::Choice AndroidContentDialog::prepareMedia(QNetworkAccessMa
     Choice choice = Choice::Ready;
     QObject::connect(skip, &QPushButton::clicked, &page, [&] {
         choice = Choice::Text;
-        page.accept();
+        QTimer::singleShot(0, &page, [&page] { page.accept(); });
     });
-    return page.exec() == QDialog::Accepted ? choice : Choice::Quit;
+    const Choice result = page.exec() == QDialog::Accepted ? choice : Choice::Quit;
+#ifdef Q_OS_IOS
+    page.hide();
+#endif
+    return result;
 }
 #else
 namespace {

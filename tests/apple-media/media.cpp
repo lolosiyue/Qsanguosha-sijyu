@@ -59,8 +59,8 @@ class MediaTest : public QObject {
     Q_OBJECT
     QTemporaryDir tmp;
     const QString fixtures = QDir::currentPath();
-    const QString bundle = tmp.filePath("bundle");
-    const QString profile = tmp.filePath("profile");
+    QString bundle = tmp.filePath("bundle");
+    QString profile = tmp.filePath("profile");
     const QString card = "image/system/card-back.png";
     bool install(const QString &path, bool cancelled = false) {
         QFile file(path);
@@ -81,6 +81,10 @@ private slots:
             QVERIFY(file.open(QIODevice::WriteOnly));
             QCOMPARE(file.write("bundle"), 6);
         }
+        QVERIFY(QDir().mkpath(profile));
+        // QTemporaryDir reports /var, while Apple media stores the canonical /private/var path.
+        bundle = QFileInfo(bundle).canonicalFilePath();
+        profile = QFileInfo(profile).canonicalFilePath();
         QStandardPaths::setTestModeEnabled(true);
         qunsetenv("QSAN_USER_DATA_ROOT");
         QVERIFY(resolve({"app", "--asset-root", bundle}));

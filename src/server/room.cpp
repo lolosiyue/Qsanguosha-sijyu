@@ -68,7 +68,7 @@
 #include <QDir>
 #include <QSet>
 #include <QScopeGuard>
-#ifndef Q_OS_WASM
+#if !defined(Q_OS_WASM) && !defined(Q_OS_IOS)
 #include <QProcess>
 #endif
 #include <QFileInfo>
@@ -118,7 +118,7 @@ auto runRecoverableCascade(Room &room, RoomThread *thread, Function &&function, 
 // This object lives with the room on the server thread. Its subprocess sees
 // only loopback seat capabilities passed through stdin, and never a Room or
 // human-controlled seat. Any setup/process failure leaves native SmartAI live.
-#ifndef Q_OS_WASM
+#if !defined(Q_OS_WASM) && !defined(Q_OS_IOS)
 class RoomHybrid50 final : public QObject
 {
 public:
@@ -240,7 +240,7 @@ private:
     std::vector<std::unique_ptr<ExternalAgentLocalTransport>> m_transports;
 };
 #else
-// Browsers cannot launch the external adapter; keep the existing SmartAI fallback.
+// Browsers and iOS cannot launch the external adapter; keep the SmartAI fallback.
 class RoomHybrid50 final : public QObject
 {
 public:

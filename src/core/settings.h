@@ -37,7 +37,12 @@ public:
 
     // One persisted preference is shared by the lobby, dialogs and room.
     bool responsiveUiEnabled() const {
+#ifdef Q_OS_IOS
+        // A phone starts in the portrait layout. A saved choice still wins.
+        return value(QStringLiteral("UI/ResponsiveLayout"), true).toBool();
+#else
         return value(QStringLiteral("UI/ResponsiveLayout"), false).toBool();
+#endif
     }
     void setResponsiveUiEnabled(bool enabled) {
         if (responsiveUiEnabled() == enabled) return;
