@@ -2,7 +2,7 @@ import { assetImg, generalFaceUrls } from "./assets";
 import { drawQr } from "./qr";
 import { tr } from "./i18n";
 import { asBool, asNumber, asString } from "./protocol";
-import { defaultWsUrl, roomShareUrl } from "./session";
+import { defaultWsUrl, firebaseLogin, roomShareUrl, type FirebaseConfig, type FirebaseLoginResult } from "./session";
 import { el } from "./ui-dom";
 import type { UiBind } from "./ui-types";
 
@@ -35,6 +35,99 @@ export function connectProgressText({ session, rules }: UiBind): string {
   return `${text} · 已用 ${elapsed} 秒`;
 }
 
+function loginDialog(server: string, config: FirebaseConfig): Promise<FirebaseLoginResult | null> {
+  return new Promise(resolve => {
+    const dialog = el("dialog", { class: "firebase-login", "aria-label": "登录 · " + server });
+    const google = el("button", { type: "button", class: "google" }, [
+      el("span", { class: "google-icon", "aria-hidden": "true" }), "Continue with Google"
+    ]);
+    const useEmail = el("button", { type: "button" }, ["Continue with Email"]);
+    const choices = el("div", { class: "choices" }, [google, el("div", { class: "divider" }, ["OR"]), useEmail]);
+    const back = el("button", { type: "button", class: "link back" }, ["← 返回"]);
+    const email = el("input", { type: "email", required: "", autocomplete: "username" });
+    const password = el("input", { type: "password", required: "", autocomplete: "off" });
+    const submit = el("button", { type: "submit" }, ["登录"]);
+    const toggle = el("button", { type: "button", class: "link" }, ["没有账号？注册"]);
+    const form = el("form", { hidden: "", autocomplete: "off" }, [back]);
+    const error = el("div", { class: "error", role: "alert" });
+    if (config.enabled) {
+      form.append(el("label", {}, ["邮箱", email]), el("label", {}, ["密码", password]), submit, toggle);
+    } else {
+      password.maxLength = 16384;
+      form.append(el("label", {}, ["服务器未配置邮箱登录，请粘贴 Firebase ID token", password]), submit);
+    }
+
+    let registering = false;
+    let ready = false;
+    const finish = (value: FirebaseLoginResult | null) => {
+      if (!value || "firebaseIdToken" in value) firebaseLogin.logout();
+      form.reset();
+      dialog.close();
+      dialog.remove();
+      resolve(value);
+    };
+    dialog.oncancel = () => finish(null);
+    dialog.onclick = event => {
+      if (event.target !== dialog) return;
+      const rect = dialog.getBoundingClientRect();
+      if (event.clientX < rect.left || event.clientX > rect.right
+          || event.clientY < rect.top || event.clientY > rect.bottom) finish(null);
+    };
+    const setRegistration = (value: boolean) => {
+      registering = value;
+      password.value = "";
+      error.textContent = "";
+      submit.textContent = registering ? "注册并登录" : "登录";
+      toggle.textContent = registering ? "已有账号？登录" : "没有账号？注册";
+    };
+    toggle.onclick = () => setRegistration(!registering);
+    useEmail.onclick = () => {
+      setRegistration(false);
+      choices.hidden = true;
+      form.hidden = false;
+      (config.enabled ? email : password).focus();
+    };
+    back.onclick = () => {
+      setRegistration(false);
+      form.hidden = true;
+      choices.hidden = false;
+      useEmail.focus();
+    };
+    google.disabled = true;
+    firebaseLogin.prepareGoogle(config, () => {
+      ready = true;
+      google.disabled = submit.disabled;
+    }, () => { google.title = "Google 登录未配置或加载失败"; });
+    const login = async (viaGoogle: boolean) => {
+      if (submit.disabled) return;
+      google.disabled = useEmail.disabled = back.disabled = toggle.disabled = submit.disabled = true;
+      error.textContent = "正在登录…";
+      const attempt = viaGoogle ? firebaseLogin.google(server, config)
+        : firebaseLogin.login(server, email.value.trim(), password.value, config, registering);
+      password.value = "";
+      try {
+        await attempt;
+        if (dialog.open) finish({ useFirebaseLogin: true });
+      } catch (reason) {
+        error.textContent = (reason as Error).message;
+        useEmail.disabled = back.disabled = toggle.disabled = submit.disabled = false;
+        google.disabled = !ready;
+      }
+    };
+    google.onclick = () => login(true);
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (config.enabled) return login(false);
+      const token = password.value.trim();
+      if (token) finish({ firebaseIdToken: token });
+      else error.textContent = "请粘贴 ID token。";
+    };
+    dialog.append(choices, form, error);
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
 export function connectForm(bind: UiBind): HTMLElement {
   const { session, ui, route } = bind;
   const form = el("form", { class: "form connect-form", "aria-labelledby": "connect-heading" });
@@ -60,6 +153,12 @@ export function connectForm(bind: UiBind): HTMLElement {
     el("label", { class: "check-field" }, [reconnect, "重新接回既有席位"]),
     submit
   );
+  if (firebaseLogin.signedIn()) {
+    const logout = el("button", { type: "button" }, ["退出登录"]);
+    logout.onclick = () => { firebaseLogin.logout(); logout.remove(); };
+    ws.addEventListener("input", () => logout.click());
+    form.append(logout);
+  }
   if (session.phase === "connecting")
     form.append(el("p", { class: "status connect-progress" }, [connectProgressText(bind)]));
   if (session.error)
@@ -80,6 +179,8 @@ export function connectForm(bind: UiBind): HTMLElement {
     localStorage.setItem("qsan-avatar", ui.avatar);
     session.connect({
       wsUrl: ui.ws,
+      promptFirebaseLogin: loginDialog,
+      useFirebaseLogin: firebaseLogin.signedIn(ui.ws),
       screenName: ui.name,
       avatar: ui.avatar,
       reconnect: ui.reconnect,

@@ -49,7 +49,8 @@ a { color: var(--accent); }
 
 /* A shared palette carries from the entrance into the table. */
 .app.idle { grid-template-columns: minmax(0, 1fr) minmax(23rem, .9fr); max-width: 1240px; margin-inline: auto; align-content: center; align-items: center; padding: clamp(1.2rem, 5vw, 5rem); gap: clamp(2rem, 5vw, 5rem); }
-.logo { display: block; width: min(72vw, 20rem); height: auto; object-fit: contain; }
+/* The logo inks 三國殺 in near-black; a light halo around the glyphs keeps it readable on the dark scene. */
+.logo { display: block; width: min(72vw, 20rem); height: auto; object-fit: contain; filter: drop-shadow(0 0 1px #eef6fb) drop-shadow(0 0 2px #eef6fbcc) drop-shadow(0 0 6px #eef6fb80); }
 .home-hero { position: relative; min-width: 0; padding: 1rem 0; }
 .home-hero h1 { margin: 1rem 0; font-size: clamp(2.4rem, 4vw, 4rem); letter-spacing: .08em; font-weight: 500; }
 .home-hero h1 span { display: block; font-size: .46em; margin-top: .6rem; color: var(--accent); letter-spacing: .3em; }
@@ -120,7 +121,7 @@ body:has(.app.room) { background: var(--scene-bg), var(--bg); background-size: c
 .table-center { min-width: 0; min-height: 0; text-align: center; display: flex; flex-direction: column; justify-content: center; gap: .5rem; }
 .table-pile { display: flex; gap: .4rem; flex-wrap: wrap; justify-content: center; align-items: center; min-height: 2.5rem; padding: .4rem; }
 .table-pile .card { width: calc(80 * var(--gu)); }
-.table-pile .card img { height: calc(112 * var(--gu)); }
+.table-pile .card .card-face { height: calc(112 * var(--gu)); }
 .table-pile .status { font-size: .75rem; color: #fff; text-shadow: 0 0 3px #000, 0 0 3px #000; }
 .seat-toolbar { display: none; }
 
@@ -241,7 +242,7 @@ body:has(.app.room) { background: var(--scene-bg), var(--bg); background-size: c
 .hand-card:hover, .hand-card:focus-within { z-index: 10; }
 .hand-card > .card { width: var(--card-width); }
 .hand .card { border-radius: calc(4 * var(--gu)); border-color: #0008; transition: transform 120ms; }
-.hand .card img { height: calc(130 * var(--gu)); }
+.hand .card .card-face { height: calc(130 * var(--gu)); }
 .hand .card.selected { outline: 0; transform: translateY(calc(-20 * var(--gu))); }
 .hand .card:hover, .hand .card:focus-visible { z-index: 11; box-shadow: 0 0 6px 2px #ffe9a6; }
 .hand .card-selected-badge { display: none; }
@@ -382,7 +383,7 @@ body:has(.app.room) { background: var(--scene-bg), var(--bg); background-size: c
   .log-panel.is-collapsed { max-height: 3rem; }
   .table-pile { padding: .2rem; gap: .25rem; }
   .table-pile .card { width: 2.5rem; }
-  .table-pile .card img { height: 3.3rem; }
+  .table-pile .card .card-face { height: 3.3rem; }
 }
 @media (max-width: 400px) {
   .form-grid, .profile-fields, .solo-fields { grid-template-columns: 1fr; }
@@ -392,3 +393,57 @@ body:has(.app.room) { background: var(--scene-bg), var(--bg); background-size: c
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
 }
+
+.firebase-login {
+  color-scheme: light;
+  --focus: #3265d4;
+  width: min(564px, 94vw);
+  padding: 36px clamp(18px, 6vw, 34px);
+  border: 0;
+  border-radius: 14px;
+  color: #202332;
+  background: white;
+  font-size: 16px;
+}
+.firebase-login::backdrop { background: #050b0dcc; }
+.firebase-login .error { color: #922d21; margin-top: 12px; }
+.firebase-login .error:empty { display: none; }
+.firebase-login .choices, .firebase-login form, .firebase-login label { display: grid; gap: 12px; }
+.firebase-login .choices { gap: 22px; }
+.firebase-login .divider { display: flex; align-items: center; gap: 13%; letter-spacing: .15em; }
+.firebase-login .divider::before, .firebase-login .divider::after { content: ""; flex: 1; height: 1px; background: #e8e9ed; }
+.firebase-login button {
+  background: #444ee6;
+  color: white;
+  border: none;
+  border-radius: 9px;
+  min-height: 62px;
+  font-size: clamp(16px, 4vw, 21px);
+  box-shadow: 0 4px 20px #21296320;
+}
+.firebase-login button:hover:not(:disabled) { background: #343dc9; }
+.firebase-login .google {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1em;
+  min-height: 69px;
+  background: white;
+  color: #202124;
+  border: 2px solid #74a4ff;
+  box-shadow: none;
+}
+.firebase-login .google:focus-visible { outline: none; border-color: #3265d4; }
+.firebase-login .google-icon {
+  position: relative;
+  width: 1.6em;
+  aspect-ratio: 1;
+  background: conic-gradient(from 45deg, transparent 35deg, #4285f4 35deg 94deg, #34a853 94deg 199deg, #fbbc05 199deg 251deg, #ea4335 251deg);
+  border-radius: 50%;
+}
+.firebase-login .google-icon::before { content: ""; position: absolute; inset: 20%; background: white; border-radius: 50%; }
+.firebase-login .google-icon::after { content: ""; position: absolute; inset: 41% 0 40% 50%; background: #4285f4; }
+.firebase-login .link { background: white; color: #3643cd; min-height: 36px; font-size: 16px; box-shadow: none; padding: 0; }
+.firebase-login .back { justify-self: start; }
+.firebase-login .google:hover:not(:disabled), .firebase-login .link:hover:not(:disabled) { background: #f2f6ff; }
+.firebase-login input:not([type="checkbox"]) { background: white; color: inherit; border-color: #b9c1d3; width: 100%; }

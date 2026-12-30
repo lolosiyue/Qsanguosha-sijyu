@@ -378,6 +378,10 @@ public:
 
     QString getButtonPixmapPath(const QString &groupName, const QString &buttonName, QSanButton::ButtonState state) const;
     QPixmap getButtonPixmap(const QString &groupName, const QString &buttonName, QSanButton::ButtonState state) const;
+    // Generated (gen:button) art is drawn at cellSize. Returns a null pixmap for artwork files,
+    // which keep their own size and shape.
+    QPixmap getGeneratedButtonPixmap(const QString &groupName, const QString &buttonName,
+        QSanButton::ButtonState state, const QSize &cellSize) const;
     QPixmap getSkillButtonPixmap(QSanButton::ButtonState state,
         QSanInvokeSkillButton::SkillType type,
         QSanInvokeSkillButton::SkillButtonWidth width) const;

@@ -579,7 +579,6 @@ public:
         card->setSkillName(objectName());
         return card;
     }
-    QString historyKey(const ActiveSkillRequest &) const override { return "GodSalvation"; }
 };
 
 class Yaojing : public TriggerSkillV2

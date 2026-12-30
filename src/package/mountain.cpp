@@ -644,7 +644,6 @@ public:
         return snatch;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Snatch"; }
 
     int getEffectIndex(const ServerPlayer *player, const Card *) const
     {

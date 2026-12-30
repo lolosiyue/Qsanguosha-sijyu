@@ -18,6 +18,9 @@ using namespace QSanProtocol;
 
 namespace {
 
+// Only the GUI installs a prompt. Headless and injected sessions stay independent.
+thread_local ClientLiveSession::LoginPrompt loginPrompt;
+
 bool reject(QString *error, const QString &detail)
 {
     if (error != nullptr)
@@ -35,7 +38,10 @@ ProtocolMessage diagnosticMessage(const ProtocolMessage &message)
     if (privateField.isEmpty())
         return message;
     QVariantMap payload = message.payload.toMap();
-    if (!payload.remove(privateField))
+    auto removed = payload.remove(privateField);
+    if (message.command == S_COMMAND_SIGNUP)
+        removed += payload.remove(QStringLiteral("firebase_id_token"));
+    if (!removed)
         return message;
     ProtocolMessage sanitized = message;
     sanitized.payload = payload;
@@ -50,9 +56,16 @@ ClientLiveSession::ClientLiveSession(ClientCore *core, QObject *parent)
     m_phaseTimer.setSingleShot(true);
 }
 
+void ClientLiveSession::setFirebaseLoginPrompt(LoginPrompt prompt)
+{
+    loginPrompt = std::move(prompt);
+}
+
 void ClientLiveSession::connectToServer(const ClientLiveSessionOptions &options,
                                         ClientSocket *injectedSocket)
 {
+    m_tokenProvider = {};
+    m_canPrompt = !injectedSocket && bool(loginPrompt);
     m_options = options;
     beginConnection(options.reconnectRequested, injectedSocket);
 }
@@ -60,6 +73,19 @@ void ClientLiveSession::connectToServer(const ClientLiveSessionOptions &options,
 void ClientLiveSession::reconnect()
 {
     beginConnection(true);
+}
+
+void ClientLiveSession::detachSocket()
+{
+    if (!m_socket)
+        return;
+    m_socket->disconnect(this);
+    if (auto *native = qobject_cast<NativeClientSocket *>(m_socket.data()))
+        native->abort();
+    else
+        m_socket->disconnectFromHost();
+    m_socket->deleteLater();
+    m_socket = nullptr;
 }
 
 void ClientLiveSession::beginConnection(bool reconnectRequested,
@@ -79,14 +105,7 @@ void ClientLiveSession::beginConnection(bool reconnectRequested,
     m_pendingFrontendMessages.clear();
     if (m_core != nullptr && m_core->hasActiveRequest())
         m_core->cancelActiveRequest(InteractionCancelReason::Disconnected);
-    if (m_socket != nullptr) {
-        m_socket->disconnect(this);
-        if (NativeClientSocket *native = qobject_cast<NativeClientSocket *>(m_socket.data()))
-            native->abort();
-        else
-            m_socket->disconnectFromHost();
-        m_socket->deleteLater();
-    }
+    detachSocket();
 
     m_session.reset();
     const quint64 currentGeneration = m_session.generation();
@@ -198,6 +217,12 @@ bool ClientLiveSession::consumeFrame(const QByteArray &frame, quint64 generation
                 return false;
             }
         }
+        m_legacyHello = !message.payload.toMap().contains(QStringLiteral("firebase_auth_required"));
+        m_sendFirebaseToken = hello.firebaseAuthRequired || (m_legacyHello && m_tokenProvider);
+        if (hello.firebaseAuthRequired && !m_tokenProvider && m_canPrompt) {
+            promptFirebaseLogin(hello.firebase);
+            return true;
+        }
         if (m_core != nullptr) {
             m_core->state()->setConnectionValue(QStringLiteral("game_version"), hello.gameVersion);
             m_core->state()->setConnectionValue(QStringLiteral("mod_name"), hello.modName);
@@ -228,6 +253,17 @@ bool ClientLiveSession::consumeFrame(const QByteArray &frame, quint64 generation
                 // Start a fresh connection when the server has no seat to restore.
                 beginConnection(false);
                 return true;
+            }
+            if (m_legacyHello && !m_tokenProvider && m_canPrompt
+                && reply.errorCode == QLatin1String("firebase_token_required")) {
+                promptFirebaseLogin();
+                return true;
+            }
+            if (reply.errorCode.startsWith(QStringLiteral("firebase_"))) {
+                fail(5, reply.errorCode, reply.errorCode == QStringLiteral("firebase_subject_mismatch")
+                    ? QStringLiteral("请使用原账号重新连接。")
+                    : QStringLiteral("服务器未能验证登录凭证，请重新登录或联系管理员。"));
+                return false;
             }
             fail(5, reply.errorCode.isEmpty() ? QStringLiteral("signup_rejected") : reply.errorCode,
                  reply.message);
@@ -418,7 +454,54 @@ bool ClientLiveSession::dispatchMessage(const ProtocolMessage &incoming)
     return true;
 }
 
+void ClientLiveSession::promptFirebaseLogin(const QSanProtocol::FirebaseClientConfig &config)
+{
+    if ((m_options.host != "localhost" && m_options.host != "127.0.0.1") || !m_options.port) {
+        fail(5, QStringLiteral("firebase_transport"),
+             QStringLiteral("请使用 127.0.0.1 或 localhost 连接本机服务器或加密隧道。"));
+        return;
+    }
+    // Human input can outlast the server's signup window. Detach before
+    // aborting so the probe's disconnect cannot tear down the GUI session.
+    m_phaseTimer.stop();
+    detachSocket();
+    QPointer<ClientLiveSession> self(this);
+    const auto generation = m_session.generation();
+    const QString endpoint = m_options.host + ":" + QString::number(m_options.port);
+    loginPrompt(endpoint, config, [self, generation](TokenProvider provider) {
+        if (!self || self->m_shuttingDown || self->m_session.generation() != generation)
+            return;
+        if (!provider) {
+            self->fail(5, QStringLiteral("firebase_cancelled"), QStringLiteral("已取消登录。"));
+            return;
+        }
+        self->m_tokenProvider = std::move(provider);
+        self->beginConnection(self->m_reconnectAttempt);
+    });
+}
+
 bool ClientLiveSession::requestSignup(QString *error)
+{
+    if (!m_sendFirebaseToken || !m_tokenProvider)
+        return sendSignup({}, error);
+
+    const auto generation = m_session.generation();
+    QPointer<ClientLiveSession> self(this);
+    m_tokenProvider([self, generation](const QString &token) {
+        if (!self || self->m_shuttingDown || self->m_failureEmitted
+            || generation != self->m_session.generation() || !self->m_socket
+            || !self->m_socket->isConnected())
+            return;
+        QString detail;
+        if (token.isEmpty())
+            self->fail(5, QStringLiteral("firebase_refresh"), QStringLiteral("登录已失效，请重新登录。"));
+        else if (!self->sendSignup(token, &detail))
+            self->fail(5, QStringLiteral("signup_send"), detail);
+    });
+    return true;
+}
+
+bool ClientLiveSession::sendSignup(const QString &token, QString *error)
 {
     SignupRequestPayload signup;
     signup.reconnectRequested = m_reconnectAttempt;
@@ -426,6 +509,7 @@ bool ClientLiveSession::requestSignup(QString *error)
     signup.avatar = m_options.avatar;
     if (!AuthorSession::isActive() && m_socket && QHostAddress(m_socket->peerAddress()).isLoopback())
         signup.personalStyleBinding = m_options.personalStyleBinding;
+    signup.firebaseIdToken = token;
     // Only a sealed identity is admission metadata. The desktop Engine's
     // error stub is omitted so native TCP keeps legacy signup; WebSocket
     // still fails closed because that transport requires a bundle.

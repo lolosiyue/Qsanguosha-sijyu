@@ -1,0 +1,42 @@
+{
+  "seats": [
+    {
+      "general": "zhenji",
+      "general2": "simayi",
+      "kingdom": "wei",
+      "role": "rebel"
+    },
+    {
+      "general": "sujiang",
+      "kingdom": "shu",
+      "role": "lord"
+    },
+    {
+      "general": "sujiang",
+      "kingdom": "wu"
+    }
+  ],
+  "pile": [
+    "slash/spade/7",
+    "peach/heart/3",
+    "jink/heart/2"
+  ],
+  "script": [
+    {
+      "seat": 1,
+      "type": "skill_invoke",
+      "key": "luoshen",
+      "answer": true
+    },
+    {
+      "seat": 1,
+      "type": "trigger_order",
+      "key": "GameRule:TriggerOrder",
+      "answer": "luoshen"
+    }
+  ],
+  "trigger": "\nlocal owner = P[1]\nlocal function listen(name, events, record)\n    local probe = sgs.CreateRuleSkillV2{\n        name=name, global=true, events=events,\n        on_record=function(_, event, _, player, ctx) record(event, player, ctx) end\n    }\n    local list = sgs.SkillList()\n    list:append(probe)\n    sgs.Sanguosha:addSkills(list)\n    room:getThread():addTriggerSkill(probe)\nend\nlocal function start()\n    room:setCurrent(owner)\n    assert(not owner:changePhase(owner:getPhase(), sgs.Player_Start))\nend\nlocal function active_instances()\n    local active = {}\n    for _, id in sgs.qlist(owner:getValidSkillInstanceIds(\"luoshen\")) do\n        if owner:getSkillInstanceStateValue(\"luoshen\", id, \"judging\"):toBool() then\n            active[#active + 1] = id\n        end\n    end\n    return active\nend\n\n\nlocal skill, use_first_black, expected_rounds = \"guicai\", true, 3\nlocal pattern = skill == \"guicai\" and \"..\" or \".|black\"\nlocal ids = owner:getValidSkillInstanceIds(\"luoshen\")\nassert(ids:length() == 1 and owner:hasSkill(skill) and owner:isNude())\nlocal id = ids:at(0)\nlocal pile = room:getDrawPile()\nlocal black, red, third_red = pile:at(0), pile:at(1), pile:at(2)\nassert(card(black):isBlack() and card(red):isRed() and card(third_red):isRed(), \"fixture needs black, red, red\")\nlocal starts, retrials, results, previous_in_hand = 0, 0, {}, {}\nlocal old_keys_seen = false\nlocal missing = sgs.QVariant(\"<absent>\")\nlocal function has_state(key)\n    return owner:getSkillInstanceStateValue(\"luoshen\", id, key, missing):toString() ~= \"<absent>\"\nend\nroom:registerTestOverride(owner, \"card\", pattern, sgs.QVariant(\".\"))\nlisten(\"luoshen_immediate_retrial\", {sgs.StartJudge, sgs.FinishRetrial, sgs.EventSkillInvoking},\n    function(event, player, ctx)\n        if event == sgs.EventSkillInvoking then\n            local invoked = ctx.original_data:toSkillContext()\n            if invoked.owner and invoked.owner:objectName() == owner:objectName()\n                and invoked:getActivationRef().key.skillName == skill then\n                retrials = retrials + 1\n            end\n            return\n        end\n        local judge = ctx.original_data:toJudge()\n        if not judge or judge.reason ~= \"luoshen\" or judge.who:objectName() ~= owner:objectName() then return end\n        if event == sgs.StartJudge then\n            starts = starts + 1\n            old_keys_seen = old_keys_seen\n                or has_state(\"deferred\")\n                or has_state(\"deferred_key\")\n            if starts > 1 then\n                previous_in_hand[starts] = owner:handCards():contains(black)\n                if starts == 2 and use_first_black then\n                    room:registerTestOverride(owner, \"card\", pattern, sgs.QVariant(black))\n                else\n                    room:registerTestOverride(owner, \"card\", pattern, sgs.QVariant(\".\"))\n                end\n            end\n            if starts >= expected_rounds then\n                room:registerTestOverride(owner, \"skill_invoke\", \"luoshen\", sgs.QVariant(false))\n            end\n        elseif judge.card then\n            results[#results + 1] = judge.card:getEffectiveId()\n        end\n    end)\nstart()\nprint(\"LUOSHEN immediate retrial=\" .. skill .. \" results=\" .. table.concat(results, \",\")\n    .. \" first_black=\" .. black .. \" second_red=\" .. red .. \" third_red=\" .. third_red\n    .. \" before_second_in_hand=\" .. tostring(previous_in_hand[2])\n    .. \" before_third_in_hand=\" .. tostring(previous_in_hand[3])\n    .. \" retrial_count=\" .. retrials .. \" old_keys_seen=\" .. tostring(old_keys_seen))\nassert(starts == expected_rounds and #results == expected_rounds and results[1] == black)\nassert(owner:handCards():contains(black), \"black judgement must be obtained\")\nif expected_rounds >= 2 then\n    assert(previous_in_hand[2], \"first black judgement must already be in hand before the next retrial\")\n    assert(results[2] == (use_first_black and black or red))\n    assert(retrials == (use_first_black and 1 or 0))\n    if use_first_black and skill == \"guidao\" then\n        assert(owner:handCards():contains(red), \"Guidao must exchange the red judgement card\")\n    else\n        assert(room:getCardPlace(red) == sgs.Player_DiscardPile, \"red judgement must be discarded\")\n    end\nend\nif expected_rounds == 3 then\n    assert(previous_in_hand[3] and results[3] == third_red, \"a second black judgement must be obtained again\")\n    assert(room:getCardPlace(third_red) == sgs.Player_DiscardPile)\nelseif expected_rounds == 1 then\n    assert(room:getDrawPile():at(0) == red, \"declining continuation must leave the next card on the deck\")\nend\nassert(not old_keys_seen, \"original Luoshen must not create deferred state\")\nassert(not has_state(\"judging\"), \"judging state must be restored\")\n",
+  "expect": {
+    "winner": "."
+  }
+}

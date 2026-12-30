@@ -38,6 +38,10 @@
 #include "room-overlay-host.h"
 #include "large-room-overview.h"
 #include "indicatoritem.h"
+#if !defined(QSAN_XP_LEGACY)
+#include "video-emotion.h"
+#include "video-indicator-line.h"
+#endif
 #include "generaloverview.h"
 #include "pixmapanimation.h"
 #include "audio.h"
@@ -103,6 +107,8 @@
 #include <QJsonObject>
 #include <QFile>
 #include <QTextStream>
+#include <QTextBlock>
+#include <QTextLayout>
 #include <QTimer>
 #include <QApplication>
 #include <QDialog>
@@ -815,7 +821,15 @@ RoomScene::RoomScene(QMainWindow*main_window)
 	prompt_box_widget = new QGraphicsTextItem(prompt_box);
 	prompt_box_widget->setParent(prompt_box);
 	prompt_box_widget->setPos(15,30);
-	prompt_box_widget->setDefaultTextColor(Qt::yellow);
+	// The text skin paints the prompt box cream (skins/fulltextSkin.image.json, tip.png), where
+	// yellow is unreadable (about 1.2:1); use dark brown text and a dark green title there.
+	const QSanSkinFactory &skinFactory = QSanSkinFactory::getInstance();
+	if (skinFactory.getCurrentSkinName() == skinFactory.S_TEXT_SKIN_NAME) {
+		prompt_box->setTitleColor(QColor(0x28, 0x5e, 0x2a));
+		prompt_box_widget->setDefaultTextColor(QColor(0x3b, 0x2a, 0x14));
+	} else {
+		prompt_box_widget->setDefaultTextColor(Qt::yellow);
+	}
 
 	QTextDocument*prompt_doc = ClientInstance->getPromptDoc();
 	prompt_doc->setTextWidth(630);//(prompt_box->boundingRect().width());
@@ -854,6 +868,7 @@ RoomScene::RoomScene(QMainWindow*main_window)
 	m_pileCardNumInfoTextBox->setParentItem(m_rolesBox);
 	m_pileCardNumInfoTextBox->setDocument(ClientInstance->getLinesDoc());
 	m_pileCardNumInfoTextBox->setDefaultTextColor(UiConfig.TextEditColor);
+	connect(ClientInstance->getLinesDoc(), &QTextDocument::contentsChanged, this, &RoomScene::fitPileInfoText);
 	updateRoles(roles);
 
 	control_panel = addRect(0,0,500,150,Qt::NoPen);
@@ -1456,18 +1471,18 @@ QGraphicsPixmapItem*RoomScene::createDashboardButtons()
 		.scaled(G_DASHBOARD_LAYOUT.m_buttonSetSize));
 
 	ok_button = new QSanButton("platter","confirm",widget);
-	ok_button->setRect(G_DASHBOARD_LAYOUT.m_confirmButtonArea);
+	ok_button->setCellRect(G_DASHBOARD_LAYOUT.m_confirmButtonArea);
 	cancel_button = new QSanButton("platter","cancel",widget);
-	cancel_button->setRect(G_DASHBOARD_LAYOUT.m_cancelButtonArea);
+	cancel_button->setCellRect(G_DASHBOARD_LAYOUT.m_cancelButtonArea);
 	discard_button = new QSanButton("platter","discard",widget);
-	discard_button->setRect(G_DASHBOARD_LAYOUT.m_discardButtonArea);
+	discard_button->setCellRect(G_DASHBOARD_LAYOUT.m_discardButtonArea);
 	connect(ok_button,SIGNAL(clicked()),this,SLOT(doOkButton()));
 	connect(cancel_button,SIGNAL(clicked()),this,SLOT(doCancelButton()));
 	connect(discard_button,SIGNAL(clicked()),this,SLOT(doDiscardButton()));
 
 	trust_button = new QSanButton("platter","trust",widget);
 	trust_button->setStyle(QSanButton::S_STYLE_TOGGLE);
-	trust_button->setRect(G_DASHBOARD_LAYOUT.m_trustButtonArea);
+	trust_button->setCellRect(G_DASHBOARD_LAYOUT.m_trustButtonArea);
 	connect(trust_button,SIGNAL(clicked()),this,SLOT(trust()));
 	connect(Self,SIGNAL(state_changed()),this,SLOT(updateTrustButton()));
 
@@ -1702,6 +1717,8 @@ void RoomScene::setResponsiveLayout(const RoomLayoutEngine::ResponsiveInput &inp
         dashboard->setResponsiveGeometry(QSizeF(), RoomLayoutEngine::Handedness::None);
         prompt_box->setScale(1.0);
         prompt_box->shift();
+        m_timerLabel->setStyleSheet(QStringLiteral("background-color:transparent"));
+        m_timerLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         for (Photo *photo : photos) {
             photo->setOpacity(1.0);
             photo->setSeatTrim(false);
@@ -1751,7 +1768,8 @@ void RoomScene::applyResponsiveLayout()
         input.minimumInteractionHeight = portrait || interactionWidth < 700.0
             ? dashboard->responsiveHeight(interactionWidth) : legacy.skin.dashboardNormalHeight;
         if (tenFoot) {
-            const auto seat = RoomLayoutEngine::chooseTenFootSeat(photos.size(), measured.tableRect.width(),
+            // The seat ribbon spans the whole band; the log column only narrows the table below it.
+            const auto seat = RoomLayoutEngine::chooseTenFootSeat(photos.size(), measured.mainRect.width(),
                 input.gap, legacy.smallPhotoSize, legacy.normalPhotoSize);
             photoBaseSize = seat.baseSize;
             photoScale = seat.scale;
@@ -1812,9 +1830,21 @@ void RoomScene::applyResponsiveLayout()
     table.photoScale = nativeChrome
         ? qreal(input.smallPhotoSize.width()) / legacy.smallPhotoSize.width() : photoScale;
     table.floatingArea = QRect(QPoint(0, 0), layout.tableRect.size().toSize());
+    // The ten-foot table sits under the legend strip and beside the log column, so
+    // its band is shorter; a third of it would drop the pile decks below their minimum.
+    const qreal pileShare = layout.profile == RoomLayoutEngine::Profile::TenFoot ? 2.5 : 3.0;
     table.discardPileSize = QSize(qMax(1, int(layout.tableRect.width() / 2)),
-                                  qMax(1, int(layout.tableRect.height() / 3)));
-    table.timerPosition = layout.tableRect.topLeft();
+                                  qMax(1, int(layout.tableRect.height() / pileShare)));
+    // Ten-foot rooms head the log column with the timer (light on a dark pill, readable
+    // over any table art); other profiles keep the table corner and the plain label.
+    m_timerLabel->setStyleSheet(layout.timerRect.isValid()
+        ? QStringLiteral("background-color: rgba(20, 12, 6, 170); color: rgb(245, 230, 195); border-radius: 6px;")
+        : QStringLiteral("background-color:transparent"));
+    m_timerLabel->setAlignment(layout.timerRect.isValid() ? Qt::AlignCenter : Qt::Alignment(Qt::AlignLeft | Qt::AlignVCenter));
+    table.timerPosition = layout.timerRect.isValid()
+        ? QPointF(layout.timerRect.center().x() - m_timerLabel->width() / 2.0,
+                  layout.timerRect.center().y() - m_timerLabel->height() / 2.0)
+        : layout.tableRect.topLeft();
     for (int i = 0; i < photos.size(); ++i) {
         RoomLayoutEngine::PhotoPlacement place;
         place.position = i < layout.photos.size() ? layout.photos[i].center : layout.seatsRect.center();
@@ -1849,6 +1879,19 @@ void RoomScene::applyResponsiveLayout()
     prompt_box->setScale(promptScale);
     prompt_box->setPos(layout.mainRect.center().x() - prompt_box->boundingRect().width() * promptScale / 2.0,
         qMax(layout.mainRect.top(), layout.interactionRect.top() - prompt_box->boundingRect().height() * promptScale - 8.0));
+    if (layout.profile == RoomLayoutEngine::Profile::TenFoot && layout.tableRect.isValid()) {
+        // The TV table band is too short for the prompt under the pile, so it sits at
+        // the top of the table and stops above the pile labels (counts stay readable).
+        const QRectF box = prompt_box->boundingRect();
+        const qreal top = layout.tableRect.top() + 4.0;
+        qreal bottom = layout.interactionRect.top() - 8.0;
+        if (m_tableDecks->isVisible())
+            bottom = qMin(bottom, m_tableDecks->labelsSceneRect().top() - 4.0);
+        const qreal tvScale = qBound<qreal>(0.1, qMin((layout.tableRect.width() - 16.0) / box.width(),
+            (bottom - top) / box.height()), 1.0);
+        prompt_box->setScale(tvScale);
+        prompt_box->setPos(layout.tableRect.center().x() - box.width() * tvScale / 2.0, top);
+    }
     m_chooseTriggerOrderBox->setPos(layout.tableRect.center());
     if (self_box) self_box->setPos(layout.tableRect.bottomLeft());
     if (enemy_box) enemy_box->setPos(layout.tableRect.topRight() - QPointF(enemy_box->boundingRect().width(), 0));
@@ -1944,7 +1987,7 @@ void RoomScene::adjustItems()
 	QMapIterator<QString,BubbleChatBox*> iter(bubbleChatBoxes);
 	while (iter.hasNext()){
 		iter.next();
-		iter.value()->setArea(getBubbleChatBoxShowArea(iter.key()));
+		iter.value()->setArea(getBubbleChatBoxShowArea(iter.key()), getBubbleChatBoxBounds(iter.key()));
 	}
 
 	applyUiElementScale(Config.UIScale);
@@ -2326,7 +2369,7 @@ void RoomScene::arrangeSeats(const QList<const ClientPlayer*>&seats)
 	//update the positions of bubbles after setting seats
 	foreach (const QString&who,name2photo.keys()){
 		if(bubbleChatBoxes.contains(who))
-			bubbleChatBoxes[who]->setArea(getBubbleChatBoxShowArea(who));
+			bubbleChatBoxes[who]->setArea(getBubbleChatBoxShowArea(who), getBubbleChatBoxBounds(who));
 	}
 }
 
@@ -5603,7 +5646,17 @@ void RoomScene::fillTable(QTableWidget*table,const QList<const ClientPlayer*>&pl
 	table->setIconSize(G_COMMON_LAYOUT.m_tinyAvatarSize);
 	table->verticalHeader()->hide();
 	table->verticalHeader()->setDefaultSectionSize(G_COMMON_LAYOUT.m_tinyAvatarSize.height()+8);
-	table->horizontalHeader()->setStretchLastSection(true);
+	table->verticalHeader()->setMinimumSectionSize(G_COMMON_LAYOUT.m_tinyAvatarSize.height()+8);
+	// Fit the table to the dialog: the short columns keep their content width and the
+	// free-text columns (designation, hand cards) share the rest and wrap, so nothing
+	// is pushed past the right edge behind a horizontal scrollbar.
+	table->setWordWrap(true);
+	table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	table->horizontalHeader()->setStretchLastSection(false);
+	table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+	table->horizontalHeader()->setSectionResizeMode(8,QHeaderView::Stretch);
+	table->horizontalHeader()->setSectionResizeMode(9,QHeaderView::Stretch);
+	table->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
 
 	for (int i = 0;i < players.length();i++){
 		const ClientPlayer*player = players[i];
@@ -5692,6 +5745,7 @@ void RoomScene::fillTable(QTableWidget*table,const QList<const ClientPlayer*>&pl
 
 		item = new QTableWidgetItem;
 		item->setText(rec->m_designation.join(","));
+		item->setToolTip(item->text());
 		item->setTextAlignment(Qt::AlignCenter);
 		table->setItem(i,8,item);
 
@@ -5705,12 +5759,10 @@ void RoomScene::fillTable(QTableWidget*table,const QList<const ClientPlayer*>&pl
 		handcard.replace("<img src='image/system/log/club.png' height=12/>",tr("Club"));
 		handcard.replace("<img src='image/system/log/diamond.png' height=12/>",tr("Diamond"));
 		item->setText(handcard);
+		item->setToolTip(handcard);
 		item->setTextAlignment(Qt::AlignCenter);
 		table->setItem(i,9,item);
 	}
-
-	// Measure all columns in one header pass rather than ten layout updates.
-	table->resizeColumnsToContents();
 }
 
 void RoomScene::refreshEquipOccupancy()
@@ -6415,11 +6467,22 @@ void RoomScene::setEmotion(const QString&who,const QString&emotion)
 	if(photo){
 		photo->setEmotion(emotion,emotion.contains("question"));
 	}else if(G_EFFECTS.animationsEnabled()){
-		PixmapAnimation*pma = PixmapAnimation::GetPixmapAnimation(dashboard,emotion);
-		if(pma){
-			pma->moveBy(0,-dashboard->boundingRect().height()/1.5);
-			pma->setZValue(20);
+		auto showArt = [this,emotion](){
+			PixmapAnimation*pma = PixmapAnimation::GetPixmapAnimation(dashboard,emotion);
+			if(pma){
+				pma->moveBy(0,-dashboard->boundingRect().height()/1.5);
+				pma->setZValue(20);
+			}
+		};
+#if !defined(QSAN_XP_LEGACY)
+		// FULL plays the emotion's clip when the theme has one; it falls back to the art if it fails.
+		if(EmotionVideoItem*video = EmotionVideoItem::play(dashboard,emotion,showArt)){
+			video->moveBy(0,-dashboard->boundingRect().height()/1.5);
+			video->setZValue(20);
+			return;
 		}
+#endif
+		showArt();
 	}else{
 		G_EFFECTS.note(VisualEffectsPolicy::AnimationsSkipped);
 	}
@@ -7058,7 +7121,14 @@ void RoomScene::showIndicator(const QString&from,const QString&to)
 	// REDUCED keeps shortened indicator lines so players can see the target; NONE skips these decorative effects.
 
 	if (G_EFFECTS.animationsEnabled()) {
-		IndicatorItem*indicator = new IndicatorItem(start,finish,ClientInstance->getPlayer(from));
+		IndicatorItem*indicator = nullptr;
+#if !defined(QSAN_XP_LEGACY)
+		// FULL draws the theme's clip along the line; without one it is the plain line.
+		if (IndicatorVideoSource *video = indicatorVideo())
+			indicator = new VideoIndicatorItem(start,finish,ClientInstance->getPlayer(from),video);
+#endif
+		if (!indicator)
+			indicator = new IndicatorItem(start,finish,ClientInstance->getPlayer(from));
 		indicator->setPos(qMin(start.x(),finish.x()),qMin(start.y(),finish.y()));
 		indicator->setZValue(INT_MAX);
 
@@ -7082,6 +7152,25 @@ void RoomScene::showIndicator(const QString&from,const QString&to)
 	}
 #endif
 }
+
+#if !defined(QSAN_XP_LEGACY)
+IndicatorVideoSource *RoomScene::indicatorVideo()
+{
+	const QString clip = G_EFFECTS.effectVideoEnabled() ? IndicatorVideoSource::clipFile() : QString();
+	if (m_indicatorVideo && m_indicatorVideo->fileName() != clip) {
+		// The profile dropped below FULL or the theme changed: the old decoder goes away;
+		// lines still drawing from it fall back to the plain line.
+		m_indicatorVideo->deleteLater();
+		m_indicatorVideo = nullptr;
+	}
+	if (clip.isEmpty())
+		return nullptr;
+	if (!m_indicatorVideo)
+		m_indicatorVideo = new IndicatorVideoSource(clip, this);
+	// A clip that failed stays failed: retrying it would reopen the file on every line.
+	return m_indicatorVideo->failed() ? nullptr : m_indicatorVideo.data();
+}
+#endif
 
 void RoomScene::doIndicate(const QString&,const QStringList&args)
 {
@@ -7456,8 +7545,27 @@ void RoomScene::updateRolesBox()
 		item->setPos(21*(i-n/2)+centerX,6);
 	}
 	}
-	m_pileCardNumInfoTextBox->setTextWidth(m_rolesBox->boundingRect().width());
 	m_pileCardNumInfoTextBox->setPos(0,35);
+	fitPileInfoText();
+}
+
+// The roles box has room for one text line; a wrapped tail (e.g. 「第N轮」) would sit under the log box.
+// Shrink the text until its first line fits the box width.
+void RoomScene::fitPileInfoText()
+{
+	const qreal boxWidth = m_rolesBox->boundingRect().width();
+	QTextDocument *doc = m_pileCardNumInfoTextBox->document();
+	qreal scale = 1.0;
+	doc->setTextWidth(-1);
+	(void)doc->size(); // forces the layout so the first line can be measured
+	const QTextLayout *layout = doc->firstBlock().layout();
+	if (boxWidth > 0 && layout && layout->lineCount() > 0) {
+		const qreal needed = layout->lineAt(0).naturalTextWidth() + 2 * doc->documentMargin() + 1;
+		if (needed > boxWidth)
+			scale = qMax<qreal>(0.6, boxWidth / needed);
+	}
+	m_pileCardNumInfoTextBox->setScale(scale);
+	m_pileCardNumInfoTextBox->setTextWidth(boxWidth / scale);
 }
 
 void RoomScene::appendChatEdit(QString txt)
@@ -7471,6 +7579,7 @@ void RoomScene::showBubbleChatBox(const QString&who,const QString&line)
 	if(Config.BubbleChatBoxKeepTime==0) return;
 	if(!bubbleChatBoxes.keys().contains(who)){
 		BubbleChatBox*bubbleChatBox = new BubbleChatBox(getBubbleChatBoxShowArea(who));
+		bubbleChatBox->setArea(getBubbleChatBoxShowArea(who), getBubbleChatBoxBounds(who));
 		addItem(bubbleChatBox);
 		bubbleChatBox->setZValue(INT_MAX);
 		bubbleChatBoxes.insert(who,bubbleChatBox);
@@ -7491,6 +7600,19 @@ QRect RoomScene::getBubbleChatBoxShowArea(const QString&who) const
 	}
 }
 
+QRectF RoomScene::getBubbleChatBoxBounds(const QString&who) const
+{
+	// Bubbles stay inside the room, off its padding frame.
+	const int padding = _m_roomLayout->m_scenePadding;
+	QRectF bounds = sceneRect().adjusted(padding, padding, -padding, -padding);
+	if(!name2photo.contains(who)){
+		// The self bubble sits on the portrait. The chat input row is right above the portrait,
+		// so the bubble starts below it instead of covering 发/表/语/花/蛋.
+		bounds.setTop(qMax(bounds.top(), dashboard->getAvatarAreaSceneBoundingRect().top()));
+	}
+	return bounds;
+}
+
 void RoomScene::setChatBoxVisible(bool show)
 {
 	if(show){
@@ -7504,6 +7626,12 @@ void RoomScene::setChatBoxVisible(bool show)
 		chat_widget->hide();
 		log_box->resize(m_logSizeWithoutChat);
 	}
+	// The ten-foot log column has no chat under it; keep its own height, or the
+	// legacy "without chat" height runs it down over the dashboard.
+	if (m_responsiveEnabled && m_responsiveLayout.valid
+		&& m_responsiveLayout.profile == RoomLayoutEngine::Profile::TenFoot
+		&& m_responsiveLayout.logRect.isValid())
+		log_box->resize(m_responsiveLayout.logRect.size().toSize());
 }
 
 void RoomScene::setChatBoxVisibleSlot()
@@ -7589,16 +7717,16 @@ void RoomScene::redrawDashboardButtons()
     for (QSanButton *button : {ok_button, cancel_button, discard_button, trust_button})
         button->setActionText(QString());
 	ok_button->redraw();
-	ok_button->setRect(G_DASHBOARD_LAYOUT.m_confirmButtonArea);
+	ok_button->setCellRect(G_DASHBOARD_LAYOUT.m_confirmButtonArea);
 
 	cancel_button->redraw();
-	cancel_button->setRect(G_DASHBOARD_LAYOUT.m_cancelButtonArea);
+	cancel_button->setCellRect(G_DASHBOARD_LAYOUT.m_cancelButtonArea);
 
 	discard_button->redraw();
-	discard_button->setRect(G_DASHBOARD_LAYOUT.m_discardButtonArea);
+	discard_button->setCellRect(G_DASHBOARD_LAYOUT.m_discardButtonArea);
 
 	trust_button->redraw();
-	trust_button->setRect(G_DASHBOARD_LAYOUT.m_trustButtonArea);
+	trust_button->setCellRect(G_DASHBOARD_LAYOUT.m_trustButtonArea);
 }
 
 void RoomScene::layoutDashboardButtons(const RoomLayoutEngine::DashboardGeometry &geometry)

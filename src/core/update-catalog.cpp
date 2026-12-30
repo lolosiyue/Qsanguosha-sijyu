@@ -50,7 +50,19 @@ bool compatibleAsset(const QString &name, const QString &platform) {
     const QString n = name.toLower();
     if (n.contains(QStringLiteral("server")) || n.contains(QStringLiteral("tui"))
         || QRegularExpression(QStringLiteral("(?:^|[-_.])(?:xp|winxp)(?:[-_.]|$)")).match(n).hasMatch()
-        || n.contains(QStringLiteral("symbols")) || n.contains(QStringLiteral("arm64"))
+        || n.contains(QStringLiteral("symbols"))) return false;
+    if (platform.startsWith(QStringLiteral("android-"))) {
+        if (!n.endsWith(QStringLiteral(".apk")) || n.contains(QStringLiteral("debug"))) return false;
+        const auto labels = n.chopped(4).split(QRegularExpression(QStringLiteral("[-.]")));
+        const bool arm = labels.contains(QStringLiteral("arm64")) || labels.contains(QStringLiteral("aarch64"));
+        const bool intel = labels.contains(QStringLiteral("x86_64"));
+        if (arm && intel) return false;
+        if (labels.contains(QStringLiteral("armeabi")) || labels.contains(QStringLiteral("x86"))) return false;
+        return (arm && platform == QStringLiteral("android-arm64"))
+            || (intel && platform == QStringLiteral("android-x86_64"))
+            || (!arm && !intel && labels.contains(QStringLiteral("universal")));
+    }
+    if (n.contains(QStringLiteral("android")) || n.contains(QStringLiteral("arm64"))
         || n.contains(QStringLiteral("aarch64")) || n.contains(QStringLiteral("i686"))) return false;
     if (platform == QStringLiteral("linux-x86_64"))
         return ((n.contains(QStringLiteral("linux")) && n.contains(QStringLiteral("x86_64"))
@@ -64,7 +76,6 @@ bool compatibleAsset(const QString &name, const QString &platform) {
                 || n.contains(QStringLiteral("win64")))
             && (n.endsWith(QStringLiteral(".zip")) || n.endsWith(QStringLiteral(".msi"))
                 || n.endsWith(QStringLiteral(".exe")));
-    // APK ABI cannot be inferred safely from an arbitrary filename.
     return false;
 }
 }

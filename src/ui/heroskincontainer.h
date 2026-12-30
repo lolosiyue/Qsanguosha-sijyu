@@ -86,6 +86,10 @@ public:
             }
             roots << path;
         };
+#ifdef QSAN_APPLE_MEDIA
+        // The home page searches explicit roots for portrait variants.
+        add(QDir::currentPath());
+#endif
         add(QSanRuntimePaths::assetRoot());
         add(QCoreApplication::applicationDirPath());
         add(QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(QStringLiteral("..")));

@@ -18,6 +18,9 @@
 #include "effects/effects-policy.h"
 
 #include "pixmapanimation.h"
+#if !defined(QSAN_XP_LEGACY)
+#include "video-emotion.h"
+#endif
 
 using namespace QSanProtocol;
 
@@ -264,6 +267,17 @@ void Photo::setEmotion(const QString &emotion, bool permanent)
         return;
     }
 
+#if !defined(QSAN_XP_LEGACY)
+    // FULL plays the emotion's clip when the theme has one, and falls back to the art if it
+    // fails. Permanent emotions mark a state until cleared, so they keep their image.
+    if (!permanent && EmotionVideoItem::play(this, emotion, [this, emotion]() { showEmotionArt(emotion, false); }))
+        return;
+#endif
+    showEmotionArt(emotion, permanent);
+}
+
+void Photo::showEmotionArt(const QString &emotion, bool permanent)
+{
     const QString path = PixmapAnimation::EmotionFile(emotion);
     if (QFile::exists(path)) {
         QPixmap pixmap = PixmapAnimation::GetFrameFromCache(path);

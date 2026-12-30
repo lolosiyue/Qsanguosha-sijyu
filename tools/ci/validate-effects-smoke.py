@@ -49,8 +49,8 @@ OBJECT_BUDGET = {
 
 # Gates that must be off for a given profile, no matter what the settings say.
 FORBIDDEN_GATES = {
-    "none": ("animations", "spine", "gif", "video", "qml_effects", "decorative_delay"),
-    "reduced": ("spine", "video", "qml_effects"),
+    "none": ("animations", "spine", "gif", "video", "effect_video", "qml_effects", "decorative_delay"),
+    "reduced": ("spine", "video", "effect_video", "qml_effects"),
     "full": (),
 }
 

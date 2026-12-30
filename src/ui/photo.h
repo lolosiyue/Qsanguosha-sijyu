@@ -136,6 +136,9 @@ protected:
     QGraphicsRectItem *_m_duanchangMask;
 
 private:
+    // The emotion's own art: its single image faded in and out, or its frame animation.
+    void showEmotionArt(const QString &emotion, bool permanent);
+
     QString m_targetTip;
     bool m_seatTrimmed = false;
     void _applySeatTrim();

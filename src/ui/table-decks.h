@@ -41,6 +41,9 @@ public:
     // Scene-space centre of the pile a card on the processing area rests in now.
     bool restingAnchor(int cardId, QPointF *scenePos) const;
 
+    // Scene-space band holding the draw and discard pile count labels.
+    QRectF labelsSceneRect() const;
+
     QRectF boundingRect() const override;
     void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) override;
 

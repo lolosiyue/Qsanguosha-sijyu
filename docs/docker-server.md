@@ -85,6 +85,44 @@ Bind-mounted host data must be writable by that identity. The entrypoint uses
 available through `docker logs`; no image-local log file is enabled by default.
 `docker stop` sends `SIGTERM` directly to the server's graceful shutdown path.
 
+## Health endpoints
+
+The dedicated server offers authenticated read-only health checks. The Docker
+configuration enables them on `127.0.0.1:9530` inside the container, and Compose
+publishes only the game ports. For standalone servers, set `HealthPort` and
+`HealthToken` in the INI overlay to enable health checks. The default port is
+`0`, the default token is empty, and the default bind address is `127.0.0.1`.
+Either a zero port or an empty token disables the listener. Use an ASCII token
+without whitespace and keep the listener on loopback with plain HTTP.
+`--print-config` redacts the token.
+
+- `/health/live` returns HTTP 200 whenever the authenticated health listener answers.
+- `/health` and `/health/ready` return HTTP 200 when the game server can accept new
+  players and HTTP 503 before it listens, during maintenance, or during shutdown.
+- All three JSON routes return the same boolean fields, for example
+  `{"live":true,"ready":true,"maintenance":false}`.
+- `/status` returns server uptime, game mode, room and player counts, and
+  maintenance state. `/status/rooms` and `/status/rooms/` return room summaries
+  in a `rooms` array, which can be empty. These routes return HTTP 200 even
+  during maintenance or when the game server is not ready.
+- `/health/ui` and `/health/ui/` both serve the same HTML page directly. The image
+  ships the installed page under `share/qsanguosha/health-ui/` in `/opt/qsanguosha`.
+  In a checkout, the server can serve `src/server/health-ui/index.html` from its
+  working directory or an ancestor of the executable's directory.
+  A missing page or unknown path returns HTTP 404.
+
+All routes accept GET and HEAD. Each requires an `Authorization: Bearer`
+header, an `X-Health-Token` header, or HTTP Basic with the token as the
+password and any username. Missing or wrong credentials return an empty
+HTTP 401 with a Basic challenge. Query parameters cannot supply credentials.
+
+The image health check calls `/health/ready` using the example token
+`docker-health-example`. If you change the INI token or port, set the
+container environment variables `QSAN_HEALTHCHECK_TOKEN` or
+`QSAN_HEALTHCHECK_PORT` to match. If you disable the listener, disable the
+image probe with `docker run --no-healthcheck` or Compose
+`healthcheck: {disable: true}`.
+
 ## Packaging smoke test
 
 Run the same final-image checks used by Docker CI:
@@ -103,5 +141,14 @@ container against the same named volume to verify persistence. Diagnostics are
 written to `ci-logs/docker/`.
 
 This first image is x86_64 CI packaging only. It is not published to a registry,
-does not claim multi-architecture support, and does not include a management or
-health API.
+does not claim multi-architecture support, and has no remote management API.
+
+The optional admin listener is container-loopback only. Do not publish its port
+or add it to Compose ports or Docker EXPOSE. When enabled it requires Python 3
+and libargon2 at runtime. Generate the local PHC value with
+`admin-password-hash` in a private terminal and protect the local configuration
+so only the server account can read it. On Unix the credential file must be owned
+by that account with group and other read/write permissions cleared (e.g. mode
+0600). The admin API writes one confirmed key
+to normal QSettings for the next start. CLI and overlay-controlled keys are
+read-only. The overlay is never written back.

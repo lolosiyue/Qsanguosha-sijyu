@@ -14,6 +14,7 @@ namespace ProceduralSkin
 {
 bool isUri(const QString &fileName);
 // buttons maps a button name to [label, width, height]; QSanButton takes its size from the pixmap.
+// A button URI's w/h, when given, override that size (QSanButton::setCellRect uses this).
 QPixmap render(const QString &uri, const JsonObject &buttons);
 }
 

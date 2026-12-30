@@ -1,17 +1,25 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.impl as ControlsImpl
 import "."
 
 AbstractButton {
     id: control
 
     property url iconSource: ""
+    // The line icons are drawn in a pale stroke; tint them to the label colour so they stay
+    // visible on the light panel (high contrast pushes the pale stroke to white). Set to
+    // "transparent" for icons that carry their own colours (sun/moon).
+    property color iconColor: HomeTheme.baNavy
+    // Narrow rails put a short caption under the icon instead of beside it.
+    property bool stacked: false
     property bool highContrast: homeController && homeController.visualMode === "highcontrast"
 
-    // Grow past the default for TV-scaled labels; the slanted panel needs side room.
-    implicitWidth: control.text.length > 0
-                   ? Math.max(124, label.implicitWidth + 32 + (iconImage.visible ? iconImage.width + 8 : 0))
-                   : 72
+    // Width that shows the whole label; the slanted panel needs side room.
+    readonly property real labelFitWidth: label.implicitWidth + 32 + (iconImage.visible ? iconImage.width + 8 : 0)
+
+    // Grow past the default for TV-scaled labels.
+    implicitWidth: control.text.length > 0 ? Math.max(124, labelFitWidth) : 72
     implicitHeight: 56
 
     hoverEnabled: true
@@ -78,37 +86,44 @@ AbstractButton {
     }
 
     contentItem: Item {
-        Row {
+        Grid {
             anchors.centerIn: parent
-            spacing: 8
+            columns: control.stacked ? 1 : 2
+            spacing: control.stacked ? 3 : 8
+            horizontalItemAlignment: Grid.AlignHCenter
+            verticalItemAlignment: Grid.AlignVCenter
 
-            Image {
+            ControlsImpl.IconImage {
                 id: iconImage
-
-                anchors.verticalCenter: parent.verticalCenter
 
                 width: control.text.length > 0 ? 22 : 26
                 height: width
+                sourceSize: Qt.size(width, height)
 
                 source: control.iconSource
+                color: control.iconColor
                 fillMode: Image.PreserveAspectFit
                 mipmap: false
-                visible: source.toString() !== "" && status !== Image.Error
+                // Test the button's url, not IconImage.source: that shadowed property makes
+                // this binding read false even after the icon has loaded.
+                visible: control.iconSource.toString() !== "" && status !== Image.Error
             }
 
             Text {
                 id: label
-                anchors.verticalCenter: parent.verticalCenter
                 visible: control.text.length > 0
                 // Layouts that pin a narrower width elide instead of spilling past the panel.
-                width: Math.min(implicitWidth, control.width - 24 - (iconImage.visible ? iconImage.width + 8 : 0))
+                width: control.stacked ? Math.min(implicitWidth, control.width - 6)
+                                       : Math.min(implicitWidth, control.width - 24 - (iconImage.visible ? iconImage.width + 8 : 0))
                 elide: Text.ElideRight
+                horizontalAlignment: Text.AlignHCenter
 
                 text: control.text
                 color: HomeTheme.baNavy
-                font.pixelSize: control.highContrast ? HomeTheme.toolButtonHighContrastFontSize
-                                                     : HomeTheme.toolButtonFontSize
-                font.weight: control.highContrast ? Font.Bold : Font.Medium
+                font.pixelSize: control.stacked ? HomeTheme.toolButtonStackedFontSize
+                                : control.highContrast ? HomeTheme.toolButtonHighContrastFontSize
+                                                       : HomeTheme.toolButtonFontSize
+                font.weight: control.highContrast || control.stacked ? Font.Bold : Font.Medium
             }
         }
     }

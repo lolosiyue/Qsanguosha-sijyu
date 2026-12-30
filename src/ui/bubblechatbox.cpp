@@ -117,9 +117,10 @@ void BubbleChatBox::setText(const QString &text)
     timer.start(Config.BubbleChatBoxKeepTime);
 }
 
-void BubbleChatBox::setArea(const QRect &newArea)
+void BubbleChatBox::setArea(const QRect &newArea, const QRectF &newBounds)
 {
     area = newArea;
+    bounds = newBounds;
     updatePos();
 }
 
@@ -134,7 +135,15 @@ void BubbleChatBox::updatePos()
 {
     const int xOffset = (area.width() - rect.width()) / 2;
     const int yOffset = (area.height() - rect.height()) / 2;
-    setPos(QPointF(area.left() + xOffset, area.top() + yOffset));
+    qreal x = area.left() + xOffset;
+    qreal y = area.top() + yOffset;
+    // The box grows with its text, so a box centred on area can leave the window. Keep it inside bounds;
+    // a box larger than bounds keeps its top-left corner in them.
+    if (bounds.isValid()) {
+        x = qMax(bounds.left(), qMin(x, bounds.right() - rect.width()));
+        y = qMax(bounds.top(), qMin(y, bounds.bottom() - rect.height()));
+    }
+    setPos(QPointF(x, y));
 }
 
 void BubbleChatBox::clear()

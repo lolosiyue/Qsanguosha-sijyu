@@ -85,6 +85,31 @@ payload nesting is capped at 128.
 Non-finite numbers, unsupported Qt metatypes, and integers outside the JSON-safe
 payload range are rejected.
 
+The first lobby notification (`SERVER_HELLO`, command `CHECK_VERSION`) keeps
+schema 1. Its optional boolean `firebase_auth_required` reflects the server's
+`FirebaseAuthEnabled` setting. When required, the server can also send four
+optional public strings, `firebase_api_key`, `firebase_auth_domain`,
+`firebase_google_client_id` and `firebase_project_id`. The Google client ID
+can differ between TCP and WebSocket. No OAuth secret or private key belongs
+in Hello. Older clients can ignore the extra fields. Nonempty client overrides
+take precedence per field. The server enforces its own project and login
+policy on every signup, including reconnects.
+
+- `false` skips login and omits `firebase_id_token`, even with saved credentials.
+- `true` requires a Firebase ID token in schema 2 SIGNUP. The desktop GUI and
+  Web client use credentials for the selected endpoint or offer Google and
+  email. The email screen supports password login and registration. If built-in
+  login is unavailable it offers manual ID token entry instead. While waiting
+  for user input they close the socket to avoid the 30-second signup timeout,
+  then reconnect and check the new Hello before sending SIGNUP.
+- If absent, clients without credentials try ordinary signup first. A correlated
+  rejection with `firebase_token_required` triggers login and a fresh connection.
+  This keeps older open servers prompt-free and supports older protected servers.
+
+Send tokens only to trusted endpoints. Native GUI login requires `localhost`
+or `127.0.0.1`. Web login requires WSS or loopback WS, and the email/password
+form requires a secure page context. Refresh tokens stay on the client.
+
 `SignupRequestPayload` is schema 2. Native GUI and TUI omit `room_id` and join
 `current` as before. Schema 1 without `room_id` remains accepted. A present
 `room_id` must be a non-negative integer and selects that waiting room; unknown,

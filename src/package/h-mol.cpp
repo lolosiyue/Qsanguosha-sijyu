@@ -2530,7 +2530,6 @@ public:
         slash->setShowSkill(objectName());
         return slash;
     }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
 };
 
 class HKenshangEffect : public TriggerSkillV2
@@ -3296,7 +3295,6 @@ public:
     }
     bool pay(Room *, SkillContext &, const ActiveSkillRequest &request) const override
     { return cardSelectionFeasible(request); }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
 };
 
 class HXiaoqi : public TriggerSkillV2

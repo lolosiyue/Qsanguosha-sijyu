@@ -1643,7 +1643,8 @@ public:
             if ((nostalgia && other->getHp() <= 0) || (!nostalgia && other->hasSkill("chanyuan"))) choices = "noquestion";
             const QVariant choiceData = ctx.invoker->objectName() + ":" + declaration;
             const QString choice = nostalgia
-                ? room->askForChoice(other, objectName(), choices, choiceData)
+                ? room->askForChoice(other, objectName(), choices, choiceData,
+                    choices == "noquestion" ? QString("question") : QString(), ":nosguhuo")
                 : room->askForChoice(other, objectName(), choices, choiceData,
                     choices == "noquestion" ? QString("question") : QString(), ":guhuo");
             LogMessage query; query.type = "#GuhuoQuery"; query.from = other; query.arg = choice; room->sendLog(query);
@@ -1959,7 +1960,8 @@ bool NosGuhuoCard::nosguhuo(ServerPlayer *yuji) const
 			choice = "noquestion";
         }
 
-        choice = room->askForChoice(player, "nosguhuo", choice, yuji->objectName()+":"+user_string);
+        choice = room->askForChoice(player, "nosguhuo", choice, yuji->objectName()+":"+user_string,
+            choice == "noquestion" ? QString("question") : QString(), ":nosguhuo");
         if (choice == "question") {
             room->setEmotion(player, "question");
             questioned << player;
@@ -2099,7 +2101,7 @@ const Card *NosGuhuoCard::validate(CardUseStruct &card_use) const
 
         if (nosguhuo_list.isEmpty())
             nosguhuo_list << "slash";
-        to_nosguhuo = room->askForChoice(yuji, "nosguhuo_slash", nosguhuo_list.join("+"));
+        to_nosguhuo = room->askForChoice(yuji, "nosguhuo_slash", nosguhuo_list.join("+"), QVariant(), QString(), ":nosguhuo");
         yuji->setTag("NosGuhuoSlash", QVariant(to_nosguhuo));
     }
     room->broadcastSkillInvoke("nosguhuo");
@@ -2158,7 +2160,7 @@ const Card *NosGuhuoCard::validateInResponse(ServerPlayer *yuji) const
 
         if (nosguhuo_list.isEmpty())
             nosguhuo_list << "peach";
-        to_nosguhuo = room->askForChoice(yuji, "nosguhuo_saveself", nosguhuo_list.join("+"));
+        to_nosguhuo = room->askForChoice(yuji, "nosguhuo_saveself", nosguhuo_list.join("+"), QVariant(), QString(), ":nosguhuo");
         yuji->setTag("NosGuhuoSaveSelf", QVariant(to_nosguhuo));
     } else if (user_string.contains("slash") || user_string.contains("Slash")) {
         QStringList nosguhuo_list;
@@ -2171,7 +2173,7 @@ const Card *NosGuhuoCard::validateInResponse(ServerPlayer *yuji) const
 
         if (nosguhuo_list.isEmpty())
             nosguhuo_list << "slash";
-        to_nosguhuo = room->askForChoice(yuji, "nosguhuo_slash", nosguhuo_list.join("+"));
+        to_nosguhuo = room->askForChoice(yuji, "nosguhuo_slash", nosguhuo_list.join("+"), QVariant(), QString(), ":nosguhuo");
         yuji->setTag("NosGuhuoSlash", QVariant(to_nosguhuo));
     } else
         to_nosguhuo = user_string;

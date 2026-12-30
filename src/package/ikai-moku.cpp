@@ -830,7 +830,6 @@ public:
         return card;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "ArcheryAttack"; }
 };
 
 class IkXuzhao : public ViewAsSkillV2
@@ -990,7 +989,6 @@ public:
         return card;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Duel"; }
 };
 
 class IkQiyu : public TriggerSkillV2

@@ -1,0 +1,8 @@
+{
+  "packages": ["standard", "standard_cards"],
+  "seats": [
+    {"general": "sujiang", "role": "lord", "starter": true, "hand": ["slash/club/7", "slash/club/8", "jink/diamond/6", "jink/diamond/7", "peach/heart/3"]},
+    {"general": "sujiangf", "role": "rebel"}
+  ],
+  "trigger": "assert(room:askForDiscard(P[1], 'gamerule', 3, 3))\nlocal held = {}\nfor _, c in sgs.qlist(P[1]:getHandcards()) do held[c:objectName()] = true end\nassert(P[1]:getHandcardNum() == 2 and held.jink and held.peach, 'expected to retain Jink and Peach')"
+}

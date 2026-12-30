@@ -1,5 +1,6 @@
 #include "author-session.h"
 #include "mainwindow.h"
+#include <QScopedValueRollback>
 #if !defined(QSAN_XP_LEGACY)
 #include "desktop-game-presentation.h"
 #include "input/input-mode-tracker.h"
@@ -43,6 +44,9 @@
 #include "replay-takeover-validation.h"
 // Automated-test diagnostics and the --asset-root forwarding both use QSanRuntimePaths, not just the XP legacy path.
 #include "runtime-paths.h"
+#if !defined(QSAN_XP_LEGACY) && !defined(Q_OS_WASM)
+#include "auto-update.h"
+#endif
 #if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
 #include "client/character-growth-profile.h"
 #include "package-manager-dialog.h"
@@ -534,6 +538,12 @@ MainWindow::MainWindow(QWidget *parent)
 	}
 
 	systray = nullptr;
+#if QSAN_ENABLE_QML && !defined(QSAN_XP_LEGACY) && !defined(Q_OS_WASM)
+	QSanUpdates::startAutomaticUpdate(this, QSanRuntimePaths::userDataRoot(), [this] {
+		return pageStack->currentWidget() == homePageWidget && !server
+			&& !QApplication::activeModalWidget();
+	});
+#endif
 }
 
 void MainWindow::setupHomePage()
@@ -1137,7 +1147,9 @@ void MainWindow::showGamePage(QGraphicsScene *newScene)
 
 	scene = newScene;
 
-	menuBar()->show();
+	// The TV / big-picture room is a full-screen 10-foot layout driven by a pad or
+	// remote; the desktop menu bar stays hidden there (Alt+M still toggles it).
+	menuBar()->setVisible(!qsanBigPictureModeActive());
 	gameView->setScene(scene);
 	gameView->refit();
 
@@ -1491,6 +1503,8 @@ void MainWindow::applyBigPictureMode()
 #if QSAN_ENABLE_QML
 	homeController->notifyVisualSettings();
 #endif
+	if (RoomSceneInstance && pageStack->currentWidget() == gameView)
+		menuBar()->setVisible(!enabled);
 	if (RoomSceneInstance)
 		RoomSceneInstance->gamePresentation()->syncBigPictureMode();
 	gameView->refit();
@@ -1506,6 +1520,14 @@ void MainWindow::applyBigPictureMode()
 
 void MainWindow::restoreWindowPlacement()
 {
+#ifdef Q_OS_IOS
+	// The desktop window size is landscape. Fill the phone instead, and leave
+	// rotation free so portrait and both landscape orientations can resize it.
+	if (QScreen *screen = QGuiApplication::primaryScreen())
+		setGeometry(screen->geometry());
+	setWindowState(windowState() | Qt::WindowFullScreen);
+	return;
+#endif
 	const QSize requested = Config.value("WindowSize", QSize(1366, 706)).toSize();
 	const QRect placed = placedOnScreen(requested,
 		Config.value("WindowPosition", QPoint(0, 0)).toPoint());
@@ -2495,12 +2517,17 @@ void MainWindow::completeLocalRoomStart()
 	}
 	#endif
 	showLocalLoadingPage(tr("Starting local server..."));
+	// Both listeners read the shared host setting synchronously.
+	const auto listenLocal = [this]() {
+		QScopedValueRollback<QString> bind(Config.BindAddress, QStringLiteral("127.0.0.1"));
+		return server->listen();
+	};
 	#ifdef Q_OS_ANDROID
-	const bool listening = m_androidLocalServerListening || server->listen();
+	const bool listening = m_androidLocalServerListening || listenLocal();
 	#else
 	const bool privateBattle = AuthorSession::isActive() || (m_scenarioWork && m_scenarioWork->privateBattle);
 	const quint16 privatePort = privateBattle ? server->listenOnPrivateLoopback() : 0;
-	const bool listening = privateBattle ? privatePort != 0 : server->listen();
+	const bool listening = privateBattle ? privatePort != 0 : listenLocal();
 	#endif
 	if (!listening) {
 		failLocalRoomStart(tr("Can not start server!"));
@@ -2510,9 +2537,6 @@ void MainWindow::completeLocalRoomStart()
 	m_androidLocalServerListening = true;
 	#endif
 
-	#ifndef Q_OS_ANDROID
-	if (!m_scenarioWork && !AuthorSession::isActive()) server->checkUpnpAndListServer();
-	#endif
 	Config.HostAddress = QStringLiteral("127.0.0.1");
 	#ifndef Q_OS_ANDROID
 	if (privateBattle)
@@ -3231,7 +3255,10 @@ void MainWindow::enableDialogButtons()
 
 void MainWindow::startGameInAnotherInstance()
 {
-#ifdef QSAN_XP_LEGACY
+#ifdef Q_OS_IOS
+	QMessageBox::information(this, windowTitle(),
+		tr("Starting another game instance is not supported on iOS."));
+#elif defined(QSAN_XP_LEGACY)
 	if (!localServer->isReady()) return;
 	QProcess::startDetached(QApplication::applicationFilePath(),
 		QStringList() << ("-connect:" + localServer->endpoint())
@@ -4142,8 +4169,10 @@ void MainWindow::on_actionRecord_analysis_triggered()
 	foreach (PlayerRecordStruct *rec, record_map.values()) {
 		QTableWidgetItem *item = new QTableWidgetItem;
 		QString screen_name = Sanguosha->translate(rec->m_screenName);
-		if (rec->m_statue == "robot")
-			screen_name += "(" + Sanguosha->translate("robot") + ")";
+		// "robot" is translated to empty on purpose; do not leave a bare "()".
+		const QString robot_label = Sanguosha->translate("robot");
+		if (rec->m_statue == "robot" && !robot_label.isEmpty() && robot_label != "robot")
+			screen_name += "(" + robot_label + ")";
 
 		item->setText(screen_name);
 		table->setItem(i, 0, item);

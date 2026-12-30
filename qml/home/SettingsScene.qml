@@ -296,9 +296,7 @@ Item {
                                 SettingChoice {
                                     key: "RoomSkin"
                                     accessibleLabel: qsTranslate("ConfigDialog", "牌桌主题")
-                                    ToolTip.visible: hovered
-                                    ToolTip.delay: 500
-                                    ToolTip.text: qsTranslate("ConfigDialog", "文字主题不使用图片素材；对局中修改将在下一局生效。")
+                                    hint: qsTranslate("ConfigDialog", "文字主题不使用图片素材；对局中修改将在下一局生效。")
                                     options: [
                                         { "value": "fulldefault", "label": qsTranslate("ConfigDialog", "图片") },
                                         { "value": "text", "label": qsTranslate("ConfigDialog", "文字") }
@@ -331,9 +329,7 @@ Item {
                                 SettingChoice {
                                     key: "EffectsProfile"
                                     accessibleLabel: qsTranslate("ConfigDialog", "Visual effects")
-                                    ToolTip.visible: hovered
-                                    ToolTip.delay: 500
-                                    ToolTip.text: qsTranslate("ConfigDialog", "Full: every animation, Spine, GIF and video. Reduced: shorter animations, no Spine/video. None: no decorative animation at all.")
+                                    hint: qsTranslate("ConfigDialog", "Full: every animation, Spine, GIF and video. Reduced: shorter animations, no Spine/video. None: no decorative animation at all.")
                                     options: [
                                         { "value": "full", "label": qsTranslate("ConfigDialog", "Full effects") },
                                         { "value": "reduced", "label": qsTranslate("ConfigDialog", "Reduced effects") },
@@ -416,8 +412,8 @@ Item {
                                 key: "BigPicture/Enabled"
                                 enabled: !settingsSession.bigPictureLocked
                                 text: settingsSession.bigPictureLocked
-                                      ? qsTr("大屏模式（已由啟動參數指定）")
-                                      : qsTr("啟用大屏模式（4K 螢幕未開系統縮放時，首頁和對話框要重新啟動才會改變大小）")
+                                      ? qsTr("大屏模式（已由启动参数指定）")
+                                      : qsTr("启用大屏模式（4K 屏幕未开启系统缩放时，主页和对话框需重新启动才会改变大小）")
                             }
 
                             SettingsGroupTitle { text: qsTranslate("ConfigDialog", "Font setup") }
@@ -436,16 +432,25 @@ Item {
                                 PathControls {
                                     PathField {
                                         text: root.fontLabel(root.values.UIFont)
+                                        // Colour preview: sample text in the chosen colour on the dark
+                                        // backdrop it is used on in the room. A bare white square here
+                                        // read as an empty checkbox.
                                         Rectangle {
                                             anchors.right: parent.right
-                                            anchors.rightMargin: HomeTheme.cardControlHPadding
+                                            anchors.rightMargin: 4
                                             anchors.verticalCenter: parent.verticalCenter
-                                            width: HomeTheme.settingsCheckSize
-                                            height: HomeTheme.settingsCheckSize
+                                            width: textColorSample.implicitWidth + 2 * HomeTheme.cardControlHPadding
+                                            height: parent.height - 8
                                             radius: HomeTheme.cardBadgeRadius
-                                            color: root.values.TextEditColor || "transparent"
-                                            border.width: HomeTheme.cardBorderWidth
-                                            border.color: HomeTheme.cardTileBorder
+                                            color: "#2A2A2E"
+                                            Text {
+                                                id: textColorSample
+                                                anchors.centerIn: parent
+                                                text: qsTr("文字颜色")
+                                                color: root.values.TextEditColor || "white"
+                                                font.pixelSize: HomeTheme.cardBodyFontSize
+                                                font.bold: true
+                                            }
                                         }
                                     }
                                     FormButton {

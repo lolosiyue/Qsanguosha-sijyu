@@ -999,7 +999,6 @@ public:
         ActiveSkillRequest empty = request; empty.selectedCardIds.clear();
         return canSelectCard(empty, Sanguosha->getCard(request.selectedCardIds.first()));
     }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Analeptic"; }
     const Card *createCard(const ActiveSkillRequest &request) const override
     {
         if (!cardSelectionFeasible(request)) return nullptr;

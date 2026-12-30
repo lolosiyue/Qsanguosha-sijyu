@@ -85,6 +85,11 @@ bool VisualEffectsPolicy::videoEnabled() const
     return EffectsProfileContract::videoEnabled(profile()) && Config.EnableBackgroundVideo;
 }
 
+bool VisualEffectsPolicy::effectVideoEnabled() const
+{
+    return EffectsProfileContract::videoEnabled(profile());
+}
+
 bool VisualEffectsPolicy::qmlEffectsEnabled() const
 {
     return EffectsProfileContract::qmlEffectsEnabled(profile());
@@ -159,6 +164,7 @@ QJsonObject VisualEffectsPolicy::describe() const
     description.insert(QStringLiteral("gif"), gifEnabled());
     description.insert(QStringLiteral("gif_playback"), gifPlaybackAllowed());
     description.insert(QStringLiteral("video"), videoEnabled());
+    description.insert(QStringLiteral("effect_video"), effectVideoEnabled());
     description.insert(QStringLiteral("qml_effects"), qmlEffectsEnabled());
     description.insert(QStringLiteral("decorative_delay"), decorativeDelayAllowed());
     description.insert(QStringLiteral("duration_scale"),

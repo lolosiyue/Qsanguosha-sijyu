@@ -1164,11 +1164,6 @@ public:
         acard->setSkillName(objectName());
         return acard;
     }
-
-    QString historyKey(const ActiveSkillRequest &) const override
-    {
-        return "ThunderSlash";
-    }
 };
 
 class Fulu : public TriggerSkillV2
@@ -2950,11 +2945,6 @@ public:
 		Slash *slash = new Slash(Card::NoSuit, 0);
 		slash->setSkillName("qingyi");
         return slash;
-    }
-
-    QString historyKey(const ActiveSkillRequest &) const override
-    {
-        return "Slash";
     }
 };
 

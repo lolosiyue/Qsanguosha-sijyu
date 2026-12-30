@@ -373,7 +373,6 @@ public:
         return card;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Analeptic"; }
 };
 
 class ThZuishangViewAs : public ThZuishangCards
@@ -555,7 +554,6 @@ public:
         return slash;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
 };
 
 class ThHunqie : public TriggerSkillV2

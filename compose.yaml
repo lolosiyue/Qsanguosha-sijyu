@@ -7,6 +7,7 @@ services:
     ports:
       - "9527:9527/tcp"
       - "9528:9528/tcp"
+    # Port 9530 stays inside the container for the local health check.
     volumes:
       - qsanguosha-data:/data
       - ./packaging/docker/server.ini:/config/server.ini:ro

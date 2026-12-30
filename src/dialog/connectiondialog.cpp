@@ -1,6 +1,10 @@
 #include "connectiondialog.h"
 #include "ui_connectiondialog.h"
 #include "settings.h"
+#if !defined(QSAN_XP_LEGACY)
+#include "client-live-session.h"
+#include "firebase-login-dialog.h"
+#endif
 #include "engine.h"
 #include "detector.h"
 #include "skin-bank.h"
@@ -46,6 +50,18 @@ ConnectionDialog::ConnectionDialog(QWidget *parent)
     fields->setRowWrapPolicy(QFormLayout::WrapLongRows);
     fields->addRow(ui->nameLabel, ui->nameLineEdit);
     fields->addRow(ui->hostLabel, ui->hostComboBox);
+    login = new FirebaseLoginDialog(this);
+    auto *logout = new QPushButton(QStringLiteral("退出登录"), this);
+    logout->hide();
+    fields->addRow(logout);
+    connect(logout, &QPushButton::clicked, login, &FirebaseLoginDialog::logout);
+    connect(ui->hostComboBox, &QComboBox::currentTextChanged, login, &FirebaseLoginDialog::logout);
+    connect(ui->hostComboBox, &QComboBox::currentTextChanged, logout, &QWidget::hide);
+    connect(logout, &QPushButton::clicked, logout, &QWidget::hide);
+    connect(login, &QDialog::finished, logout, [this, logout] {
+        logout->setVisible(login->signedIn());
+    });
+    ClientLiveSession::setFirebaseLoginPrompt(login->prompt());
     auto *body = new QVBoxLayout(ui->groupBox);
     body->addLayout(fields);
     body->addWidget(ui->avatarLabel);

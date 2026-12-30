@@ -556,22 +556,12 @@ void ServerConsole::printStatus()
 QJsonObject ServerConsole::statusJson() const
 {
     const ServerStatusSnapshot snapshot = m_server->statusSnapshot();
-    // Minimal field set mirroring ServerStatusSnapshot; no stable schema version is promised.
-    QJsonObject object {
-        {QStringLiteral("uptime_ms"), double(snapshot.uptimeMs)},
-        {QStringLiteral("bind_address"), snapshot.bindAddress},
-        {QStringLiteral("port"), snapshot.port},
-        {QStringLiteral("websocket_port"), snapshot.websocketPort},
-        {QStringLiteral("game_mode"), snapshot.gameMode},
-        {QStringLiteral("rooms"), snapshot.roomCount},
-        {QStringLiteral("games_running"), snapshot.gamesRunning},
-        {QStringLiteral("players"), snapshot.playerCount},
-        {QStringLiteral("online"), snapshot.onlineCount},
-        {QStringLiteral("robots"), snapshot.robotCount},
-        {QStringLiteral("ai_enabled"), snapshot.aiEnabled},
-        {QStringLiteral("lua_enabled"), snapshot.luaEnabled},
-        {QStringLiteral("maintenance"), snapshot.maintenance},
-    };
+    QJsonObject object = serverStatusJson(snapshot);
+    object.insert(QStringLiteral("bind_address"), snapshot.bindAddress);
+    object.insert(QStringLiteral("port"), snapshot.port);
+    object.insert(QStringLiteral("websocket_port"), snapshot.websocketPort);
+    object.insert(QStringLiteral("ai_enabled"), snapshot.aiEnabled);
+    object.insert(QStringLiteral("lua_enabled"), snapshot.luaEnabled);
     if (m_logger) {
         const ServerLogConfiguration log = m_logger->configuration();
         object.insert(QStringLiteral("log"), QJsonObject {

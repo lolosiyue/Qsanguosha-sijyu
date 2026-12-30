@@ -6,7 +6,9 @@
 #include "protocol/protocol-message.h"
 #include "protocol/protocol-runtime.h"
 #include "protocol/session/client-session-controller.h"
+#include "protocol/session/session-payloads.h"
 
+#include <functional>
 #include <QHash>
 #include <QList>
 #include <QObject>
@@ -50,6 +52,11 @@ class ClientLiveSession final : public QObject
 public:
     explicit ClientLiveSession(ClientCore *core, QObject *parent = nullptr);
 
+    using TokenCallback = std::function<void(QString)>;
+    using TokenProvider = std::function<void(TokenCallback)>;
+    using LoginPrompt = std::function<void(const QString &, const QSanProtocol::FirebaseClientConfig &,
+                                           std::function<void(TokenProvider)>)>;
+    static void setFirebaseLoginPrompt(LoginPrompt prompt);
     void connectToServer(const ClientLiveSessionOptions &options,
                          ClientSocket *injectedSocket = nullptr);
     void reconnect();
@@ -89,6 +96,9 @@ signals:
     void fatalError(int exitCode, const QString &code, const QString &message);
 
 private:
+    void detachSocket();
+    void promptFirebaseLogin(const QSanProtocol::FirebaseClientConfig &config = {});
+    bool sendSignup(const QString &token, QString *error);
     void beginConnection(bool reconnectRequested, ClientSocket *injectedSocket = nullptr);
     bool consumeFrame(const QByteArray &frame, quint64 generation);
     bool dispatchMessage(const QSanProtocol::ProtocolMessage &message);
@@ -102,6 +112,10 @@ private:
     QPointer<ClientSocket> m_socket;
     ClientLiveSessionOptions m_options;
     QVariantMap m_submittedPersonalStyleBinding;
+    bool m_legacyHello = false;
+    bool m_sendFirebaseToken = false;
+    bool m_canPrompt = false;
+    TokenProvider m_tokenProvider;
     QSanProtocol::ProtocolCodecRouter m_router;
     QSanProtocol::ClientSessionController m_session;
     QTimer m_phaseTimer;

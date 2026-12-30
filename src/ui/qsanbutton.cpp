@@ -132,6 +132,17 @@ void QSanButton::setRect(QRect rect)
     setPos(rect.topLeft());
 }
 
+void QSanButton::setCellRect(const QRect &rect)
+{
+    for (int i = 0; i < (int)S_NUM_BUTTON_STATES; ++i) {
+        const QPixmap fitted = G_ROOM_SKIN.getGeneratedButtonPixmap(_m_groupName, _m_buttonName,
+            (ButtonState)i, rect.size());
+        if (!fitted.isNull())
+            _m_bgPixmap[i] = fitted;
+    }
+    setRect(rect);
+}
+
 void QSanButton::setTouchTargetMinimum(qreal minimumSize)
 {
     _m_touchTargetMinimum = qMax<qreal>(0.0, minimumSize);

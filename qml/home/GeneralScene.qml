@@ -206,7 +206,8 @@ Item {
                 anchors.leftMargin: 10
                 anchors.rightMargin: 10
                 text: String(navItem.modelData.label || "")
-                elide: navList.horizontal ? Text.ElideNone : Text.ElideRight
+                // Long pack names keep their head and trailing year (十周年界…将2011).
+                elide: navList.horizontal ? Text.ElideNone : Text.ElideMiddle
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 color: HomeTheme.btnSecondaryText
@@ -221,7 +222,24 @@ Item {
                 cursorShape: Qt.PointingHandCursor
                 onClicked: navList.picked(String(navItem.modelData.key))
             }
+
+            ToolTip.visible: navMouse.containsMouse && navLabel.truncated
+            ToolTip.delay: 400
+            ToolTip.text: navLabel.text
         }
+    }
+
+    // Width of the widest nav label (bold, as when current) plus the label and scroll-bar margins.
+    FontMetrics {
+        id: navLabelMetrics
+        font.pixelSize: 15
+        font.bold: true
+    }
+    function navFitWidth(entries) {
+        var widest = 0
+        for (var i = 0; i < entries.length; ++i)
+            widest = Math.max(widest, navLabelMetrics.advanceWidth(String(entries[i].label || "")))
+        return Math.ceil(widest) + 28
     }
 
     component ListMetaOverlay: Column {
@@ -305,6 +323,16 @@ Item {
     property bool includeHidden: true
     property int hpMin: 0
     property int hpMax: 0
+    function hpBoundText(value, locale) {
+        return value === 0 ? qsTr("不限") : Number(value).toLocaleString(locale, "f", 0)
+    }
+    function hpBoundValue(text, locale) {
+        var t = text.trim()
+        if (t === "" || t === qsTr("不限"))
+            return 0
+        var v = Number.fromLocaleString(locale, t)
+        return isNaN(v) ? 0 : v
+    }
     property var genderFilter: []
     readonly property var genderOptions: [
         { key: "male", label: ui("GeneralSearch", "Male") },
@@ -325,9 +353,11 @@ Item {
                 list.push({ key: "gender:" + genderOptions[i].key, label: genderOptions[i].label })
         }
         if (hpMin > 0 || hpMax > 0) {
-            // The model raises an upper bound below the lower one to the lower bound.
+            // 0 is 「不限」; the model raises a set upper bound below the lower one to the lower bound.
             var upper = Math.max(hpMin, hpMax)
-            list.push({ key: "hp", label: hpMin === upper
+            list.push({ key: "hp", label: hpMax === 0
+                        ? qsTranslate("GeneralOverview", "MaxHP %1").arg(hpMin + "+")
+                        : hpMin === upper
                         ? qsTranslate("GeneralOverview", "MaxHP %1").arg(upper)
                         : qsTranslate("GeneralOverview", "MaxHP %1-%2").arg(hpMin).arg(upper) })
         }
@@ -965,11 +995,15 @@ Item {
                             width: colSlider.availableWidth
                             height: implicitHeight
                             radius: 3
-                            color: HomeTheme.btnSecondary
+                            // Same outlined track as the settings sliders: a bare pale fill
+                            // vanishes on the light header under high contrast.
+                            color: HomeTheme.cardInputFill
+                            border.width: HomeTheme.cardBorderWidth
+                            border.color: HomeTheme.cardPanelBorder
                             Rectangle {
                                 width: colSlider.visualPosition * parent.width
                                 height: parent.height
-                                color: HomeTheme.baSky
+                                color: HomeTheme.cardInteractive
                                 radius: 3
                             }
                         }
@@ -981,7 +1015,8 @@ Item {
                             implicitHeight: 16
                             radius: 8
                             color: HomeTheme.baWhite
-                            border.color: HomeTheme.baSky
+                            border.width: HomeTheme.cardSelectedBorderWidth
+                            border.color: HomeTheme.cardInteractive
                         }
                     }
 
@@ -1069,7 +1104,9 @@ Item {
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
                     anchors.margins: 10
-                    width: Math.round((parent.width - 30) * 0.45)
+                    // Group names are short: fit them and leave the rest to the pack names.
+                    width: Math.min(Math.round((parent.width - 30) * 0.45),
+                                    Math.max(72, root.navFitWidth(root.packageGroups)))
                     entries: root.packageGroups
                     currentKey: root.navGroup
                     onPicked: function(key) { root.pickNavGroup(key) }
@@ -2480,7 +2517,8 @@ Item {
             width: Math.min(parent.width - 16, 920)
             // Compact hugs its form instead of leaving an empty tinted slab below it.
             height: Math.min(parent.height - 16, root.compact
-                ? filterColumn.height + HomeTheme.compactTouch + HomeTheme.compactMargin * 4 : 640)
+                ? filterColumn.height + HomeTheme.compactTouch + HomeTheme.compactMargin * 4
+                : filterColumn.height + 56)
             slant: -0.04
             cornerRadius: 12
             shadowBlur: 0
@@ -2535,7 +2573,8 @@ Item {
                             id: nicknameField
                             width: Math.max(80, root.compact ? filterColumn.width - 102
                                                              : Math.min(280, filterColumn.width - 102))
-                            placeholderText: "?, *"
+                            placeholderText: qsTr("可用通配符 ? 和 *")
+                            placeholderTextColor: HomeTheme.cardTextMuted
                             text: root.nicknameFilter
                             onTextEdited: {
                                 root.nicknameFilter = text
@@ -2582,6 +2621,9 @@ Item {
                             id: hpMinBox
                             from: 0
                             to: 10
+                            // 0 means no bound on this side.
+                            textFromValue: root.hpBoundText
+                            valueFromText: root.hpBoundValue
                             value: root.hpMin
                             editable: true
                             palette.windowText: HomeTheme.btnSecondaryText
@@ -2605,6 +2647,9 @@ Item {
                             id: hpMaxBox
                             from: 0
                             to: 10
+                            // 0 means no bound on this side.
+                            textFromValue: root.hpBoundText
+                            valueFromText: root.hpBoundValue
                             value: root.hpMax
                             editable: true
                             palette.windowText: HomeTheme.btnSecondaryText

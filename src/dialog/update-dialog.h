@@ -24,6 +24,10 @@ public:
                  const QString &version, const QString &commit, bool cleanBuild,
                  QSettings *settings, QWidget *parent = nullptr,
                  QNetworkAccessManager *network = nullptr);
+#ifdef QSAN_APPLE_MEDIA
+    static QString downloadMedia(QWidget *parent, const QUrl &manifest, QString *error,
+                                 QNetworkAccessManager *network = nullptr);
+#endif
     ~UpdateDialog() override;
     void reject() override;
 private:

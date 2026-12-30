@@ -63,19 +63,10 @@ void IndicatorItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *, Q
     painter->setRenderHint(QPainter::Antialiasing);
 
     if (!linePixmap.isNull()) {
-        // Lay the art along the full line and reveal it as the line grows.
-        const QPointF from = mapFromScene(start);
-        const QLineF line(from, mapFromScene(finish));
-        const qreal fullLength = QLineF(start, real_finish).length();
-        if (line.length() < 1 || fullLength < 1)
-            return;
-        const qreal height = linePixmap.height() / linePixmap.devicePixelRatio();
         painter->save();
-        painter->setRenderHint(QPainter::SmoothPixmapTransform);
-        painter->translate(from);
-        painter->rotate(-line.angle());
-        painter->setClipRect(QRectF(0, -height / 2, line.length(), height));
-        painter->drawPixmap(QRectF(0, -height / 2, fullLength, height), linePixmap, QRectF(linePixmap.rect()));
+        const QRectF target = beginStrip(painter, linePixmap.height() / linePixmap.devicePixelRatio());
+        if (!target.isEmpty())
+            painter->drawPixmap(target, linePixmap, QRectF(linePixmap.rect()));
         painter->restore();
         return;
     }
@@ -108,7 +99,27 @@ QRectF IndicatorItem::boundingRect() const
     qreal width = qAbs(start.x() - real_finish.x());
     qreal height = qAbs(start.y() - real_finish.y());
     // Line art can be thicker than the drawn line; leave room for half of it on each side.
-    const qreal margin = linePixmap.isNull() ? 2 : linePixmap.height() / linePixmap.devicePixelRatio() / 2 + 2;
+    const qreal margin = artHeight() / 2 + 2;
     return QRectF(0, 0, width, height).adjusted(-margin, -margin, margin, margin);
+}
+
+qreal IndicatorItem::artHeight() const
+{
+    return linePixmap.isNull() ? 0 : linePixmap.height() / linePixmap.devicePixelRatio();
+}
+
+QRectF IndicatorItem::beginStrip(QPainter *painter, qreal height) const
+{
+    // Lay the art along the full line and reveal it as the line grows.
+    const QPointF from = mapFromScene(start);
+    const QLineF line(from, mapFromScene(finish));
+    const qreal fullLength = QLineF(start, real_finish).length();
+    if (line.length() < 1 || fullLength < 1)
+        return QRectF();
+    painter->setRenderHint(QPainter::SmoothPixmapTransform);
+    painter->translate(from);
+    painter->rotate(-line.angle());
+    painter->setClipRect(QRectF(0, -height / 2, line.length(), height));
+    return QRectF(0, -height / 2, fullLength, height);
 }
 

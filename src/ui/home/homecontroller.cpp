@@ -16,6 +16,7 @@
 #include "record-analysis.h"
 #include "recorder.h"
 #include "runtime-paths.h"
+#include <limits>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -28,6 +29,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QStyleHints>
+#include <QTextDocumentFragment>
 #include <QTimer>
 #include <QRegularExpression>
 #include <QImage>
@@ -503,8 +505,10 @@ void HomeGeneralModel::applyFilter(const QVariantMap &filters)
     const QString sameName = filters.value(QStringLiteral("sameName")).toString();
     const bool includeHidden = filters.value(QStringLiteral("includeHidden"), true).toBool();
     const int hpMin = filters.value(QStringLiteral("hpMin"), 0).toInt();
-    // As in the legacy search dialog, an upper bound below the lower one means "exactly the lower bound".
-    const int hpMax = qMax(hpMin, filters.value(QStringLiteral("hpMax"), 0).toInt());
+    // 0 is 「不限」 on either side. As in the legacy search dialog, a set upper bound below
+    // the lower one means "exactly the lower bound".
+    const int hpMaxValue = filters.value(QStringLiteral("hpMax"), 0).toInt();
+    const int hpMax = hpMaxValue > 0 ? qMax(hpMin, hpMaxValue) : std::numeric_limits<int>::max();
     const QStringList genders = [&filters]() {
         const QVariant value = filters.value(QStringLiteral("genders"));
         if (value.userType() == QMetaType::QStringList)
@@ -554,7 +558,7 @@ void HomeGeneralModel::applyFilter(const QVariantMap &filters)
             if (!ok)
                 continue;
         }
-        if (!(hpMin == 0 && hpMax == 0) && (row.maxHp < hpMin || row.maxHp > hpMax))
+        if (row.maxHp < hpMin || row.maxHp > hpMax)
             continue;
         if (!packages.isEmpty() && !packages.contains(row.package))
             continue;
@@ -1081,8 +1085,11 @@ QVariantMap HomeController::replayDetails(const QString &path) const
     for (auto it = records.cbegin(); it != records.cend(); ++it) {
         const PlayerRecordStruct *rec = it.value();
         QString screenName = Sanguosha->translate(rec->m_screenName);
-        if (rec->m_statue == QLatin1String("robot"))
-            screenName += QStringLiteral("(%1)").arg(Sanguosha->translate(QStringLiteral("robot")));
+        // The "robot" label is translated to empty on purpose (AI names already read as AI);
+        // do not leave a bare "()" behind.
+        const QString robotLabel = Sanguosha->translate(QStringLiteral("robot"));
+        if (rec->m_statue == QLatin1String("robot") && !robotLabel.isEmpty() && robotLabel != QLatin1String("robot"))
+            screenName += QStringLiteral("(%1)").arg(robotLabel);
         QString generals = Sanguosha->translate(rec->m_generalName);
         if (!rec->m_general2Name.isEmpty())
             generals += QStringLiteral("/") + Sanguosha->translate(rec->m_general2Name);
@@ -1106,9 +1113,17 @@ QVariantMap HomeController::replayDetails(const QString &path) const
     result.insert(QStringLiteral("mode"), Sanguosha->getModeName(analysis.getRecordGameMode()));
     result.insert(QStringLiteral("options"), analysis.getRecordServerOptions().join(QStringLiteral(", ")));
     result.insert(QStringLiteral("packages"), analysis.getRecordPackages().join(QStringLiteral(", ")));
-    // The analysis joins chat lines with HTML breaks; the page shows plain text.
-    result.insert(QStringLiteral("chat"),
-                  analysis.getRecordChat().replace(QStringLiteral("<br/>"), QStringLiteral("\n")).trimmed());
+    // The analysis joins rich-text chat lines with HTML breaks; the page shows plain text,
+    // so drop the markup and decode entities per line.
+    QStringList chatLines;
+    const QStringList rawChatLines = analysis.getRecordChat().split(QStringLiteral("<br/>"), Qt::SkipEmptyParts);
+    for (const QString &line : rawChatLines) {
+        const QString plain = QTextDocumentFragment::fromHtml(line).toPlainText()
+                                  .replace(QChar::Nbsp, QLatin1Char(' ')).trimmed();
+        if (!plain.isEmpty())
+            chatLines << plain;
+    }
+    result.insert(QStringLiteral("chat"), chatLines.join(QLatin1Char('\n')));
     result.insert(QStringLiteral("players"), players);
     return result;
 }

@@ -42,6 +42,10 @@ public:
         return _m_style;
     }
     void setRect(QRect rect);
+    // setRect for a button that owns a layout cell. Generated (text skin) art is a plain rectangle,
+    // so it is redrawn to fill the cell exactly; disjoint cells then cannot overlap on screen.
+    // Artwork files keep their own size and shape, exactly as with setRect.
+    void setCellRect(const QRect &rect);
     // Optional rectangular native action face; keeps the same state and click signals.
     void setActionText(const QString &text);
     // Expands only the interactive envelope; the painted button and layout stay unchanged.

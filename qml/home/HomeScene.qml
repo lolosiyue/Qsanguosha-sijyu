@@ -59,6 +59,9 @@ Item {
     }
 
     property string visualMode: homeController ? homeController.visualMode : "normal"
+    // The software scene graph cannot render MultiEffect. Keep both layers in colour there.
+    readonly property bool visualEffectEnabled: visualMode !== "normal"
+                                                && GraphicsInfo.api !== GraphicsInfo.Software
     property real uiScale: 1.0
     // The expedition's field manual reflows at the window's real reading width.
     readonly property bool compact: (Config.responsiveUiEnabled || root.roguelikeOpen || root.careerOpen)
@@ -164,7 +167,7 @@ Item {
         if (!popupOverlay)
             return
         popupOverlay.layer.effect = overlayVisualEffect
-        popupOverlay.layer.enabled = Qt.binding(function() { return root.visualMode !== "normal" })
+        popupOverlay.layer.enabled = Qt.binding(function() { return root.visualEffectEnabled })
     }
     Component {
         id: overlayVisualEffect
@@ -184,7 +187,7 @@ Item {
         anchors.bottomMargin: root.SafeArea.margins.bottom
         clip: true
         // Apply the grayscale/high-contrast filter offscreen only when needed; Qt 6 saturation -1.0 removes color.
-        layer.enabled: root.visualMode !== "normal"
+        layer.enabled: root.visualEffectEnabled
         layer.effect: MultiEffect {
             autoPaddingEnabled: false
             saturation: root.visualMode === "grayscale" ? -1.0 : 0.0
@@ -278,7 +281,7 @@ Item {
             }
 
             // Place the logo above the three main buttons on the right.
-            Image {
+            HomeLogo {
                 id: logo
 
                 visible: !root.subPageOpen
@@ -292,7 +295,7 @@ Item {
                 height: width * 0.58
 
                 source: homeController.logoImage
-                fillMode: Image.PreserveAspectFit
+                halo: HomeTheme.isDark
                 mipmap: false
                 opacity: 0
 
@@ -358,8 +361,6 @@ Item {
                     id: sideEnter
                     x: 150
                 }
-
-                layoutBtn.safeInsets: root.SafeArea.margins
 
                 onSettingsClicked: homeController.openSettings()
                 onAboutClicked: homeController.openAbout()
@@ -1103,30 +1104,26 @@ Item {
         actionPanel.startServerBtn.KeyNavigation.down = actionPanel.roguelikeBtn.visible ? actionPanel.roguelikeBtn : afterServer
         actionPanel.roguelikeBtn.KeyNavigation.up = actionPanel.startServerBtn
         actionPanel.roguelikeBtn.KeyNavigation.down = afterServer
-        actionPanel.roguelikeBtn.KeyNavigation.right = sideBar.layoutBtn
+        actionPanel.roguelikeBtn.KeyNavigation.right = sideBar.updateBtn
         actionPanel.worksBtn.KeyNavigation.up = actionPanel.roguelikeBtn.visible ? actionPanel.roguelikeBtn : actionPanel.startServerBtn
         actionPanel.worksBtn.KeyNavigation.down = afterWorks
         actionPanel.careerBtn.KeyNavigation.up = actionPanel.worksBtn.visible ? actionPanel.worksBtn
             : actionPanel.roguelikeBtn.visible ? actionPanel.roguelikeBtn : actionPanel.startServerBtn
         actionPanel.careerBtn.KeyNavigation.down = afterCareer
-        actionPanel.careerBtn.KeyNavigation.right = sideBar.layoutBtn
+        actionPanel.careerBtn.KeyNavigation.right = sideBar.updateBtn
         actionPanel.growthBtn.KeyNavigation.up = actionPanel.growthBtn.KeyNavigation.backtab
         actionPanel.growthBtn.KeyNavigation.down = bottomBar.replaysBtn
-        actionPanel.growthBtn.KeyNavigation.right = sideBar.layoutBtn
+        actionPanel.growthBtn.KeyNavigation.right = sideBar.updateBtn
         actionPanel.startServerBtn.KeyNavigation.up = actionPanel.joinGameBtn
         actionPanel.joinGameBtn.KeyNavigation.up = actionPanel.quickJoinBtn
         actionPanel.quickJoinBtn.KeyNavigation.up = bottomBar.homeBtn
 
-        sideBar.layoutBtn.KeyNavigation.left = actionPanel.worksBtn.visible ? actionPanel.worksBtn : actionPanel.startServerBtn
-
         sideBar.settingsBtn.KeyNavigation.down = sideBar.aboutBtn
         sideBar.aboutBtn.KeyNavigation.down = sideBar.updateBtn
-        sideBar.updateBtn.KeyNavigation.down = sideBar.layoutBtn
-        sideBar.layoutBtn.KeyNavigation.down = sideBar.settingsBtn
-        sideBar.layoutBtn.KeyNavigation.up = sideBar.updateBtn
+        sideBar.updateBtn.KeyNavigation.down = sideBar.settingsBtn
         sideBar.updateBtn.KeyNavigation.up = sideBar.aboutBtn
         sideBar.aboutBtn.KeyNavigation.up = sideBar.settingsBtn
-        sideBar.settingsBtn.KeyNavigation.up = sideBar.layoutBtn
+        sideBar.settingsBtn.KeyNavigation.up = sideBar.updateBtn
 
         // Close the visible dock tabs into one ring; the author tab joins it only where it is shown.
         var dockTabs = bottomBar.visibleButtons()

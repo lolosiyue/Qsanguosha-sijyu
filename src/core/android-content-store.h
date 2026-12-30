@@ -29,6 +29,14 @@ public:
         quint32 maxCompressionRatio = 0;
     };
 
+    using Cancelled = std::atomic_bool;
+    using Progress = std::function<void(quint64 completed, quint64 total)>;
+
+#ifdef QSAN_APPLE_MEDIA
+    // Apple keeps rules in the bundle. Publish only media, before Engine starts.
+    static bool installMedia(const QString &root, QIODevice &source, Cancelled *cancel,
+                             const Progress &progress, QString *error);
+#else
     struct PackageInfo
     {
         QString id;
@@ -43,9 +51,6 @@ public:
         QString sha256;
         QStringList files;
     };
-
-    using Cancelled = std::atomic_bool;
-    using Progress = std::function<void(quint64 completed, quint64 total)>;
 
     // Use QStandardPaths::AppDataLocation when appDataRoot is empty.
     explicit AndroidContentStore(const QString &appDataRoot = QString());
@@ -101,6 +106,7 @@ private:
     bool commitState(const QVariantMap &state, QString *error);
     void refreshPackages();
     void collectUnusedVersions();
+#endif
 };
 
 #endif // QSAN_ANDROID_CONTENT_STORE_H

@@ -1,6 +1,10 @@
 #include "update-dialog.h"
 #include "update-transfer.h"
 #include "package-store.h"
+#ifdef QSAN_APPLE_MEDIA
+#include "runtime-paths.h"
+#include <QProgressDialog>
+#endif
 #include <QCheckBox>
 #include <QDesktopServices>
 #include <QDir>
@@ -290,3 +294,37 @@ void UpdateDialog::downloaded(const QString &path) {
     });
     m_worker->start();
 }
+
+#ifdef QSAN_APPLE_MEDIA
+QString UpdateDialog::downloadMedia(QWidget *parent, const QUrl &manifest, QString *error,
+                                    QNetworkAccessManager *network)
+{
+    const QString cache = QSanRuntimePaths::prepareMediaCache(QSanRuntimePaths::userDataRoot(), error);
+    if (cache.isEmpty()) return {};
+    QProgressDialog dialog(tr("Checking media manifest…"), tr("Cancel"), 0, 0, parent);
+    dialog.setAutoClose(false);
+    dialog.setAutoReset(false);
+    UpdateTransfer transfer(nullptr, network);
+    QString result;
+    connect(&transfer, &UpdateTransfer::catalogReady, &dialog, [&](const QByteArray &bytes) {
+        dialog.setLabelText(tr("Downloading and verifying media…"));
+        transfer.downloadMedia(bytes, cache);
+    });
+    connect(&transfer, &UpdateTransfer::progress, &dialog, [&](qint64 done, qint64 total) {
+        dialog.setMaximum(1000);
+        dialog.setValue(int(done * 1000 / total));
+    });
+    connect(&transfer, &UpdateTransfer::failed, &dialog, [&](const QString &message) {
+        if (error) *error = message;
+        dialog.reject();
+    });
+    connect(&transfer, &UpdateTransfer::downloadReady, &dialog, [&](const QString &path) {
+        result = path;
+        dialog.accept();
+    });
+    QTimer::singleShot(0, &dialog, [&] { transfer.catalog(manifest); });
+    dialog.exec();
+    // Destruction aborts the reply or joins the verifier, preserving .part.
+    return result;
+}
+#endif

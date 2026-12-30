@@ -23,7 +23,7 @@ endif()
 
 # GUI client and dedicated server are independent products; platform affects defaults only.
 # Product availability is not permanently determined by platform.
-if(WIN32 OR ANDROID)
+if(WIN32 OR ANDROID OR APPLE)
     set(QSAN_BUILD_GUI_DEFAULT ON)
 else()
     set(QSAN_BUILD_GUI_DEFAULT OFF)
@@ -35,7 +35,7 @@ option(QSAN_BUILD_GUI
 )
 if(QSAN_BUILD_XP_LEGACY)
     set(QSAN_BUILD_SERVER_DEFAULT OFF)
-elseif(ANDROID)
+elseif(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(QSAN_BUILD_SERVER_DEFAULT OFF)
 else()
     set(QSAN_BUILD_SERVER_DEFAULT ON)
@@ -44,7 +44,7 @@ option(QSAN_BUILD_SERVER
     "Build the dedicated QSanguosha server"
     ${QSAN_BUILD_SERVER_DEFAULT}
 )
-if(ANDROID)
+if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(QSAN_BUILD_TUI_DEFAULT OFF)
 else()
     set(QSAN_BUILD_TUI_DEFAULT ON)
@@ -290,6 +290,8 @@ if(QSAN_BUILD_XP_LEGACY)
         src/ui/SpineEffectWidget.cpp
         src/ui/SpineGlItem.cpp
         src/ui/SpineIndicatorLine.cpp
+        src/ui/video-emotion.cpp
+        src/ui/video-indicator-line.cpp
     )
     list(PREPEND QSAN_SOURCES legacy/xp/src/xp-main.cpp)
     list(APPEND QSAN_SOURCES legacy/xp/src/local-server-controller.cpp)
@@ -305,6 +307,8 @@ if(QSAN_BUILD_XP_LEGACY)
         src/ui/SpineEffectWidget.h
         src/ui/SpineGlItem.h
         src/ui/SpineIndicatorLine.h
+        src/ui/video-emotion.h
+        src/ui/video-indicator-line.h
     )
 endif()
 
@@ -479,6 +483,8 @@ add_library(qsanguosha_engine STATIC
     src/core/wrapped-card.h
     src/server/server.cpp
     src/server/server-core.h
+    src/server/firebase-id-token-verify.cpp
+    src/server/firebase-id-token-verify.h
     src/server/server-connection-context.cpp
     src/server/server-connection-context.h
     src/server/external-agent-json.cpp
@@ -574,6 +580,16 @@ if(ANDROID)
     endif()
 endif()
 
+if(APPLE)
+    set(QSAN_MEDIA_MANIFEST_URL "" CACHE STRING "Public HTTPS URL of the full media manifest")
+    target_compile_definitions(qsanguosha_engine PUBLIC QSAN_APPLE_MEDIA)
+    target_sources(qsanguosha_engine PRIVATE
+        src/core/android-content-store.cpp src/core/android-content-store.h)
+    if(IOS)
+        target_link_libraries(qsanguosha_engine PUBLIC "-framework CoreFoundation")
+    endif()
+endif()
+
 # Desktop package installation uses the same bounded ZIP reader as Android.
 if(NOT ANDROID AND NOT EMSCRIPTEN AND NOT QSAN_BUILD_XP_LEGACY)
     find_package(ZLIB QUIET)
@@ -625,6 +641,10 @@ target_compile_definitions(qsanguosha_engine PRIVATE
     QSAN_SERVER_CORE_ONLY
     "$<$<CONFIG:Release>:QSG_CRASH_HANDLER>"
 )
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    # Lua's os.execute uses system(), which the iOS SDK does not provide.
+    target_compile_definitions(qsanguosha_engine PRIVATE LUA_USE_IOS)
+endif()
 
 if(QSAN_BUILD_XP_LEGACY)
     target_compile_definitions(qsanguosha_engine PRIVATE
@@ -1055,6 +1075,10 @@ set(QSAN_DEDICATED_ENTRY_SOURCES
         src/server/server-command-line.h
         src/server/server-config.cpp
         src/server/server-config.h
+        src/server/admin.qrc
+        src/server/server-admin.cpp
+        src/server/server-health.cpp
+        src/server/server-health.h
         src/server/server-console.cpp
         src/server/server-console.h
         src/server/server-logger.cpp
@@ -1403,7 +1427,10 @@ if(UNIX AND NOT ANDROID)
     )
 endif()
 
-if(UNIX AND NOT ANDROID AND QSAN_BUILD_SERVER)
+if(UNIX AND NOT ANDROID AND NOT APPLE AND QSAN_BUILD_SERVER)
+    target_compile_definitions(qsanguosha_server PRIVATE
+        QSAN_BIN_TO_DATA_RELATIVE="${QSAN_BIN_TO_DATA_RELATIVE}"
+    )
     set(QSAN_SYSTEMD_SERVICE_FILE
         "${CMAKE_CURRENT_BINARY_DIR}/qsanguosha-server.service")
     configure_file(
@@ -1419,6 +1446,12 @@ if(UNIX AND NOT ANDROID AND QSAN_BUILD_SERVER)
     )
     install(TARGETS qsanguosha_server
         RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+        COMPONENT qsan_server
+    )
+    install(PROGRAMS tools/admin-password-hash DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT qsan_server)
+    install(FILES src/server/admin-ui/index.html DESTINATION "${QSAN_DATA_INSTALL_DIR}/admin-ui" COMPONENT qsan_server)
+    install(FILES src/server/health-ui/index.html
+        DESTINATION "${QSAN_DATA_INSTALL_DIR}/health-ui"
         COMPONENT qsan_server
     )
     if(QSAN_BUILD_TUI)
@@ -1497,7 +1530,12 @@ if(QSAN_BUILD_GUI)
     set_target_properties(${QSAN_GUI_TARGET} PROPERTIES FOLDER "Clients")
 
     # One action router, with Qt Android remote input or the desktop SDL backend.
-    option(QSAN_ENABLE_CONTROLLER "Enable controller and Android TV remote input" ON)
+    set(QSAN_ENABLE_CONTROLLER_DEFAULT ON)
+    if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        # SDL3 is fetched as a desktop library; iOS keeps touch input only.
+        set(QSAN_ENABLE_CONTROLLER_DEFAULT OFF)
+    endif()
+    option(QSAN_ENABLE_CONTROLLER "Enable controller and Android TV remote input" ${QSAN_ENABLE_CONTROLLER_DEFAULT})
     option(QSAN_FETCH_SDL3 "Fetch the pinned official SDL3 source if no package is installed" ON)
     if(QSAN_ENABLE_CONTROLLER AND NOT QSAN_BUILD_XP_LEGACY)
         target_sources(${QSAN_GUI_TARGET} PRIVATE
@@ -1552,11 +1590,17 @@ if(QSAN_BUILD_GUI)
         src/dialog/android-dialog-fit.cpp
         src/dialog/android-dialog-fit.h
     )
-    if(ANDROID)
+    if(ANDROID OR APPLE)
         target_sources(${QSAN_GUI_TARGET} PRIVATE
             src/dialog/android-content-dialog.cpp
             src/dialog/android-content-dialog.h
         )
+    endif()
+    if(APPLE)
+        target_compile_definitions(${QSAN_GUI_TARGET} PRIVATE
+            QSAN_MEDIA_MANIFEST_URL="${QSAN_MEDIA_MANIFEST_URL}")
+    endif()
+    if(ANDROID)
         qsan_configure_android_target(${QSAN_GUI_TARGET})
         qsan_add_android_runtime_assets(${QSAN_GUI_TARGET})
     endif()
@@ -1568,6 +1612,12 @@ if(QSAN_BUILD_GUI)
             src/dialog/roguelike-upgrades.cpp src/dialog/roguelike-upgrades.h
             src/dialog/package-manager-dialog.cpp src/dialog/package-manager-dialog.h
             src/dialog/update-dialog.cpp src/dialog/update-dialog.h
+        )
+    endif()
+    if(NOT QSAN_BUILD_XP_LEGACY AND NOT EMSCRIPTEN)
+        target_sources(${QSAN_GUI_TARGET} PRIVATE
+            src/core/auto-update.cpp src/core/auto-update.h
+            src/core/auto-update-linux.h src/core/auto-update-windows.h
             src/core/update-catalog.cpp src/core/update-catalog.h
             src/core/update-transfer.cpp src/core/update-transfer.h)
         add_custom_target(qsan_update_build_identity
@@ -1868,10 +1918,29 @@ if(QSAN_BUILD_GUI)
         # FreeType is supplied by the Android toolchain and must remain a
         # static target; never search the host's desktop installation.
         target_link_libraries(${QSAN_GUI_TARGET} PRIVATE Freetype::Freetype)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        # The iOS SDK has no FreeType. Link the cross-built static library and
+        # never search the host desktop installation.
+        if(NOT QSAN_FREETYPE_INCLUDE_DIR OR NOT QSAN_FREETYPE_LIBRARY)
+            message(FATAL_ERROR
+                "iOS builds require QSAN_FREETYPE_INCLUDE_DIR and QSAN_FREETYPE_LIBRARY")
+        endif()
+        target_include_directories(${QSAN_GUI_TARGET} PRIVATE "${QSAN_FREETYPE_INCLUDE_DIR}")
+        target_link_libraries(${QSAN_GUI_TARGET} PRIVATE "${QSAN_FREETYPE_LIBRARY}")
+        target_compile_definitions(${QSAN_GUI_TARGET} PRIVATE QSAN_USE_RASTER_VIEWPORT=1)
     else()
-        # Linux uses system FreeType and does not link bundled libraries or FMOD.
+        # Linux and macOS use system FreeType and do not link bundled libraries or FMOD.
         find_package(Freetype REQUIRED)
         target_link_libraries(${QSAN_GUI_TARGET} PRIVATE Freetype::Freetype)
+    endif()
+
+    if(APPLE)
+        include(cmake/AppleGui.cmake)
+    endif()
+    if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        # QOpenGLWidget does not paint on macOS Tahoe. Use the raster viewport
+        # already used by Android so the lobby and table stay visible.
+        target_compile_definitions(${QSAN_GUI_TARGET} PRIVATE QSAN_USE_RASTER_VIEWPORT=1)
     endif()
 
     if(MSVC)
@@ -1892,6 +1961,11 @@ if(QSAN_BUILD_GUI)
         # Android qt_add_executable() creates a shared MODULE in the build
         # tree. Keep its ABI-specific output beside the Ninja build files so
         # androiddeployqt can package it without touching the source tree.
+        set(qsan_gui_debug_output "${CMAKE_CURRENT_BINARY_DIR}")
+        set(qsan_gui_release_output "${CMAKE_CURRENT_BINARY_DIR}")
+        set(qsan_gui_relwithdebinfo_output "${CMAKE_CURRENT_BINARY_DIR}")
+    elseif(APPLE)
+        # macOS and iOS bundles must not share the source-tree release folder.
         set(qsan_gui_debug_output "${CMAKE_CURRENT_BINARY_DIR}")
         set(qsan_gui_release_output "${CMAKE_CURRENT_BINARY_DIR}")
         set(qsan_gui_relwithdebinfo_output "${CMAKE_CURRENT_BINARY_DIR}")
@@ -1965,6 +2039,25 @@ if(QSAN_BUILD_GUI)
             NO_GLOBAL_TARGET
         )
 
+        if(APPLE)
+            # AppleGui.cmake is included before lrelease, so the generated
+            # catalog is copied here, beside the tracked qt_zh_CN.qm.
+            if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+                set(qsan_bundle_qm_dir "$<TARGET_FILE_DIR:${QSAN_GUI_TARGET}>")
+            else()
+                set(qsan_bundle_qm_dir "$<TARGET_BUNDLE_CONTENT_DIR:${QSAN_GUI_TARGET}>/Resources")
+            endif()
+            foreach(qsan_qm IN LISTS qsan_qm_files)
+                get_filename_component(qsan_qm_name "${qsan_qm}" NAME)
+                add_custom_command(TARGET ${QSAN_GUI_TARGET} POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${qsan_qm}"
+                        "${qsan_bundle_qm_dir}/${qsan_qm_name}"
+                    VERBATIM
+                )
+            endforeach()
+        endif()
+
         if(ANDROID)
             get_filename_component(qsan_android_qt_prefix "${Qt6_DIR}/../../.." ABSOLUTE)
             file(GLOB qsan_android_qt_translations
@@ -2007,7 +2100,6 @@ if(QSAN_BUILD_GUI)
                 qml/home/HomeBottomBar.qml
                 qml/home/HomeNavButton.qml
                 qml/home/HomeSideBar.qml
-                qml/home/HomeLayoutControls.qml
                 qml/home/HomeCompactShell.qml
                 qml/home/CatalogPaneBar.qml
                 qml/home/GeneralScene.qml
@@ -2077,7 +2169,7 @@ if(WIN32)
 endif()
 source_group("Generated" FILES "${qsan_swig_wrapper}")
 
-if(UNIX AND NOT ANDROID AND QSAN_BUILD_GUI)
+if(UNIX AND NOT ANDROID AND NOT APPLE AND QSAN_BUILD_GUI)
     set_target_properties(QSanguosha PROPERTIES
         INSTALL_RPATH "$ORIGIN/${QSAN_BIN_TO_QT_LIB_RELATIVE}"
     )

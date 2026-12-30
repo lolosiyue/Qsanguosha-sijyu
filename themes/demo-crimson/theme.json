@@ -1,10 +1,10 @@
 {
     "format": 1,
     "id": "demo-crimson",
-    "name": "示範：赤金",
+    "name": "示范：赤金",
     "author": "QSanguosha",
     "version": "1.0.0",
-    "description": "最小示範主題包：牌背、指示線、桃嘅 emotion、dashboard 三塊底圖、戰報邊框同 CardContainer 背景。圖由 tools/themes/make-demo-theme.py 生成。",
+    "description": "示范主题包：替换牌背、指示线、桃的表情动画、手牌区/装备区/头像区底图、战报边框和卡牌容器背景。",
     "preview": "preview.png",
     "slots": {
         "card-back": "card-back.png",

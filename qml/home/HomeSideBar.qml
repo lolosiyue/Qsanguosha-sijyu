@@ -8,12 +8,13 @@ GridLayout {
     property bool compact: false
     property bool portraitRail: false
     columns: compact && !portraitRail ? 4 : 1
+    // TV labels use the 1.5x font: the column widens to the longest label instead of eliding.
+    readonly property bool tvColumn: HomeTheme.tvMode && !compact
 
     property alias settingsBtn: settingsBtn
     property alias aboutBtn: aboutBtn
     property alias updateBtn: updateBtn
     property alias themeToggle: themeToggle
-    property alias layoutBtn: layoutBtn
 
     signal settingsClicked()
     signal aboutClicked()
@@ -56,10 +57,15 @@ GridLayout {
 
         Layout.alignment: Qt.AlignHCenter
 
+        // Portrait has room for a caption under the icon; landscape keeps the icon-only square.
+        text: panel.portraitRail ? qsTranslate("HomeScene", "Toggle theme") : ""
+        stacked: panel.portraitRail
         Accessible.name: qsTranslate("HomeScene", "Toggle theme")
         Layout.fillWidth: panel.compact
         KeyNavigation.tab: panel.portraitRail ? aboutBtn : settingsBtn
         KeyNavigation.backtab: updateBtn
+
+        iconColor: "transparent"
 
         iconSource: homeController.isDarkTheme
                     ? "qrc:/QSanguosha/Home/icons/moon.svg"
@@ -76,8 +82,9 @@ GridLayout {
         visible: !panel.portraitRail
 
         Layout.alignment: Qt.AlignHCenter
-        Layout.fillWidth: panel.compact
-        implicitWidth: panel.portraitRail ? 56 : panel.compact ? 64 : 124
+        Layout.fillWidth: panel.compact || panel.tvColumn
+        implicitWidth: panel.portraitRail ? 56 : panel.compact ? 64
+                       : panel.tvColumn ? Math.max(124, settingsBtn.labelFitWidth) : 124
 
         text: panel.compact ? "" : qsTranslate("HomeScene", "Settings")
         Accessible.name: qsTranslate("HomeScene", "Settings")
@@ -88,17 +95,19 @@ GridLayout {
         onClicked: panel.settingsClicked()
 
         KeyNavigation.tab: aboutBtn
-        KeyNavigation.backtab: layoutBtn
+        KeyNavigation.backtab: updateBtn
     }
 
     BAToolButton {
         id: aboutBtn
 
         Layout.alignment: Qt.AlignHCenter
-        Layout.fillWidth: panel.compact
-        implicitWidth: panel.portraitRail ? 56 : panel.compact ? 64 : 124
+        Layout.fillWidth: panel.compact || panel.tvColumn
+        implicitWidth: panel.portraitRail ? 56 : panel.compact ? 64
+                       : panel.tvColumn ? Math.max(124, aboutBtn.labelFitWidth) : 124
 
-        text: panel.compact ? "" : qsTranslate("HomeScene", "About")
+        text: panel.compact && !panel.portraitRail ? "" : qsTranslate("HomeScene", "About")
+        stacked: panel.portraitRail
         Accessible.name: qsTranslate("HomeScene", "About")
         ToolTip.visible: hovered
         ToolTip.text: Accessible.name
@@ -114,10 +123,12 @@ GridLayout {
         id: updateBtn
 
         Layout.alignment: Qt.AlignHCenter
-        Layout.fillWidth: panel.compact
-        implicitWidth: panel.portraitRail ? 56 : panel.compact ? 64 : 124
+        Layout.fillWidth: panel.compact || panel.tvColumn
+        implicitWidth: panel.portraitRail ? 56 : panel.compact ? 64
+                       : panel.tvColumn ? Math.max(124, updateBtn.labelFitWidth) : 124
 
-        text: panel.compact ? "" : qsTranslate("HomeScene", "Check for updates")
+        text: panel.compact && !panel.portraitRail ? "" : qsTranslate("HomeScene", "Check for updates")
+        stacked: panel.portraitRail
         Accessible.name: qsTranslate("HomeScene", "Check for updates")
         ToolTip.visible: hovered
         ToolTip.text: Accessible.name
@@ -125,19 +136,7 @@ GridLayout {
 
         onClicked: panel.updateClicked()
 
-        KeyNavigation.tab: panel.portraitRail ? themeToggle : layoutBtn
+        KeyNavigation.tab: panel.portraitRail ? themeToggle : settingsBtn
         KeyNavigation.backtab: aboutBtn
-    }
-
-    // Portrait reaches these options from the Settings page.
-    HomeLayoutControls {
-        id: layoutBtn
-        visible: !panel.portraitRail
-
-        Layout.alignment: Qt.AlignHCenter
-        implicitWidth: 124
-
-        KeyNavigation.tab: settingsBtn
-        KeyNavigation.backtab: updateBtn
     }
 }

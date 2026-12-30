@@ -1,10 +1,17 @@
-# Homepage update check
+# Automatic game updates and manual checks
 
-The existing **Check for updates** button opens a desktop dialog. Opening that
-dialog checks the newest 100 GitHub Releases and, when configured, a public
-material catalog. The game does not start an update check or asset download at
-startup. Checking catalogs never downloads a package; the player selects one
-update and explicitly chooses **Download selected**.
+A clean GUI build checks the latest 100 GitHub Releases asynchronously on
+startup. Stable game updates download automatically with a cancellable
+progress dialog. An offline request, a rate limit, an invalid reply or a
+failed integrity check leaves the game running without an error dialog.
+The client skips installation if the player has left the homepage, started
+a server or opened a modal dialog. A verified download can be reused on a
+later launch. There is no new persistent setting.
+
+**Check for updates** still opens the desktop dialog for manual downloads,
+prereleases and the optional material catalog. Android keeps its manual
+release-page link. Startup never queries a material catalog or stages materials.
+Only **Download selected** in the manual dialog fetches a material package.
 
 ## Private configuration and the required R2 catalog
 
@@ -102,7 +109,7 @@ settings; the bucket base URL cannot substitute for the catalog object URL.
 
 Split large libraries into independently versioned packages. Installed versions
 that are equal/newer and packages with pending changes cannot be downloaded.
-Only the selected package is fetched. Completed files are cached under the
+Only the selected material package is fetched. Completed files are cached under the
 player's `update-downloads` directory by SHA-256; cache bytes are reverified
 before reuse. Partial files resume with HTTP Range when supported; a server
 returning HTTP 200 instead safely restarts that individual file. Size, range,
@@ -173,21 +180,74 @@ commit. Behind, identical, diverged, offline, rate-limited, malformed and unknow
 results never authorize a binary download. Dirty development builds use manual
 release review because their local changes cannot be ordered against a tag.
 
-Supported download labels follow current packaging: Linux x86_64 `.AppImage`
-or `linux-x86_64.tar.zst`, Windows x64 `windows`/`win64` ZIP/MSI/EXE. XP, server,
-TUI, mismatched architectures, missing digests and unsupported platforms use
-manual release review. Platform labels alone cannot guarantee OS, runtime or
-driver compatibility. Android provides the explicit project release-page flow;
-online material staging in this dialog is desktop-only.
+## Automatic installation
 
-Game binaries are saved as verified downloads. The dialog explains the exact
-path and provides **Open download folder**. The player must exit, then manually
-install/extract into a separate location and restart using their platform tools.
-The updater never runs a downloaded installer, unpacks game archives or
-overwrites an executable. Therefore no application archive extraction is part
-of the trusted install path.
+The automatic path checks the exact repository, tag and asset name in the
+download URL. GitHub API redirects stay on api.github.com. Game redirects
+allow github.com, release-assets.githubusercontent.com and
+objects.githubusercontent.com over HTTPS. A release needs an eligible
+artifact for the current installation. Publish each file with the correct
+label and GitHub digest. Other assets remain available for manual review.
+
+* **Linux x86_64 portable** uses a `linux-x86_64.tar.zst` bundle with one
+  top-level directory, the executable `QSanguosha` launcher, `bin/QSanguosha`
+  and `share/qsanguosha/lua/config.lua`. Keep the installation in a dedicated
+  directory and personal files outside it. The updater exchanges the entire
+  tree. It needs /usr/bin/python3, libarchive.so.13 with zstd, /proc and a
+  filesystem and libc supporting renameat2 exchange.
+* **Linux x86_64 AppImage** requires an x86_64 .AppImage asset and the
+  normal APPIMAGE and APPDIR runtime environment. The same Python helper
+  exchanges the original image file, leaving the mounted directory alone.
+  It does not need libarchive for this path.
+* **Windows x64** uses a portable ZIP labelled windows-x64 or win64 with
+  QSanguosha.exe at the root or in one enclosing directory. System Windows
+  PowerShell stages the archive outside the installation. After exit it
+  backs up and replaces matching files and adds new files. Unrelated files
+  remain. MSI and EXE installers are manual downloads only.
+* **Android phone and TV** require an APK labelled arm64-v8a, x86_64 or
+  universal, e.g. `QSanguosha-android-arm64-v8a.apk`. Rename unlabelled build
+  outputs before publishing. The app checks the package name, matching
+  signing certificate and nondecreasing versionCode. Use the same signing
+  key and increase versionCode for each release. REQUEST_INSTALL_PACKAGES
+  lets the game request sideload installation. The non-exported AndroidX
+  FileProvider grants temporary read access to the verified APK under
+  cache/update-downloads via a content URI. The system installer requires
+  player confirmation and may first require permission to install unknown
+  apps from this source. If needed, allow it in system settings and reopen
+  the game. Cancelling keeps the installed version.
+
+Desktop installation requires a writable parent directory and free space
+for the cached download, a private staging copy and extracted files.
+Archives are limited to 200,000 entries and 8 GiB expanded. The detached
+helper rechecks the staged SHA-256 and signals readiness before the GUI
+exits. It waits for both approval from the GUI and termination of its PID.
+A failed preparation leaves the current game running. A failed exchange or
+early exit of the new process triggers rollback and relaunch. The helper
+watches for the GUI startup signal for up to two minutes and leaves a
+still-running process alone. A helper restart skips one automatic check to
+avoid loops. The previous image, portable directory or replaced Windows
+files remain under the sibling `.qsan-update-*/previous` after success.
+Keep backups until the new game works. Windows replacement is per file,
+so a power loss or an interrupted rollback may require manually restoring
+the backup. A hung process or later crash does not trigger automatic recovery.
+
+Manual desktop game downloads remain in the verified cache with **Open
+download folder**. Exit before installing a manual download.
 
 ## Focused offline validation
+
+For a Linux Ninja GUI build, run the offline startup suite in a fresh temporary
+directory. It reuses GUI objects, creates private Git snapshots of the update
+sources for the build identity and relinks two GUI versions. Only these test
+objects define QSAN_UPDATE_TEST_FIXTURE. The fake network manager answers the
+real GitHub URLs from local files. Production has no test endpoint override.
+The image case simulates the runtime with a launcher and a standalone ELF.
+
+```sh
+fixture=$(mktemp -d)
+python3 tests/updates/build-fixture.py builds/cmake-linux-gui-gcc-debug "$fixture"
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 tests/updates/run-linux.py "$fixture"
+```
 
 Run the package-tool checks:
 
@@ -211,7 +271,7 @@ cmake --build build-update-gui --parallel 3
 
 Use a temporary user-data profile and the repository's normal runtime-assets
 setup; launch the built GUI from its supported runtime directory. Confirm that
-opening the homepage alone generates no update requests. Navigate to **檢查更新**
+a clean launch checks releases and leaves the material catalog untouched. Navigate to **檢查更新**
 with keyboard and controller, activate it, and verify the existing homepage
 layout is unchanged. Verify Simplified Chinese dialog labels and current game,
 commit and platform. Dirty builds should clearly use manual release review.

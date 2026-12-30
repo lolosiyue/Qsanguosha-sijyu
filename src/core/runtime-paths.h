@@ -60,6 +60,13 @@ const Resolution &resolution();
 QString applicationDir();
 QString assetRoot();
 QString userDataRoot();
+#ifdef QSAN_APPLE_MEDIA
+QString prepareMediaCache(const QString &userRoot, QString *error);
+// Empty root checks the merged runtime. Explicit roots check a staged ZIP.
+bool hasFullMedia(const QString &root = QString());
+// Only switch versions before Engine and the skin cache are initialized.
+void refreshMediaRoot();
+#endif
 // Whether the asset root uses a packaged layout (--asset-root / QSAN_ASSET_ROOT / install tree / portable bundle).
 // Returns false before resolution and for the development tree.
 bool isPackaged();

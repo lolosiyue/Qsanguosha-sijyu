@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import "."
 
@@ -8,6 +9,7 @@ CardComboBox {
     required property var form
     required property string key
     required property var options
+    property string hint: ""
     Layout.preferredWidth: form.compact ? -1 : HomeTheme.settingsChoiceWidth
     Layout.fillWidth: form.compact
     implicitHeight: form.compact ? HomeTheme.compactTouch : HomeTheme.cardControlHeight
@@ -25,4 +27,16 @@ CardComboBox {
     }
     onActivated: form.set(key, currentValue)
     onActiveFocusChanged: if (activeFocus) form.reveal(choice)
+
+    // Beside the control on desktop (the row is empty to the right) and below it in compact
+    // layouts, so the hint never covers a neighbouring setting; hidden while the list is open.
+    ToolTip {
+        id: hintTip
+        parent: choice
+        x: choice.form.compact ? 0 : choice.width + 8
+        y: choice.form.compact ? choice.height + 4 : (choice.height - hintTip.height) / 2
+        delay: 500
+        text: choice.hint
+        visible: choice.hint !== "" && choice.hovered && !choice.popup.visible
+    }
 }

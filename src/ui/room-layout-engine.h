@@ -124,7 +124,11 @@ struct ResponsiveResult
     QRectF handRect;
     QRectF promptRect;
     QRectF logRect;
-    bool logAlwaysVisible = false; // Landscape large rooms retain the native right-hand log.
+    // TenFoot only: the game timer's header above the log column, and the strip
+    // at the top of the table band that hosts the controller button legend.
+    QRectF timerRect;
+    QRectF hintRect;
+    bool logAlwaysVisible = false; // Landscape large rooms and TenFoot retain a right-hand log.
     bool nativeChrome = false; // Use the skin's original log/chat, roles and background.
     QRectF safeInteractionRect;
     QVector<ResponsivePhotoPlacement> photos;

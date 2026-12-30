@@ -1003,7 +1003,6 @@ public:
         slash->setSkillName(objectName());
         return slash;
     }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
     bool pay(Room *room, SkillContext &ctx, const ActiveSkillRequest &request) const override
     {
         ServerPlayer *payer = ctx.initiator;

@@ -3806,7 +3806,6 @@ public:
         return slash;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
 };
 
 // At the end phase of someone in range who outranks the owner in HP, or who aimed a 杀 at it this turn.

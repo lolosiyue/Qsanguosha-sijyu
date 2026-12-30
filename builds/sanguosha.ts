@@ -14194,6 +14194,10 @@ P = 你自己, R = 你所在的房间</translation>
         <translation>指示线</translation>
     </message>
     <message>
+        <source>Indicator line video</source>
+        <translation>指示线视频</translation>
+    </message>
+    <message>
         <source>Emotion effects</source>
         <translation>emotion 播放特效</translation>
     </message>

@@ -1,0 +1,41 @@
+{
+  "packages": [
+    "standard",
+    "standard_cards"
+  ],
+  "seats": [
+    {
+      "general": "sujiang",
+      "role": "loyalist",
+      "hand": [
+        "dismantlement/spade/3"
+      ],
+      "starter": true
+    },
+    {
+      "general": "sujiangf",
+      "role": "lord",
+      "hp": 1,
+      "judge": [
+        "indulgence/heart/6"
+      ]
+    },
+    {
+      "general": "sujiang",
+      "role": "rebel",
+      "equip": [
+        "crossbow/club"
+      ]
+    }
+  ],
+  "trigger": "P[3]:drawCards(2, 'scenario')\nP[2]:drawCards(5, 'scenario')\nfor _, p in ipairs(P) do room:revealRole(p) end\nlocal actor = P[1]\nroom:setCurrent(actor)\nactor:setPhase(sgs.Player_Play)\nroom:broadcastProperty(actor, 'phase')\nlocal move = sgs.CardUseStruct()\nroom:activate(actor, move)\nif move.card then assert(room:useCard(move, true), 'selected use rejected') end",
+  "pile": [
+    "slash/club/7",
+    "slash/club/8",
+    "slash/club/2",
+    "slash/club/3",
+    "slash/club/4",
+    "jink/diamond/5",
+    "jink/diamond/6"
+  ]
+}

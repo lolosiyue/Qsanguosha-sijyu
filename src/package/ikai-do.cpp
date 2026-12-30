@@ -62,7 +62,6 @@ public:
         return slash;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
 
     // A liege's 杀 becomes the lord's.
     bool pay(Room *room, SkillContext &ctx, const ActiveSkillRequest &) const override

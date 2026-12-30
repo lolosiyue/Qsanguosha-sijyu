@@ -8,6 +8,7 @@
 #include <functional>
 
 class AndroidContentStore;
+class QNetworkAccessManager;
 class QLabel;
 class QListWidget;
 class QPushButton;
@@ -20,6 +21,10 @@ class AndroidContentDialog : public QDialog
 {
     Q_DECLARE_TR_FUNCTIONS(AndroidContentDialog)
 public:
+#ifdef QSAN_APPLE_MEDIA
+    enum class Choice { Ready, Text, Quit };
+    static Choice prepareMedia(QNetworkAccessManager *network = nullptr);
+#else
     static void configure(AndroidContentStore *store);
     static bool prepareStartup(QString *error);
     static bool prepareForHome();
@@ -48,5 +53,6 @@ private:
     QPushButton *m_cancelButton;
     QPushButton *m_recoverButton;
     QList<QPushButton *> m_actions;
+#endif
 };
 #endif

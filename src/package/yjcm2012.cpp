@@ -781,7 +781,6 @@ public:
         slash->setSkillName(objectName());
         return slash;
     }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
     bool pay(Room *room, SkillContext &ctx, const ActiveSkillRequest &request) const override
     {
         if (!ctx.use_card || !cardSelectionFeasible(request)) return false;
@@ -1823,7 +1822,6 @@ public:
         return true;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
     const Card *createCard(const ActiveSkillRequest &request) const override
     {
         if (!cardSelectionFeasible(request)) return nullptr;

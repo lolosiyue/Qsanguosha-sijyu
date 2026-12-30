@@ -66,7 +66,8 @@ Item {
 
             text: homeController.playerName
 
-            color: HomeTheme.navTextActive
+            // Portrait sits on a fixed dark slate backdrop in both themes, so use light text there.
+            color: root.compact ? HomeTheme.onArtText : HomeTheme.navTextActive
             // Portrait artwork (e.g. a white halo) can rise behind the name.
             style: root.compact ? Text.Outline : Text.Normal
             styleColor: HomeTheme.onArtScrim
@@ -81,7 +82,8 @@ Item {
 
             Text {
                 text: homeController.qtTranslate("HomeScene", "Change character")
-                color: changeArea.containsMouse ? HomeTheme.navTextActive : HomeTheme.pillText
+                color: root.compact ? (changeArea.containsMouse ? HomeTheme.onArtText : HomeTheme.onArtSubText)
+                              : (changeArea.containsMouse ? HomeTheme.navTextActive : HomeTheme.pillText)
                 font.pixelSize: root.compact ? 13 : 14
                 style: Text.Outline
                 styleColor: HomeTheme.onArtScrim
@@ -99,7 +101,8 @@ Item {
             Text {
                 visible: homeController.homeCharacter.length > 0
                 text: homeController.qtTranslate("HomeScene", "Restore default character")
-                color: restoreArea.containsMouse ? HomeTheme.navTextActive : HomeTheme.pillText
+                color: root.compact ? (restoreArea.containsMouse ? HomeTheme.onArtText : HomeTheme.onArtSubText)
+                              : (restoreArea.containsMouse ? HomeTheme.navTextActive : HomeTheme.pillText)
                 font.pixelSize: root.compact ? 13 : 14
                 style: Text.Outline
                 styleColor: HomeTheme.onArtScrim

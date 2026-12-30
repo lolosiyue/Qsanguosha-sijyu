@@ -16,6 +16,14 @@ struct EmptyPayload
                       QString *error = nullptr);
 };
 
+struct FirebaseClientConfig
+{
+    QString apiKey;
+    QString authDomain;
+    QString googleClientId;
+    QString projectId;
+};
+
 struct ServerHelloPayload
 {
     static constexpr int SchemaVersion = 1;
@@ -24,6 +32,8 @@ struct ServerHelloPayload
     int cardCount = 0;
     QJsonObject rulesBundle;
     QJsonObject rulesContent;
+    bool firebaseAuthRequired = false;
+    FirebaseClientConfig firebase;
 
     QVariantMap toVariant() const;
     static bool parse(const QVariant &value, ServerHelloPayload *payload,
@@ -44,6 +54,7 @@ struct SignupRequestPayload
     bool hasMaxPlayers = false;
     int maxPlayers = 0;
     QVariantMap personalStyleBinding;
+    QString firebaseIdToken;
 
     QVariantMap toVariant() const;
     static bool parse(const QVariant &value, SignupRequestPayload *payload,

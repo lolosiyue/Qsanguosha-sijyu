@@ -1,0 +1,10 @@
+{
+  "packages": ["standard", "standard_cards"],
+  "seats": [
+    {"general": "sujiang", "role": "lord", "starter": true, "hand": ["peach/heart/3"]},
+    {"general": "sujiangf", "role": "rebel", "hp": 1},
+    {"general": "sujiang", "role": "loyalist", "hp": 1},
+    {"general": "sujiangf", "role": "rebel"}
+  ],
+  "trigger": "for _, p in ipairs(P) do room:revealRole(p) end\nroom:loseHp(P[2])\nassert(not P[2]:isAlive() and P[1]:getHandcardNum() == 1, 'expected peach retained')\nroom:loseHp(P[3])\nassert(P[3]:isAlive() and P[3]:getHp() == 1 and P[1]:isKongcheng(), 'expected loyalist rescued')"
+}

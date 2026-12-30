@@ -3565,8 +3565,25 @@ AIRequest AiDecisionCoordinator::makeRequest(ServerPlayer *player,
             };
             const auto hand = player->getHandcards();
             request.cardCandidates.reserve(hand.size() + world.self.equips.size());
-            for (const Card *card : hand)
+            QJsonObject cardMoves;
+            for (const Card *card : hand) {
                 append(card);
+                if (!endpoint || kind != AIRequest::Activate) continue;
+                const Card *real = card->getRealCard();
+                const QVariant move = real->property("chosenCardMoveMethod");
+                if (!move.isValid()) continue;
+                QJsonObject rule{{"destination", move.toInt() == Card::MethodGet ? "actorHand" : "discard"},
+                                 {"targetZones", chosenCardMoveZones(m_room.getMode())}};
+                if (real->property("discardHandCardPerTarget").toBool()) {
+                    QJsonArray payments;
+                    for (const Card *held : hand)
+                        if (held->getEffectiveId() != card->getEffectiveId() && !player->isJilei(held, true))
+                            payments.append(held->getEffectiveId());
+                    rule.insert("discardOneHandPerTarget", payments);
+                }
+                cardMoves.insert(QString::number(card->getEffectiveId()), rule);
+            }
+            if (!cardMoves.isEmpty()) request.choiceOptions.context.insert("chosenCardMoves", cardMoves);
             if (!request.hybridActionProjection || kind != AIRequest::Activate) {
                 foreach (const Card *card, player->getEquips())
                     append(card);

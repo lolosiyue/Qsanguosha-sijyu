@@ -344,7 +344,6 @@ public:
         return card;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Indulgence"; }
 };
 
 class ThLianmi : public WakeSkill
@@ -420,7 +419,6 @@ public:
         return card;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Duel"; }
 };
 
 class ThKuangqi : public TriggerSkillV2
@@ -937,7 +935,6 @@ public:
         return true;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
 
 private:
     static int required(const Player *player) { return player->getMark("thlianhua-Clear") + 2; }
@@ -1134,7 +1131,6 @@ public:
         return true;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Nullification"; }
 };
 
 class ThMiaoyao : public TriggerSkillV2

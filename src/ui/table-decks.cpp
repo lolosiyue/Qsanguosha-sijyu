@@ -108,6 +108,17 @@ QRectF TableDecks::zoneSlot(int index) const
         kZoneWidth, height);
 }
 
+QRectF TableDecks::labelsSceneRect() const
+{
+    // Mirrors paintLabel: each pill hangs kMaxLayers * 2 - 4 below its slot. The
+    // band spans both slots generously, since a long count widens its pill.
+    const QRectF draw = drawSlot();
+    const QRectF discard = discardSlot();
+    const qreal top = draw.bottom() + kMaxLayers * 2.0 - 4.0;
+    return mapRectToScene(QRectF(draw.left() - 24.0, top,
+        discard.right() - draw.left() + 48.0, kLabelHeight));
+}
+
 QRectF TableDecks::boundingRect() const
 {
     const qreal halfW = m_tray.width() / 2 + kGap * 2 + slotCardSize().width() + 8.0;
@@ -221,7 +232,7 @@ void TableDecks::paint(QPainter *painter, const QStyleOptionGraphicsItem *, QWid
     const QRectF discard = discardSlot();
     // Until a discard has settled there is no face to show; keep the slot empty.
     paintStack(painter, discard, m_topDiscard ? m_discard.size() : 0, false);
-    paintLabel(painter, discard, tr("棄牌堆 %1").arg(m_discard.size()));
+    paintLabel(painter, discard, tr("弃牌堆 %1").arg(m_discard.size()));
 
     int index = 0;
     for (auto it = m_zones.cbegin(); it != m_zones.cend(); ++it, ++index) {

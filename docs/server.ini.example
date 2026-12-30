@@ -10,8 +10,73 @@
 ServerName=QSanguosha Linux Server
 GameMode=10p
 BindAddress=any-ipv4
+; Optional player login. Set FirebaseAuthEnabled=true and FirebaseProjectId
+; to require verified ID tokens. With false, clients skip login and omit tokens.
+; Requires Qt HTTPS, OpenSSL 3 headers at build time and libcrypto 3 at runtime.
+; Enable Email/Password in Firebase Authentication for login and registration.
+; Supply the Firebase Web API key, project ID and auth domain (typically
+; <project-id>.firebaseapp.com) below. Protected servers publish these values
+; and the applicable Google client ID in Hello. Use only public client values.
+; Desktop QSAN_FIREBASE_ and Web build VITE_FIREBASE_ variables can override
+; individual fields with nonempty API_KEY, PROJECT_ID, AUTH_DOMAIN and
+; GOOGLE_CLIENT_ID values. For example, QSAN_FIREBASE_API_KEY overrides
+; FirebaseApiKey. AUTH_ENABLED=false explicitly selects manual fallback.
+; Clients need no variables when the server supplies the required values.
+; Optional Google button (requires the base settings above). Enable Google in
+; Firebase Authentication. Use OAuth clients from the same Google Cloud project.
+; Set FirebaseGoogleClientId to the Desktop app client ID for loopback login.
+; Optional desktop launch overrides:
+;   QSAN_FIREBASE_GOOGLE_CLIENT_ID=<desktop client ID>
+;   QSAN_FIREBASE_GOOGLE_CLIENT_SECRET=<desktop client secret if issued>
+; Use only installed-app credentials here. Never distribute a Web client secret.
+; Allow the desktop audience in Firebase Google provider settings if required.
+; Authorize localhost in Firebase for the desktop IdP exchange. The browser
+; returns to http://127.0.0.1:<ephemeral-port>/ within two minutes (PKCE S256).
+; For WebSocket, set FirebaseGoogleWebClientId to the Web application client
+; ID. If empty, Hello uses FirebaseGoogleClientId on both transports.
+; Optional Web build override:
+;   VITE_FIREBASE_GOOGLE_CLIENT_ID=<web client ID>
+; Register the exact page origin in Google Authorized JavaScript origins and
+; its host in Firebase Authorized domains. Allow popups and Google Identity
+; Services in CSP (accounts.google.com/gsi/ script, frame, style and connect).
+; Without the corresponding Google ID the Google button is disabled. Web values
+; are public. Never supply a service account key. The API key selects the
+; project for Firebase REST. Only connect to servers you trust.
+; Serve over HTTPS and allow connect-src to https://identitytoolkit.googleapis.com
+; and https://securetoken.googleapis.com plus the trusted game WSS endpoint.
+; Native TCP requires localhost or 127.0.0.1 (use an encrypted tunnel remotely).
+; Web requires WSS or loopback WS. After login the client reconnects and joins.
+; Older servers without the flag can request login via firebase_token_required.
+; ID and refresh tokens stay in memory until logout, server
+; address edit or exit/reload. Logout clears local credentials only.
+; If base settings are missing or built-in login is disabled, select Email
+; to paste a fresh currentUser.getIdToken(true) and replace it on expiry.
+; Never enable QSAN_PROTOCOL_DEBUG_SENSITIVE.
+; Signup v2 adds optional firebase_id_token. With auth off v1/v2 need no token.
+; With auth on, reconnect requires the same name and Firebase UID.
+FirebaseAuthEnabled=false
+FirebaseProjectId=
+FirebaseApiKey=
+FirebaseAuthDomain=
+FirebaseGoogleClientId=
+FirebaseGoogleWebClientId=
 ServerPort=9527
 WebSocketPort=9528
+; Set HealthPort (for example 9530) and a shared HealthToken to enable HTTP health.
+; GET/HEAD /health, /health/live and /health/ready report live, ready and maintenance.
+; Authenticated GET/HEAD /status and /status/rooms provide read-only summaries.
+; GET/HEAD /health/ui serves the status page when the HTML file is available.
+; Send the token via Bearer, X-Health-Token or the HTTP Basic password.
+HealthPort=0
+HealthToken=
+HealthBindAddress=127.0.0.1
+; Optional independent loopback administration (example port 9531).
+; Generate the PHC locally with admin-password-hash. Quote the PHC in INI.
+; The default port is 0 (disabled).
+; AdminPort=9531
+; AdminBindAddress=127.0.0.1
+AdminUsername=
+AdminPasswordHash=
 DetectorPort=9526
 Address=
 OperationTimeout=15

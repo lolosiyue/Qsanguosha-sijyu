@@ -29,6 +29,7 @@ struct PlayerRecordStruct;
 
 class Window;
 class Button;
+class IndicatorVideoSource;
 class CardContainer;
 class PileContainer;
 class GuanxingBox;
@@ -445,6 +446,7 @@ private:
     void showPindianBox(const QString &from_name, int from_id, const QString &to_name, int to_id, const QString &reason);
     void setChatBoxVisible(bool show);
     QRect getBubbleChatBoxShowArea(const QString &who) const;
+    QRectF getBubbleChatBoxBounds(const QString &who) const;
 
     // animation related functions
     typedef void (RoomScene::*AnimationFunc)(const QString &, const QStringList &);
@@ -459,6 +461,13 @@ private:
 
     EffectAnimation *animations;
     bool pindian_success;
+
+#if !defined(QSAN_XP_LEGACY)
+    // FULL's indicator line clip, opened on first use and kept for the room.
+    QPointer<IndicatorVideoSource> m_indicatorVideo;
+    // The clip for a new line, or null when the profile, the theme or the clip rules it out.
+    IndicatorVideoSource *indicatorVideo();
+#endif
 
     // ─── Spine pop-out action controller ────────────────────────
 #if QSAN_ENABLE_SPINE
@@ -540,6 +549,7 @@ private slots:
     void showOwnerButtons(bool owner);
     void showPlayerCards();
     void updateRolesBox();
+    void fitPileInfoText();
     void updateRoles(const QString &roles);
     void addSkillButton(const Skill *skill);
     void addSkillButton(const QString &skillInstanceName);

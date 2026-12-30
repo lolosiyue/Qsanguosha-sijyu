@@ -7,6 +7,7 @@
 #include "protocol/rules-bundle-identity.h"
 #include "rules-bundle-exporter.h"
 #include "settings.h"
+#include "firebase-id-token-verify.h"
 #include "room.h"
 #include "game-session-controller.h"
 #include "game-snapshot-service.h"
@@ -734,11 +735,15 @@ QWidget *ServerDialog::createMiscTab()
 	jev_hybrid_50p_checkbox = new QCheckBox(tr("50-player AI playbooks (optional JEV, max $0.10 per game)"));
 	jev_hybrid_50p_checkbox->setChecked(Config.value("JevHybrid50P", false).toBool());
 	jev_hybrid_50p_checkbox->setToolTip(tr("Runs character playbooks locally. With an API key and HTTPS proxy configured, JEV can assist supported decisions within the per-game budget."));
+	jev_style_checkbox = new QCheckBox(tr("Use Markdown play styles with JEV"));
+	jev_style_checkbox->setChecked(Config.value("JevUseStrategyMarkdown", false).toBool());
 	const auto updateJevHybridAvailability = [this] {
 		const auto checked = mode_group->checkedButton();
 		jev_hybrid_50p_checkbox->setEnabled(ai_enable_checkbox->isChecked()
 			&& checked && checked->objectName() == QStringLiteral("50p"));
+		jev_style_checkbox->setEnabled(jev_hybrid_50p_checkbox->isEnabled() && jev_hybrid_50p_checkbox->isChecked());
 	};
+	connect(jev_hybrid_50p_checkbox, &QCheckBox::toggled, this, updateJevHybridAvailability);
 	connect(ai_enable_checkbox, &QCheckBox::toggled, this, updateJevHybridAvailability);
 	connect(mode_group, QOverload<QAbstractButton *>::of(&QButtonGroup::buttonClicked),
 		this, updateJevHybridAvailability);
@@ -781,6 +786,7 @@ QWidget *ServerDialog::createMiscTab()
 	layout->addLayout(HLay(ai_enable_checkbox, ai_humanized_checkbox));
 	layout->addWidget(jev_hybrid_50p_checkbox);
 	layout->addWidget(jev_persona_ai_checkbox);
+	layout->addWidget(jev_style_checkbox);
 	layout->addLayout(HLay(new QLabel(tr("AI delay")), ai_delay_spinbox));
 	layout->addWidget(ai_delay_altered_checkbox);
 	layout->addLayout(HLay(new QLabel(tr("AI delay After Death")), ai_delay_ad_spinbox));
@@ -846,6 +852,7 @@ void ServerDialog::updateModeGroupSelection(int index)
 	// Changing a grouped mode does not emit QButtonGroup::buttonClicked.
 	jev_hybrid_50p_checkbox->setEnabled(ai_enable_checkbox->isChecked()
 		&& button->objectName() == QStringLiteral("50p"));
+	jev_style_checkbox->setEnabled(jev_hybrid_50p_checkbox->isEnabled() && jev_hybrid_50p_checkbox->isChecked());
 }
 
 void BanlistDialog::switchTo(int item)
@@ -1754,6 +1761,7 @@ int ServerDialog::config()
 	values.insert("RewardTheFirstShowingPlayer", reward_first_showing_checkbox->isChecked());
 	values.insert("JevHybrid50P", jev_hybrid_50p_checkbox->isChecked());
 	values.insert("JevPersonaAI", jev_persona_ai_checkbox->isChecked());
+	values.insert("JevUseStrategyMarkdown", jev_style_checkbox->isChecked());
 	values.insert("AIChat", ai_chat_checkbox->isChecked());
 	values.insert("AIHumanized", ai_humanized_checkbox->isChecked());
 	values.insert("LuckCardTimes", luck_card_spinbox->value());
@@ -1807,6 +1815,8 @@ Server::Server(QObject *parent, const GameSessionConfig &initialSessionConfig,
     if (qApp) qApp->setProperty("restrictedRewindLabRequested", QVariant());
     if (m_restrictedRewindLab) qInfo("Restricted rewind profile explicitly enabled for this server (native AI 02p)");
 	m_uptimeTimer.start();
+	if (Config.value("FirebaseAuthEnabled", false).toBool())
+		m_firebase = new FirebaseIdTokenVerifier(Config.value("FirebaseProjectId").toString().trimmed(), this);
 	m_maintenanceMode = !m_authorStandalone && Config.value("MaintenanceMode", false).toBool();
 	connect(this, SIGNAL(server_message(QString)), this, SIGNAL(logMessage(QString)));
 	if (injectedSocket != nullptr && !m_authorStandalone) {
@@ -1877,7 +1887,7 @@ ServerStatusSnapshot Server::statusSnapshot() const
 	const QList<PlayerStatusSnapshot> playerItems = playerSnapshots();
 	snapshot.playerCount = playerItems.size();
 	foreach (const PlayerStatusSnapshot &player, playerItems) {
-		if (player.state == QLatin1String("online"))
+		if (player.state == QLatin1String("online") || player.state == QLatin1String("trust"))
 			++snapshot.onlineCount;
 		if (player.state == QLatin1String("robot"))
 			++snapshot.robotCount;
@@ -2588,6 +2598,19 @@ void Server::processNewConnection(ClientSocket *socket)
 	ServerHelloPayload hello;
 	hello.gameVersion = Sanguosha->getVersionNumber();
 	hello.modName = Sanguosha->getMODName();
+    hello.firebaseAuthRequired = m_firebase != nullptr;
+    if (m_firebase) {
+        hello.firebase.apiKey = Config.value("FirebaseApiKey").toString().trimmed();
+        hello.firebase.authDomain = Config.value("FirebaseAuthDomain").toString().trimmed();
+        hello.firebase.googleClientId = Config.value("FirebaseGoogleClientId").toString().trimmed();
+        // Browser origins and native loopback redirects can require distinct OAuth clients.
+        if (websocketServer && sender() == websocketServer) {
+            const auto webId = Config.value("FirebaseGoogleWebClientId").toString().trimmed();
+            if (!webId.isEmpty())
+                hello.firebase.googleClientId = webId;
+        }
+        hello.firebase.projectId = Config.value("FirebaseProjectId").toString().trimmed();
+    }
     hello.cardCount = Sanguosha->physicalCatalogSize();
     const RulesHandshake handshake = rulesHandshake();
     hello.rulesBundle = handshake.bundle;
@@ -2623,8 +2646,19 @@ void Server::processRequest(const QByteArray &request)
 		return;
 	}
 	socket->disconnect(this, SLOT(processRequest(QByteArray)));
-	socket->timerSignup.stop();
-	finalizeSignup(context, signup, requestId);
+	if (!m_firebase || !accessPolicy().accepts(socket->peerAddress())) {
+		finalizeSignup(context, signup, requestId, {}, {});
+		return;
+	}
+	const QString token = signup.firebaseIdToken;
+	signup.firebaseIdToken.clear();
+	m_firebase->verify(token, context, [this, context, signup, requestId](QString subject, QString error) {
+		ClientSocket *socket = context->socket();
+		if (!socket || m_connectionContexts.value(socket) != context || m_shuttingDown
+			|| !socket->timerSignup.isActive() || !socket->isConnected())
+			return;
+		finalizeSignup(context, signup, requestId, subject, error);
+	});
 }
 
 void Server::rejectConnection(ServerConnectionContext *context,
@@ -2652,11 +2686,13 @@ void Server::rejectConnection(ServerConnectionContext *context,
 }
 
 void Server::finalizeSignup(ServerConnectionContext *context,
-	const SignupRequestPayload &signup, quint64 requestId)
+	const SignupRequestPayload &signup, quint64 requestId,
+	const QString &subject, const QString &authError)
 {
 	if (context == nullptr || context->socket() == nullptr)
 		return;
 	ClientSocket *socket = context->socket();
+	socket->timerSignup.stop();
 	auto rejectSignup = [this, context, requestId](const QString &code,
 		const QString &message) {
 		SignupReplyPayload reply;
@@ -2683,6 +2719,12 @@ void Server::finalizeSignup(ServerConnectionContext *context,
     }
     const QString screenName = m_authorStandalone ? Config.UserName : signup.screenName;
 
+    if (m_firebase && (subject.isEmpty() || !authError.isEmpty())) {
+        const QString code = authError.isEmpty() ? QStringLiteral("firebase_token_invalid") : authError;
+        rejectSignup(code, QStringLiteral("Firebase login failed (%1)").arg(code));
+        return;
+    }
+
     // WebSocket requires a sealed identity. Native TCP keeps the W2 legacy path:
     // a desktop tree cannot seal declared-v2, so an Engine error stub is omitted
     // rather than treated as a submitted web identity.
@@ -2708,6 +2750,11 @@ void Server::finalizeSignup(ServerConnectionContext *context,
 		foreach (QString objname, name2objname.values(screenName)) {
 			ServerPlayer *player = players.value(objname,nullptr);
 			if (player) {
+				if (m_firebase && m_firebaseSubjects.value(player) != subject) {
+					rejectSignup(QStringLiteral("firebase_subject_mismatch"),
+								 QStringLiteral("Firebase account does not own this seat"));
+					return;
+				}
 				has = true;
 				QString state = player->getState();
 				if (auto *lab = player->getRoom()->restrictedRewind()) {
@@ -2821,6 +2868,12 @@ void Server::finalizeSignup(ServerConnectionContext *context,
     if (m_authorStandalone)
         m_authorSeatClaimed = true;
 	ServerPlayer *player = target->addSocket(socket);
+	if (m_firebase) {
+		m_firebaseSubjects.insert(player, subject);
+		connect(player, &QObject::destroyed, this, [this, player]() {
+			m_firebaseSubjects.remove(player);
+		});
+	}
 	// Claim the name for the lobby right away: name2objname is only written
 	// when the game starts, so until then nothing else would reject a duplicate.
 	m_lobbyScreenNames.insert(socket, screenName);

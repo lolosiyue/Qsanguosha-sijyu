@@ -16,7 +16,8 @@ public:
     virtual QPainterPath shape() const;
 
     void setText(const QString &text);
-    void setArea(const QRect &newArea);
+    // bounds, when valid, is the scene rect the box must stay inside (it wins over area).
+    void setArea(const QRect &newArea, const QRectF &newBounds = QRectF());
 
 protected:
     QVariant itemChange(GraphicsItemChange change, const QVariant &value);
@@ -42,6 +43,7 @@ private:
     QPixmap backgroundPixmap;
     QRectF rect;
     QRect area;
+    QRectF bounds;
     QTimer timer;
     BubbleChatLabel *chatLabel;
 

@@ -1,3 +1,4 @@
+#include <csignal>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -59,6 +60,10 @@
 #include "testing/ui-startup-smoke-controller.h"
 #include "testing/replay-inspector.h"
 #include "websocket-gateway.h"
+#ifdef QSAN_APPLE_MEDIA
+#include "android-content-dialog.h"
+#include "skin-bank.h"
+#endif
 #ifdef Q_OS_ANDROID
 #include "android-content-store.h"
 #include "android-content-dialog.h"
@@ -268,6 +273,9 @@ int main(int argc, char *argv[]) {
     // Pair software Qt Quick with the existing raster FitView viewport.
     QQuickWindow::setSceneGraphBackend(QStringLiteral("software"));
     qInfo("Android rendering: Qt Quick software, raster viewport");
+#elif defined(Q_OS_IOS)
+    // The simulator's OpenGL path fails under QRhi. Metal matches the raster viewport.
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::Metal);
 #else
     // QOpenGLWidget and QQuickWidget must use the same graphics API when
     // they are composed in the same top-level window.
@@ -354,7 +362,8 @@ int main(int argc, char *argv[]) {
     } else if (headlessApp)
         new QCoreApplication(argc, argv);
     else {
-#if QSAN_CONTROLLER_ENABLED && !defined(Q_OS_ANDROID)
+#if QSAN_CONTROLLER_ENABLED && !defined(Q_OS_ANDROID) && !defined(QSAN_APPLE_MEDIA)
+        // Android SAF and Apple document providers require the system picker.
         // Native platform file pickers do not expose a Qt focus/control tree.
         // Controller builds use Qt's widget picker and on-screen text entry.
         QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
@@ -570,6 +579,15 @@ int main(int argc, char *argv[]) {
     qApp->installTranslator(&qt_translator);
     qApp->installTranslator(&translator);
 
+#ifdef QSAN_APPLE_MEDIA
+    auto media = AndroidContentDialog::Choice::Ready;
+    if (!headlessApp && !uiStartupSmoke && !multimediaSmoke && !effectsSmoke
+        && !replayInspection && !NetworkUiSmokeController::isRequested(appArgs)) {
+        media = AndroidContentDialog::prepareMedia();
+        if (media == AndroidContentDialog::Choice::Quit) return 0;
+    }
+#endif
+
 #if QSAN_ENABLE_QML && !defined(Q_OS_ANDROID)
     // The boot animation runs on its own render thread while the engine blocks this one.
     BootSplash *bootSplash = nullptr;
@@ -606,6 +624,12 @@ int main(int argc, char *argv[]) {
                 QStringLiteral("EngineBootstrap::initialize failed"), 1);
         return 1;
     }
+#ifdef QSAN_APPLE_MEDIA
+    if (media == AndroidContentDialog::Choice::Text) {
+        auto &factory = QSanSkinFactory::getInstance();
+        factory.switchSkin(factory.S_TEXT_SKIN_NAME);
+    }
+#endif
     startupPhase.next("main.engine_connections");
     // Do not destroy Engine from aboutToQuit: deferred deletion can invalidate the global Sanguosha pointer during teardown.
     QObject::disconnect(qApp, SIGNAL(aboutToQuit()), Sanguosha, SLOT(deleteLater()));
@@ -817,7 +841,11 @@ int main(int argc, char *argv[]) {
 
             MainWindow *main_window = new MainWindow;
             Sanguosha->setParent(main_window);
+#ifdef Q_OS_IOS
+            main_window->showFullScreen();
+#else
             main_window->show();
+#endif
 
 #ifdef AUDIO_SUPPORT
             Audio::init();
@@ -906,9 +934,27 @@ int main(int argc, char *argv[]) {
     if (bootSplash)
         bootSplash->cover(main_window);
 #endif
+#ifdef Q_OS_IOS
+    main_window->showFullScreen();
+#else
     main_window->show();
     if (AuthorSession::isActive())
         QTimer::singleShot(0, main_window, &MainWindow::startAuthorStandaloneGame);
+#endif
+
+#ifdef Q_OS_UNIX
+    // Only touch Qt on the GUI thread. closeEvent may run a nested event loop.
+    static volatile std::sig_atomic_t closeRequested = 0;
+    std::signal(SIGTERM, [](int) { closeRequested = 1; });
+    auto *shutdownTimer = new QTimer(main_window);
+    QObject::connect(shutdownTimer, &QTimer::timeout, main_window, [main_window, shutdownTimer]() {
+        if (closeRequested) {
+            shutdownTimer->stop();
+            main_window->close();
+        }
+    });
+    shutdownTimer->start(100);
+#endif
 
     const auto releaseGui = [main_window] {
         // Preserve the Engine lifetime boundary; GUI deletion must not trigger native or Lua teardown through MainWindow children.

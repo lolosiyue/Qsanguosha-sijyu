@@ -354,7 +354,6 @@ public:
         return slash;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
 };
 
 class ThBian : public TriggerSkillV2
@@ -1897,7 +1896,6 @@ public:
         return card;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Nullification"; }
 };
 
 class ThShijie : public TriggerSkillV2
@@ -2333,7 +2331,6 @@ public:
         return peach;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Peach"; }
 };
 
 class ThTianchan : public TriggerSkillV2

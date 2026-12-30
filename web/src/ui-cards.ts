@@ -103,9 +103,11 @@ export function renderCard(
   button.setAttribute("aria-disabled", (!selectable).toString());
   button.setAttribute("aria-description", "长按查看牌面");
   button.title = label;
+  // Only the art takes the container's card height; the suit and point
+  // overlays keep their own CardItem-sized boxes.
   const face = hidden
-    ? assetImg([CARD_BACK_URL], CARD_BACK_URL)
-    : assetImg([cardFaceUrl(objectName)], UNKNOWN_CARD_URL);
+    ? assetImg([CARD_BACK_URL], CARD_BACK_URL, "card-face")
+    : assetImg([cardFaceUrl(objectName)], UNKNOWN_CARD_URL, "card-face");
   const caption = el("span", { class: "card-caption" }, [label]);
   button.append(face, caption);
   if (!hidden) {

@@ -16,6 +16,8 @@ class ScenarioWorkLibrary : public QObject {
 public:
     explicit ScenarioWorkLibrary(const QString &libraryRoot, QObject *parent = nullptr);
     static QString requiredExtensionNames(const QJsonObject &compatibility);
+    // Count of required extensions, and the display names of any not installed.
+    static QString requiredExtensionSummary(const QJsonObject &compatibility, const QJsonObject &runtimeCompatibility);
 
     // Rows of {path, title, kind, revision}.
     QVariantList works() const { return m_works; }

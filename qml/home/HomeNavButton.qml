@@ -12,7 +12,10 @@ AbstractButton {
 
     property bool active: false
     property bool compact: false
-    readonly property real iconExtent: compact ? Math.max(0, Math.min(width - 12, height - 40)) : 105
+    // TV labels use the 1.5x font, so the artwork gives up height to keep them below it.
+    readonly property bool tvLabel: HomeTheme.tvMode && !compact
+    readonly property real iconExtent: compact ? Math.max(0, Math.min(width - 12, height - 40))
+                                               : (tvLabel ? 88 : 105)
     property real characterScale: 1.0
     property bool highContrast: homeController && homeController.visualMode === "highcontrast"
 
@@ -167,6 +170,7 @@ AbstractButton {
 
             width: control.compact ? control.iconExtent
                                    : (control.active ? 96 : (control.hovered ? 88 : 80))
+                                     * control.iconExtent / 105
             height: width
             radius: width / 2
 
@@ -257,9 +261,10 @@ AbstractButton {
                        ? HomeTheme.baNavTextHover
                        : HomeTheme.baNavTextIdle
 
-            font.pixelSize: control.highContrast
-                            ? (control.active ? 18 : 17)
-                            : (control.active ? 16 : 15)
+            font.pixelSize: Math.round((control.highContrast
+                                        ? (control.active ? 18 : 17)
+                                        : (control.active ? 16 : 15))
+                                       * (control.tvLabel ? HomeTheme.tvFontScale : 1.0))
             font.weight: control.highContrast
                          ? Font.Bold
                          : (control.active ? Font.DemiBold : Font.Medium)

@@ -1017,6 +1017,11 @@ Item {
                                 text: qsTranslate("ServerDialog", "JEV personality for AI seats (max $0.10 per game)")
                                 hint: qsTranslate("ServerDialog", "Lets JEV choose supported robot actions using character and situation. Requires an API key for paid choices. Takes priority over 50-player AI playbooks when both are enabled.")
                             }
+                            SettingCheck {
+                                key: "JevUseStrategyMarkdown"
+                                enabled: root.values.EnableAI === true && root.modeName === "50p" && root.values.JevHybrid50P === true
+                                text: qsTranslate("ServerDialog", "Use Markdown play styles with JEV")
+                            }
                             SettingRow {
                                 enabled: root.values.EnableAI === true
                                 SettingLabel { text: qsTranslate("ServerDialog", "AI delay") }

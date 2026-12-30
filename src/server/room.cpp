@@ -74,7 +74,7 @@
 #include <QDir>
 #include <QSet>
 #include <QScopeGuard>
-#ifndef Q_OS_WASM
+#if !defined(Q_OS_WASM) && !defined(Q_OS_IOS)
 #include <QProcess>
 #include <QRegularExpression>
 #include <QTimer>
@@ -126,12 +126,12 @@ auto runRecoverableCascade(Room &room, RoomThread *thread, Function &&function, 
 // This object lives with the room on the server thread. Its subprocess sees
 // only loopback seat capabilities passed through stdin, and never a Room or
 // human-controlled seat. Any setup/process failure leaves native SmartAI live.
-#ifndef Q_OS_WASM
+#if !defined(Q_OS_WASM) && !defined(Q_OS_IOS)
 class RoomHybrid50 final : public QObject
 {
 public:
-    RoomHybrid50(Room *room, QString gameId, bool persona, int seatCount)
-        : QObject(room), m_room(room), m_gameId(std::move(gameId)), m_persona(persona), m_seatCount(seatCount)
+    RoomHybrid50(Room *room, QString gameId, bool persona, int seatCount, bool useStyle)
+        : QObject(room), m_room(room), m_gameId(std::move(gameId)), m_persona(persona), m_seatCount(seatCount), m_useStyle(useStyle)
     {
         connect(&m_process, &QProcess::readyReadStandardOutput, this, [this] {
             m_notices += m_process.readAllStandardOutput();
@@ -257,6 +257,7 @@ private:
                     m_characterPlaybookGenerals.insert(general);
             }
         }
+        if (m_useStyle) init.insert("use_strategy_md", true);
         m_process.write(QJsonDocument(init).toJson(QJsonDocument::Compact) + '\n');
         return true;
     }
@@ -277,6 +278,7 @@ private:
     QString m_gameId;
     const bool m_persona;
     const int m_seatCount;
+    const bool m_useStyle;
     QString m_lastNotice;
     QByteArray m_notices;
     QByteArray m_pendingSeats;
@@ -287,11 +289,11 @@ private:
     std::vector<std::unique_ptr<ExternalAgentLocalTransport>> m_transports;
 };
 #else
-// Browsers cannot launch the external adapter; keep the existing SmartAI fallback.
+// Browsers and iOS cannot launch the external adapter; keep the SmartAI fallback.
 class RoomHybrid50 final : public QObject
 {
 public:
-    RoomHybrid50(Room *room, QString, bool, int) : QObject(room) {}
+    RoomHybrid50(Room *room, QString, bool, int, bool) : QObject(room) {}
     void add(ServerPlayer *) {}
 };
 #endif
@@ -1226,6 +1228,11 @@ Room::Room(QObject*parent, const QString&mode, const GameSessionConfig &sessionC
 	}
 	if (m_sessionConfig.workLaunch && m_sessionConfig.takeover)
 		m_workError = QCoreApplication::translate("ScenarioWorkRuntime", "Work launch cannot also restore a snapshot");
+
+	if (m_jevPersonaSelected || m_hybrid50Selected)
+		m_hybrid50 = std::make_unique<RoomHybrid50>(this, m_sessionConfig.hybridGameId,
+			m_jevPersonaSelected, player_count,
+			!m_jevPersonaSelected && Config.value("JevUseStrategyMarkdown", false).toBool());
 
 	m_runtime->seedRandom(m_sessionConfig.seed);
 	if (runtimePolicy == RuntimeInitializationPolicy::Immediate) {
@@ -4049,9 +4056,7 @@ void Room::setReadyCommand(ServerPlayer *player, const QVariant &payload)
 
 void Room::signup(ServerPlayer*player, const QString&screen_name, const QString&avatar, bool is_robot)
 {
-	if ((m_jevPersonaSelected || m_hybrid50Selected) && is_robot && player && player->getState() == "robot") {
-		if (!m_hybrid50)
-			m_hybrid50 = std::make_unique<RoomHybrid50>(this, m_sessionConfig.hybridGameId, m_jevPersonaSelected, player_count);
+	if (m_hybrid50 && is_robot && player && player->getState() == "robot") {
 		m_hybrid50->add(player);
 	}
 	m_playerLifecycle->signup(player, screen_name, avatar, is_robot);

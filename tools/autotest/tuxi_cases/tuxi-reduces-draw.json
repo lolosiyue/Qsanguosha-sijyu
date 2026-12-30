@@ -1,0 +1,18 @@
+{
+  "seats": [
+    {"general": "zhangliao", "role": "rebel", "hand": ["slash", "jink"]},
+    {"general": "sujiang", "role": "rebel", "hand": ["peach", "slash", "jink", "duel"]},
+    {"general": "sujiang", "role": "loyalist", "hand": ["jink"]},
+    {"general": "sujiang", "role": "lord"}
+  ],
+  "trigger": "\nlocal a,b = P[1],P[2]\nlocal original,before = {},{}\nfor _, id in sgs.qlist(a:handCards()) do original[id] = true end\nfor _, id in sgs.qlist(b:handCards()) do before[id] = true end\nroom:drawCards(a, 2, 'draw_phase')\nlocal drawn,taken = 0,0\nfor _, id in sgs.qlist(a:handCards()) do\n  if not original[id] and not before[id] then drawn = drawn + 1 end\n  if before[id] then taken = taken + 1 end\nend\nassert(taken == 1, 'expected one card taken from the target, got '..taken)\nassert(drawn == 1, 'one extraction must replace one draw, drew '..drawn)\nassert(b:getHandcardNum() == 3, 'the target kept '..b:getHandcardNum())\nassert(a:getHandcardNum() == 4, 'the owner holds '..a:getHandcardNum())\n",
+  "script": [
+    {"seat": 1, "type": "players_chosen", "key": "tuxi", "answer": [2]}
+  ],
+  "expect": {
+    "winner": ".",
+    "moves": [
+      {"from": 2, "to": 1, "from_place": "hand", "to_place": "hand", "skill": "tuxi"}
+    ]
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "seats": [
+    {
+      "general": "zhenji",
+      "general2": "sp_zhenji",
+      "kingdom": "wei",
+      "role": "rebel"
+    },
+    {
+      "general": "tw_zhenji",
+      "kingdom": "shu",
+      "role": "lord"
+    },
+    {
+      "general": "sujiang",
+      "kingdom": "wu"
+    }
+  ],
+  "pile": [
+    "slash/spade/7",
+    "peach/heart/3",
+    "slash/club/2",
+    "jink/heart/2"
+  ],
+  "script": [
+    {
+      "seat": 1,
+      "type": "skill_invoke",
+      "key": "luoshen",
+      "answer": true
+    },
+    {
+      "seat": 1,
+      "type": "trigger_order",
+      "key": "GameRule:TriggerOrder",
+      "answer": "luoshen"
+    }
+  ],
+  "trigger": "\nlocal owner = P[1]\nlocal function listen(name, events, record)\n    local probe = sgs.CreateRuleSkillV2{\n        name=name, global=true, events=events,\n        on_record=function(_, event, _, player, ctx) record(event, player, ctx) end\n    }\n    local list = sgs.SkillList()\n    list:append(probe)\n    sgs.Sanguosha:addSkills(list)\n    room:getThread():addTriggerSkill(probe)\nend\nlocal function start()\n    room:setCurrent(owner)\n    assert(not owner:changePhase(owner:getPhase(), sgs.Player_Start))\nend\nlocal function active_instances()\n    local active = {}\n    for _, id in sgs.qlist(owner:getValidSkillInstanceIds(\"luoshen\")) do\n        if owner:getSkillInstanceStateValue(\"luoshen\", id, \"judging\"):toBool() then\n            active[#active + 1] = id\n        end\n    end\n    return active\nend\n\n\nassert(owner:getGeneralName() == \"zhenji\" and owner:getGeneral2Name() == \"sp_zhenji\")\nlocal ids = owner:getValidSkillInstanceIds(\"luoshen\")\nassert(ids:length() == 2 and ids:at(0) ~= ids:at(1), \"Pairs must create two native instances\")\nlocal top = room:getDrawPile()\nlocal black_one, red_one, black_two, red_two = top:at(0), top:at(1), top:at(2), top:at(3)\nassert(card(black_one):isBlack() and card(black_two):isBlack()\n    and card(red_one):isRed() and card(red_two):isRed())\nlocal judging, receipts, owner_phases, other_receipts = {}, {}, {}, 0\nlocal in_hand = {}\nlisten(\"luoshen_pairs_independent\", {sgs.StartJudge,sgs.EventSkillInvoking}, function(event, player, ctx)\n    if event == sgs.EventSkillInvoking then\n        local invocation = ctx.original_data:toSkillContext()\n        if invocation.owner and invocation:getActivationRef().key.skillName == \"luoshen\" then\n            if invocation.owner:objectName() ~= owner:objectName() then\n                other_receipts = other_receipts + 1\n            elseif #active_instances() == 0 then\n                owner_phases[#owner_phases + 1] = invocation.instanceID\n            else\n                receipts[#receipts + 1] = invocation.instanceID\n            end\n        end\n        return\n    end\n    local judge = ctx.original_data:toJudge()\n    if not judge or judge.reason ~= \"luoshen\" or judge.who:objectName() ~= owner:objectName() then return end\n    local active = active_instances()\n    judging[#judging + 1] = #active == 1 and active[1] or -1\n    in_hand[#judging] = owner:handCards():contains(black_one) and 1 or 0\n    if #judging >= 4 then\n        room:registerTestOverride(owner, \"skill_invoke\", \"luoshen\", sgs.QVariant(false))\n    end\nend)\nstart()\nprint(\"LUOSHEN Pairs two copies: starts=\" .. table.concat(owner_phases,\",\")\n      .. \" active=\" .. table.concat(judging,\",\") .. \" finish=\" .. table.concat(receipts,\",\")\n      .. \" first_black_in_hand=\" .. table.concat(in_hand,\",\") .. \" other_seat=\" .. other_receipts)\nassert(#owner_phases == 2 and owner_phases[1] ~= owner_phases[2])\nassert(#judging == 4 and #receipts == 4 and other_receipts == 0)\nfor index, active in ipairs(judging) do\n    assert(active == owner_phases[math.ceil(index / 2)] and receipts[index] == active)\nend\nassert(in_hand[1] == 0 and in_hand[2] == 1)\nassert(owner:handCards():contains(black_one) and owner:handCards():contains(black_two))\nassert(room:getCardPlace(red_one) == sgs.Player_DiscardPile and room:getCardPlace(red_two) == sgs.Player_DiscardPile)\nassert(#active_instances() == 0)\n",
+  "expect": {
+    "winner": "."
+  }
+}

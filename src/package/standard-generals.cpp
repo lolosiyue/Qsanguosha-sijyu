@@ -28,6 +28,7 @@
 #include "skill-receipt.h"
 #include "card-lifetime-manager.h"
 #include "room-state.h"
+#include <QJsonDocument>
 #include <QScopeGuard>
 #include <limits>
 #include <QJsonArray>
@@ -781,31 +782,6 @@ void JieyinCard::onEffect(CardEffectStruct &effect) const
     room->recover(to, recover, true);
 }
 
-TuxiCard::TuxiCard()
-{
-    setSkillName("tuxi");
-}
-
-bool TuxiCard::targetFilter(const QList<const Player *> &targets, const Player *to_select, const Player *Self) const
-{
-    if (targets.length() >= Self->getMark("tuxi") || to_select->getHandcardNum() < Self->getHandcardNum() || to_select == Self)
-        return false;
-
-    return !to_select->isKongcheng();
-}
-
-void TuxiCard::onEffect(CardEffectStruct &effect) const
-{
-	if(effect.from->isDead()) return;
-    effect.from->addMark("TuxiTarget");
-    Room *room = effect.to->getRoom();
-	if (!effect.from->canGet(effect.to, "h")) return;
-	int id = room->askForCardChosen(effect.from,effect.to,"h","tuxi",false,Card::MethodGet);
-	if (id < 0 || !effect.from->canGet(effect.to, id)) return;
-	CardMoveReason reason(CardMoveReason::S_REASON_EXTRACTION, effect.from->objectName(),effect.to->objectName(),"tuxi","");
-    room->obtainCard(effect.from,Sanguosha->getCard(id),reason,false);
-}
-
 FanjianCard::FanjianCard()
 {
     setSkillName("fanjian");
@@ -1134,6 +1110,71 @@ bool YijiCard::targetFilter(const QList<const Player *> &targets, const Player *
         return targets.length() < 2;
 }
 
+static const QString yijiGiftSourcesTag = QStringLiteral("YijiGiftSources");
+
+static void saveYijiGifts(Room *room, ServerPlayer *recipient, const QVariantMap &sources)
+{
+    // The ledger follows the recipient's pile and never goes to clients.
+    if (sources.isEmpty())
+        recipient->removeTag(yijiGiftSourcesTag);
+    else
+        recipient->setTag(yijiGiftSourcesTag, sources);
+
+    QVariantMap counts;
+    for (const QVariant &entry : sources) {
+        const QString giver = entry.toString();
+        counts.insert(giver, counts.value(giver).toInt() + 1);
+    }
+
+    const QString publicCounts = counts.isEmpty() ? QString() :
+        QString::fromUtf8(QJsonDocument::fromVariant(counts).toJson(QJsonDocument::Compact));
+    if (publicCounts != recipient->yijiGiftCounts())
+        room->setPlayerProperty(recipient, "yiji_gift_counts", publicCounts);
+}
+
+static void forgetYijiGifts(Room *room, const CardsMoveOneTimeStruct &move)
+{
+    const QString skill = QStringLiteral("yiji");
+    auto *recipient = static_cast<ServerPlayer *>(move.from);
+    if (!recipient || !move.from_pile_names.contains(skill)
+        || (move.to == recipient && move.to_place == Player::PlaceSpecial && move.to_pile_name == skill))
+        return;
+
+    QVariantMap sources = recipient->getTag(yijiGiftSourcesTag).toMap();
+    const qsizetype before = sources.size();
+    for (qsizetype i = 0; i < move.card_ids.size(); ++i) {
+        if (move.from_places.value(i) == Player::PlaceSpecial && move.from_pile_names.value(i) == skill)
+            sources.remove(QString::number(move.card_ids.at(i)));
+    }
+    if (sources.size() != before) saveYijiGifts(room, recipient, sources);
+}
+
+static void giveYijiCards(Room *room, ServerPlayer *giver, ServerPlayer *recipient, const Card *exchange)
+{
+    if (!exchange || !recipient->isAlive()) return;
+    const QString skill = QStringLiteral("yiji");
+    QList<int> ids;
+    for (int id : exchange->getSubcards()) {
+        if (room->getCardOwner(id) == giver && room->getCardPlace(id) == Player::PlaceHand)
+            ids << id;
+    }
+    if (ids.isEmpty()) return;
+    recipient->addToPile(skill, ids, false);
+
+    const QList<int> pile = recipient->getPile(skill);
+    QVariantMap sources = recipient->getTag(yijiGiftSourcesTag).toMap();
+    const QString source = giver->objectName();
+    const qsizetype before = sources.size();
+    for (int id : ids) {
+        const QString cardKey = QString::number(id);
+        if (pile.contains(id) && room->getCardOwner(id) == recipient
+            && room->getCardPlace(id) == Player::PlaceSpecial
+            && !sources.contains(cardKey))
+            sources.insert(cardKey, source);
+    }
+    if (sources.size() != before) saveYijiGifts(room, recipient, sources);
+}
+
 void YijiCard::use(Room *room, ServerPlayer *source, QList<ServerPlayer *> &targets) const
 {
     foreach (ServerPlayer *target, targets) {
@@ -1143,7 +1184,7 @@ void YijiCard::use(Room *room, ServerPlayer *source, QList<ServerPlayer *> &targ
         if (source->getHandcardNum() == 2 && targets.length() == 2 && targets.last()->isAlive() && target == targets.first())
             max = 1;
         const Card *dummy = room->askForExchange(source, "yiji", max, 1, false, "YijiGive::" + target->objectName());
-        target->addToPile("yiji", dummy, false);
+        giveYijiCards(room, source, target, dummy);
     }
 }
 
@@ -1314,57 +1355,6 @@ bool Hujia::effect(TriggerEvent, Room *room, ServerPlayer *, SkillContext &ctx) 
     return false;
 }
 
-// Selection, candidate count and settlement share canGet; a client sees only the count of
-// a redacted hand, so it keeps the non-empty check there and the server's canGet decides.
-static bool tuxiCanGetHand(const Player *zhangliao, const Player *target)
-{
-    if (!zhangliao || !target || target->isKongcheng()) return false;
-    return target->getHandcards().isEmpty() || zhangliao->canGet(target, "h");
-}
-
-class TuxiViewAsSkill : public ViewAsSkillV2
-{
-public:
-    TuxiViewAsSkill() : ViewAsSkillV2("tuxi") {}
-
-    bool canActivate(const ActiveSkillRequest &request) const override
-    {
-        return request.initiator && request.reason != CardUseStruct::CARD_USE_REASON_PLAY
-            && request.pattern == "@@tuxi";
-    }
-    const Card *createCard(const ActiveSkillRequest &request) const override
-    {
-        return cardSelectionFeasible(request) ? ViewAsSkillV2::createCard(request) : nullptr;
-    }
-    QString historyKey(const ActiveSkillRequest &) const override { return "TuxiCard"; }
-    TargetMode targetMode() const override { return SelectTargets; }
-    bool canSelectTarget(const ActiveSkillRequest &request, const QList<const Player *> &selected,
-                         const Player *target) const override
-    {
-        return request.initiator && target && target != request.initiator && tuxiCanGetHand(request.initiator, target)
-            && selected.size() < SkillPromptScope::read(request.initiator, request.activationRef).value("limit").toInt()
-            && target->getHandcardNum() >= request.initiator->getHandcardNum();
-    }
-    bool targetsFeasible(const ActiveSkillRequest &, const QList<const Player *> &targets) const override { return !targets.isEmpty(); }
-    EffectFlow effectOnTarget(SkillContext &ctx, ServerPlayer *target) const override
-    {
-        if (!ctx.invoker || !ctx.invoker->isAlive()) return ContinueEffects;
-        Room *room = ctx.invoker->getRoom();
-        for (int i = 0; i < getEffectiveAmount(ctx) && ctx.invoker->isAlive() && ctx.invoker->canGet(target, "h"); ++i) {
-            const int id = room->askForCardChosen(ctx.invoker, target, "h", objectName(), false, Card::MethodGet);
-            if (!target->handCards().contains(id) || !ctx.invoker->canGet(target, id)) continue;
-            room->obtainCard(ctx.invoker, Sanguosha->getCard(id), CardMoveReason(CardMoveReason::S_REASON_EXTRACTION,
-                ctx.invoker->objectName(), target->objectName(), objectName(), QString()), false);
-            if (ctx.initiator) {
-                QVariantMap prompt = SkillPromptScope::read(ctx.initiator, ctx.activationRef);
-                prompt.insert("obtained", prompt.value("obtained").toInt() + 1);
-                SkillPromptScope::write(ctx.initiator, {objectName(), ctx.activationRef.key.instanceID}, prompt);
-            }
-        }
-        return ContinueEffects;
-    }
-};
-
 class Tuxi : public TriggerSkillV2
 {
 public:
@@ -1372,7 +1362,6 @@ public:
     {
         addFamily("tuxi");
         events << DrawNCards;
-        view_as_skill = new TuxiViewAsSkill;
     }
 
     bool usesEventPriority() const override { return true; }
@@ -1386,40 +1375,76 @@ public:
     {
         const DrawStruct draw = data.value<DrawStruct>();
         return zhangliao && zhangliao->isAlive() && zhangliao->hasSkill(objectName())
-            && draw.reason == "draw_phase" && targetCount(room, zhangliao, draw.num) > 0
+            && draw.reason == "draw_phase" && draw.num > 0 && !targetCandidates(room, zhangliao).isEmpty()
             ? TriggerList{{zhangliao, {objectName()}}} : TriggerList();
     }
 
-    bool resolvePrompt(Room *room, SkillContext &ctx) const
+    bool cost(TriggerEvent, Room *room, ServerPlayer *, SkillContext &ctx) const override
     {
         ServerPlayer *zhangliao = ctx.owner;
-        const int num = targetCount(room, zhangliao, ctx.original_data->value<DrawStruct>().num);
+        const auto candidates = targetCandidates(room, zhangliao);
+        const int num = qMin(int(candidates.size()), ctx.original_data->value<DrawStruct>().num);
         if (num <= 0) return false;
-        const SkillPromptScope prompt(room, zhangliao, ctx.activationRef, {{"limit", num}});
-        const bool used = room->askForUseCard(zhangliao, "@@tuxi", "@tuxi-card:::" + QString::number(num));
-        ctx.extra_data = SkillPromptScope::read(zhangliao, ctx.activationRef).value("obtained", 0);
-        return used;
+        const auto chosen = room->askForPlayersChosen(zhangliao, candidates, objectName(), 0, num,
+            "@tuxi-card:::" + QString::number(num), true);
+        if (chosen.isEmpty() || chosen.size() > num || !zhangliao->isAlive()) return false;
+        QList<ServerPlayer *> validated;
+        for (ServerPlayer *target : chosen) {
+            if (!candidates.contains(target) || validated.contains(target) || !canChooseTarget(zhangliao, target))
+                return false;
+            validated << target;
+        }
+        ctx.targets = validated;
+        return true;
     }
 
-    bool effect(TriggerEvent, Room *room, ServerPlayer *, SkillContext &ctx) const override
+    bool pay(TriggerEvent, Room *room, ServerPlayer *, SkillContext &ctx) const override
     {
-        // The nested active declaration pays only after the parent's effect interception.
-        if (!resolvePrompt(room, ctx)) return false;
-        DrawStruct draw = ctx.original_data->value<DrawStruct>();
-        draw.num = qMax(0, draw.num - ctx.extra_data.toInt());
-        *ctx.original_data = QVariant::fromValue(draw);
+        room->broadcastSkillInvoke(objectName(), ctx.owner);
+        return true;
+    }
+
+    bool effect(TriggerEvent, Room *, ServerPlayer *, SkillContext &ctx) const override
+    {
+        // Check the whole selection before the first extraction changes the owner's hand size.
+        QList<ServerPlayer *> validTargets;
+        for (ServerPlayer *target : ctx.targets)
+            if (canChooseTarget(ctx.owner, target)) validTargets << target;
+        ctx.targets = validTargets;
+        return false;
+    }
+
+    bool effectTarget(TriggerEvent, Room *room, ServerPlayer *, SkillContext &ctx, ServerPlayer *target) const override
+    {
+        ServerPlayer *invoker = ctx.invoker;
+        if (!invoker) return false;
+        for (int i = 0; i < getEffectiveAmount(ctx) && invoker->isAlive() && invoker->canGet(target, "h"); ++i) {
+            const int id = room->askForCardChosen(invoker, target, "h", objectName(), false, Card::MethodGet);
+            if (!target->handCards().contains(id) || !invoker->canGet(target, id)) continue;
+            room->obtainCard(invoker, Sanguosha->getCard(id), CardMoveReason(CardMoveReason::S_REASON_EXTRACTION,
+                invoker->objectName(), target->objectName(), objectName(), QString()), false);
+
+            // Each extraction replaces one draw, even if another chosen target loses its hand first.
+            DrawStruct draw = ctx.original_data->value<DrawStruct>();
+            draw.num = qMax(0, draw.num - 1);
+            *ctx.original_data = QVariant::fromValue(draw);
+        }
         return false;
     }
 
 private:
-    static int targetCount(Room *room, ServerPlayer *zhangliao, int n)
+    static bool canChooseTarget(const ServerPlayer *zhangliao, const ServerPlayer *target)
     {
-        int num = 0;
-        foreach(ServerPlayer *p, room->getOtherPlayers(zhangliao)){
-            if (p->getHandcardNum() >= zhangliao->getHandcardNum() && tuxiCanGetHand(zhangliao, p))
-                num++;
-        }
-        return qMin(num, n);
+        return zhangliao && target && target != zhangliao && target->isAlive() && !target->isKongcheng()
+            && target->getHandcardNum() >= zhangliao->getHandcardNum() && zhangliao->canGet(target, "h");
+    }
+
+    static QList<ServerPlayer *> targetCandidates(Room *room, ServerPlayer *zhangliao)
+    {
+        QList<ServerPlayer *> candidates;
+        for (ServerPlayer *target : room->getOtherPlayers(zhangliao))
+            if (canChooseTarget(zhangliao, target)) candidates << target;
+        return candidates;
     }
 };
 
@@ -1498,7 +1523,7 @@ public:
             && target == ctx.targets.first() && ctx.targets.last()->isAlive()) maximum = 1;
         const Card *cards = ctx.invoker->getRoom()->askForExchange(ctx.invoker, objectName(), maximum, 1,
             false, "YijiGive::" + target->objectName());
-        if (cards) target->addToPile("yiji", cards, false);
+        giveYijiCards(ctx.invoker->getRoom(), ctx.invoker, target, cards);
         return ContinueEffects;
     }
 
@@ -1544,7 +1569,7 @@ class YijiObtain : public TriggerSkillV2
 public:
     YijiObtain() : TriggerSkillV2("#yiji")
     {
-        events << EventPhaseStart;
+        events << EventPhaseStart << PreCardsMoveBatch;
     }
 
     bool usesEventPriority() const override { return true; }
@@ -1554,8 +1579,14 @@ public:
         return 4;
     }
 
-    bool recordEvent(TriggerEvent, Room *room, ServerPlayer *target, QVariant &) const override
+    bool recordEvent(TriggerEvent event, Room *room, ServerPlayer *target, QVariant &data) const override
     {
+        if (event == PreCardsMoveBatch) {
+            // This batch is dispatched after the move commits, once for each living seat.
+            for (const QVariant &entry : data.toList())
+                forgetYijiGifts(room, entry.value<CardsMoveOneTimeStruct>());
+            return true;
+        }
         if (target && target->getPhase() == Player::Draw && !target->getPile("yiji").isEmpty()) {
             DummyCard *dummy = new DummyCard(target->getPile("yiji"));
             CardMoveReason reason(CardMoveReason::S_REASON_EXCHANGE_FROM_PILE, target->objectName(), "yiji", "");
@@ -1972,80 +2003,29 @@ public:
             JudgeStruct *judge = ctx.original_data->value<JudgeStruct *>();
             if (!judge || !judge->card || !judge->card->isBlack()
                 || room->getCardPlace(judge->card->getEffectiveId()) != Player::PlaceJudge) return false;
-            if (player->getSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred", false).toBool()) {
-                const QString key = player->getSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred_key").toString();
-                if (key.isEmpty()) return false;
-                QVariantList cards = player->getTag(key).toList();
-                cards << judge->card->getEffectiveId();
-                // Retain the applied selection before movement can remove the granting instance.
-                player->setTag(key, cards);
-                room->moveCardTo(judge->card, player, nullptr, Player::PlaceTable,
-                    CardMoveReason(CardMoveReason::S_REASON_JUDGEDONE, player->objectName(), "", objectName()), true);
-            } else room->obtainCard(player, judge->card, objectName());
+            room->obtainCard(player, judge->card, objectName());
             return false;
         }
         const QVariant oldJudging = player->getSkillInstanceStateValue(objectName(), ctx.instanceID, "judging");
-        const QVariant oldDeferred = player->getSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred");
-        const QVariant oldKey = player->getSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred_key");
-        const QString pendingKey = QString("luoshen_pending_%1_%2").arg(ctx.instanceID).arg(ctx.executionID);
-        const QVariant previousPending = player->getTag(pendingKey);
-        player->setTag(pendingKey, QVariantList());
-        player->setSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred_key", pendingKey);
-        // Retrial skills are recognised by event, not by name: any owned trigger skill answering
-        // AskForRetrial defers the cards, so new variants need no edit here.
-        bool deferred = false;
-        for (const Skill *skill : player->getSkillList(true, false)) {
-            const TriggerSkill *trigger = qobject_cast<const TriggerSkill *>(skill);
-            if (trigger && trigger->getTriggerEvents().contains(AskForRetrial) && player->hasSkill(skill)) {
-                deferred = true;
-                break;
-            }
-        }
         player->setSkillInstanceStateValue(objectName(), ctx.instanceID, "judging", true);
-        player->setSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred", deferred);
         const auto restore = qScopeGuard([=] {
-            if (previousPending.isValid()) player->setTag(pendingKey, previousPending);
-            else player->removeTag(pendingKey);
             if (!player->findSkillInstance(objectName(), ctx.instanceID)) return;
-            if (oldKey.isValid()) player->setSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred_key", oldKey);
-            else player->removeSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred_key");
             if (oldJudging.isValid()) player->setSkillInstanceStateValue(objectName(), ctx.instanceID, "judging", oldJudging);
             else player->removeSkillInstanceStateValue(objectName(), ctx.instanceID, "judging");
-            if (oldDeferred.isValid()) player->setSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred", oldDeferred);
-            else player->removeSkillInstanceStateValue(objectName(), ctx.instanceID, "deferred");
         });
         room->broadcastSkillInvoke(objectName());
-        const auto settleDeferred = [&](bool grant) {
-            QList<int> remaining;
-            for (const QVariant &entry : player->getTag(pendingKey).toList()) {
-                const int id = entry.toInt();
-                if (room->getCardPlace(id) == Player::PlaceTable && !remaining.contains(id)) remaining << id;
-            }
-            if (remaining.isEmpty()) return;
-            DummyCard cards(remaining);
-            if (grant && player->isAlive()) room->obtainCard(player, &cards, objectName());
-            else room->throwCard(&cards, CardMoveReason(CardMoveReason::S_REASON_NATURAL_ENTER,
-                player->objectName(), objectName(), QString()), nullptr);
-        };
-        try {
-            bool first = true;
-            while (player->isAlive() && isSourceAvailable(room, ctx)
-                && (first || player->askForSkillInvoke(objectName()))) {
-                first = false;
-                JudgeStruct judge;
-                judge.pattern = ".|black";
-                judge.good = true;
-                judge.reason = objectName();
-                judge.who = player;
-                room->judge(judge);
-                if (judge.isBad()) break;
-            }
-        } catch (...) {
-            // A turn interruption must not strand a deferred black judgment on the table.
-            settleDeferred(false);
-            throw;
+        bool first = true;
+        while (player->isAlive() && isSourceAvailable(room, ctx)
+               && (first || player->askForSkillInvoke(objectName()))) {
+            first = false;
+            JudgeStruct judge;
+            judge.pattern = ".|black";
+            judge.good = true;
+            judge.reason = objectName();
+            judge.who = player;
+            room->judge(judge);
+            if (judge.isBad()) break;
         }
-        settleDeferred(true);
         return false;
     }
 };
@@ -2083,7 +2063,6 @@ public:
         return canSelectCard(selection, Sanguosha->getCard(request.selectedCardIds.first()));
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Jink"; }
 
     const Card *createCard(const ActiveSkillRequest &request) const override
     {
@@ -6284,7 +6263,6 @@ public:
         selection.selectedCardIds.clear();
         return canSelectCard(selection, Sanguosha->getCard(request.selectedCardIds.first()));
     }
-    QString historyKey(const ActiveSkillRequest &) const override { return "Indulgence"; }
     const Card *createCard(const ActiveSkillRequest &request) const override
     {
         if (!cardSelectionFeasible(request)) return nullptr;
@@ -7050,7 +7028,6 @@ StrengthenPackage::StrengthenPackage()
 
     addMetaObject<RendeCard>();
     addMetaObject<YijueCard>();
-    addMetaObject<TuxiCard>();
     addMetaObject<KurouCard>();
     addMetaObject<LijianCard>();
     addMetaObject<FanjianCard>();

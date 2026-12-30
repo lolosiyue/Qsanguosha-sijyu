@@ -78,6 +78,13 @@ const QList<SettingSpec> &settingSpecs()
         integerSetting("ServerPort", 9527, 0, 65535),
         integerSetting("WebSocketPort", 9528, 0, 65535),
         integerSetting("DetectorPort", 9526, 0, 65535),
+        integerSetting("HealthPort", 0, 0, 65535),
+        stringSetting("HealthToken"),
+        integerSetting("AdminPort", 0, 0, 65535),
+        stringSetting("AdminBindAddress", "127.0.0.1"),
+        stringSetting("AdminUsername"),
+        stringSetting("AdminPasswordHash"),
+        {QStringLiteral("HealthBindAddress"), ValueKind::BindAddress, QStringLiteral("127.0.0.1")},
         {QStringLiteral("BindAddress"), ValueKind::BindAddress, QStringLiteral("any")},
         stringSetting("Address"),
         integerSetting("OperationTimeout", 15, 1, 86400),
@@ -146,6 +153,12 @@ const QList<SettingSpec> &settingSpecs()
         stringListSetting("AllowedIP"),
         booleanSetting("AllowListEnabled", false),
         booleanSetting("MaintenanceMode", false),
+        booleanSetting("FirebaseAuthEnabled", false),
+        stringSetting("FirebaseApiKey"),
+        stringSetting("FirebaseAuthDomain"),
+        stringSetting("FirebaseGoogleClientId"),
+        stringSetting("FirebaseGoogleWebClientId"),
+        stringSetting("FirebaseProjectId"),
         stringListSetting("ForbidPackages"),
         stringSetting("LuaPackages"),
         booleanSetting("OfficialServer", false),
@@ -235,7 +248,7 @@ bool normalizeValue(const SettingSpec &spec, const QVariant &input,
             error = QStringLiteral("value must not be empty");
             return false;
         }
-        normalized = value;
+        normalized = spec.key.startsWith("Admin") ? input.toString() : value;
         return true;
     }
     case ValueKind::StringList: {
@@ -336,7 +349,11 @@ ServerConfigLoadResult loadServerConfigFile(const QString &path)
         }
         QVariant normalized;
         QString error;
-        if (!normalizeValue(*spec, settings.value(key), normalized, error)) {
+        QVariant raw = settings.value(key);
+        // Unquoted PHC parameters contain commas, which INI treats as a list.
+        if (key == "AdminPasswordHash" && raw.userType() == QMetaType::QStringList)
+            raw = raw.toStringList().join(',');
+        if (!normalizeValue(*spec, raw, normalized, error)) {
             result.errors << QStringLiteral("%1: %2 (received '%3')")
                 .arg(key, error, settings.value(key).toString());
             continue;
@@ -383,12 +400,14 @@ QString serverConfigText(const QVariantMap &values)
 {
     QStringList lines;
     for (auto it = values.cbegin(); it != values.cend(); ++it)
-        lines << QStringLiteral("%1=%2").arg(it.key(), configValueText(it.value()));
+        lines << QStringLiteral("%1=%2").arg(it.key(), it.key() == "AdminPasswordHash" ? QString() : configValueText(it.value()));
     return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
 }
 
 QString serverConfigJson(const QVariantMap &values)
 {
-    const QJsonDocument document(QJsonObject::fromVariantMap(values));
+    QJsonObject object = QJsonObject::fromVariantMap(values);
+    object.remove("AdminPasswordHash");
+    const QJsonDocument document(object);
     return QString::fromUtf8(document.toJson(QJsonDocument::Indented));
 }

@@ -69,6 +69,7 @@ public:
     ServerAccessPolicy accessPolicy() const;
     void setAccessPolicy(const ServerAccessPolicy &policy);
     void broadcastAdminMessage(const QString &message);
+    bool isShuttingDown() const { return m_shuttingDown; }
     // Runtime console controls. Everything is addressed by room id / player id;
     // callers never get a Room or ServerPlayer pointer.
     bool isMaintenanceMode() const { return m_maintenanceMode; }
@@ -121,9 +122,11 @@ private:
     void scheduleDisposeRoom(Room *room);
     void waitForDisposingRooms();
     bool disposingRoomStillRunning() const;
+    class FirebaseIdTokenVerifier *m_firebase = nullptr;
+    QHash<ServerPlayer *, QString> m_firebaseSubjects;
     void finalizeSignup(ServerConnectionContext *context,
                         const QSanProtocol::SignupRequestPayload &signup,
-                        quint64 requestId);
+                        quint64 requestId, const QString &subject, const QString &authError);
     void rejectConnection(ServerConnectionContext *context,
                           const QString &code, const QString &detail);
     // name2objname only fills up when a game starts, so it cannot answer for

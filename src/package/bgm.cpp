@@ -188,7 +188,6 @@ public:
 class Yanzheng : public ViewAsSkillV2
 {
 public:
-    QString historyKey(const ActiveSkillRequest &) const override { return "Nullification"; }
     Yanzheng() : ViewAsSkillV2("yanzheng", 1)
     {
         setResponseOrUse(true);
@@ -1430,7 +1429,6 @@ public:
         return card;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "YanxiaoCard"; }
 };
 
 class Yanxiao : public TriggerSkillV2
@@ -2424,7 +2422,6 @@ public:
         return slash;
     }
 
-    QString historyKey(const ActiveSkillRequest &) const override { return "Slash"; }
 
     bool pay(Room *room, SkillContext &ctx, const ActiveSkillRequest &) const override
     {

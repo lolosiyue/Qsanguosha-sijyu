@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import {
   asBool,
   asNumber,
@@ -17,6 +18,175 @@ import { ClientGameState, type PresentationEvent } from "./state";
 import { autoTableBgUrl, imagePathToUrl, isLightbox, lightboxBackgroundUrl } from "./backdrop";
 import { playNotificationAudio } from "./audio";
 
+const env = import.meta.env;
+function firebaseConfig(hello: JsonObject = {}) {
+  const field = (override: string | undefined, key: string) =>
+    override?.trim() || (typeof hello[key] === "string" ? hello[key].trim() : "");
+  const apiKey = field(env?.VITE_FIREBASE_API_KEY, "firebase_api_key");
+  const project = field(env?.VITE_FIREBASE_PROJECT_ID, "firebase_project_id");
+  const domain = field(env?.VITE_FIREBASE_AUTH_DOMAIN, "firebase_auth_domain");
+  const googleClient = field(env?.VITE_FIREBASE_GOOGLE_CLIENT_ID, "firebase_google_client_id");
+  const enabled = env?.VITE_FIREBASE_AUTH_ENABLED !== "false" && !!apiKey && !!project && !!domain;
+  return { apiKey, project, domain, googleClient, enabled };
+}
+
+export type FirebaseConfig = ReturnType<typeof firebaseConfig>;
+
+function safeServer(address: string): boolean {
+  try {
+    const url = new URL(address);
+    return url.protocol === "wss:" || (url.protocol === "ws:"
+      && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname));
+  } catch {
+    return false;
+  }
+}
+
+interface Credentials {
+  apiKey: string;
+  server: string;
+  id: string;
+  refresh: string;
+  renewAt: number;
+}
+
+// A page-local identity. No SDK persistence, storage, or auth cookies.
+let credentials: Credentials | undefined;
+let renewal: Promise<void> | undefined;
+let timer: number | undefined;
+let pending: AbortController | undefined;
+
+function logout(): void {
+  credentials = undefined;
+  window.clearTimeout(timer);
+  pending?.abort();
+  pending = undefined;
+  renewal = undefined;
+}
+
+interface GoogleOAuth {
+  initTokenClient(config: {
+    client_id: string;
+    scope: string;
+    include_granted_scopes: boolean;
+    callback: (result: { access_token?: string; error?: string }) => void;
+    error_callback: () => void;
+  }): { requestAccessToken(): void };
+}
+
+function googleOAuth(): GoogleOAuth | undefined {
+  return (window as Window & { google?: { accounts?: { oauth2?: GoogleOAuth } } }).google?.accounts?.oauth2;
+}
+
+async function exchange(server: string, apiKey: string, body: string | URLSearchParams,
+                        method: "signInWithPassword" | "signUp" | "signInWithIdp" = "signInWithPassword"): Promise<void> {
+  const refreshing = typeof body !== "string";
+  const endpoint = refreshing ? "https://securetoken.googleapis.com/v1/token"
+    : "https://identitytoolkit.googleapis.com/v1/accounts:" + method;
+  const controller = new AbortController();
+  pending = controller;
+  const timeout = window.setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch(endpoint + "?key=" + encodeURIComponent(apiKey), {
+      method: "POST", credentials: "omit", cache: "no-store", redirect: "error",
+      signal: controller.signal, referrerPolicy: "no-referrer",
+      headers: refreshing ? {} : { "Content-Type": "application/json" }, body
+    });
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    const id = refreshing ? data.id_token : data.idToken;
+    const refresh = refreshing ? data.refresh_token : data.refreshToken;
+    const seconds = Number(refreshing ? data.expires_in : data.expiresIn);
+    if (controller.signal.aborted || typeof id !== "string" || !id
+        || typeof refresh !== "string" || !refresh
+        || !Number.isInteger(seconds) || seconds < 1 || seconds > 86400)
+      throw new Error();
+    const delay = seconds * 1000 - Math.min(60000, seconds * 100);
+    const current = credentials = { server, apiKey, id, refresh, renewAt: Date.now() + delay };
+    window.clearTimeout(timer);
+    timer = window.setTimeout(() => {
+      if (credentials === current) void renew(current).catch(() => { /* retry on signup */ });
+    }, delay);
+  } catch {
+    throw new Error(refreshing ? "登录已失效，请重新登录。"
+      : method === "signInWithIdp" ? "Google 登录失败，请重试。"
+      : method === "signUp" ? "注册失败，请检查邮箱、密码和网络。" : "登录失败，请检查邮箱、密码和网络。");
+  } finally {
+    window.clearTimeout(timeout);
+    if (pending === controller) pending = undefined;
+  }
+}
+
+function renew(current: Credentials): Promise<void> {
+  if (!renewal) {
+    const request = exchange(current.server, current.apiKey, new URLSearchParams({
+      grant_type: "refresh_token", refresh_token: current.refresh
+    })).finally(() => {
+      if (renewal === request) renewal = undefined;
+    });
+    renewal = request;
+  }
+  return renewal;
+}
+
+export const firebaseLogin = {
+  logout,
+  signedIn: (server?: string) => !!credentials && (!server || credentials.server === server),
+  async login(server: string, email: string, password: string, config: FirebaseConfig, register: boolean): Promise<void> {
+    logout();
+    if (!config.enabled || !window.isSecureContext || !safeServer(server))
+      throw new Error("请使用 HTTPS 页面和 WSS 服务器，或在本机登录。");
+    await exchange(server, config.apiKey, JSON.stringify({ email, password, returnSecureToken: true }),
+      register ? "signUp" : "signInWithPassword");
+  },
+  prepareGoogle(config: FirebaseConfig, ready: () => void, failed: () => void): void {
+    if (!config.enabled || !config.googleClient || !window.isSecureContext) return failed();
+    if (googleOAuth()) return ready();
+    const script = document.createElement("script");
+    script.src = "https://accounts.google.com/gsi/client";
+    script.onload = () => googleOAuth() ? ready() : failed();
+    script.onerror = failed;
+    document.head.append(script);
+  },
+  async google(server: string, config: FirebaseConfig): Promise<void> {
+    logout();
+    const oauth = googleOAuth();
+    if (!window.isSecureContext || !safeServer(server) || !config.enabled || !config.googleClient || !oauth)
+      throw new Error("Google 登录不可用。");
+    const controller = pending = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 120000);
+    let token: string;
+    try {
+      token = await new Promise<string>((resolve, reject) => {
+        controller.signal.onabort = () => reject();
+        oauth.initTokenClient({
+          client_id: config.googleClient, scope: "openid email profile", include_granted_scopes: false,
+          callback: result => result.access_token && !result.error ? resolve(result.access_token) : reject(),
+          error_callback: () => reject()
+        }).requestAccessToken();
+      });
+      if (controller.signal.aborted) throw new Error();
+    } catch {
+      throw new Error("Google 登录取消、超时或失败。");
+    } finally {
+      window.clearTimeout(timeout);
+      if (pending === controller) pending = undefined;
+    }
+    await exchange(server, config.apiKey, JSON.stringify({
+      requestUri: window.location.origin + "/",
+      postBody: new URLSearchParams({ providerId: "google.com", access_token: token }).toString(),
+      returnSecureToken: true
+    }), "signInWithIdp");
+  },
+  async token(server: string): Promise<string> {
+    if (credentials?.server !== server)
+      throw new Error("服务器已更改，请重新登录。");
+    if (Date.now() >= credentials.renewAt || renewal) await renew(credentials);
+    if (credentials?.server !== server) throw new Error("请重新登录。");
+    return credentials.id;
+  }
+};
+
 export type SessionPhase =
   | "idle"
   | "connecting"
@@ -27,8 +197,13 @@ export type SessionPhase =
   | "finished"
   | "failed";
 
+export type FirebaseLoginResult = { firebaseIdToken: string } | { useFirebaseLogin: true };
+
 export interface SessionOptions {
   wsUrl: string;
+  firebaseIdToken?: string;
+  useFirebaseLogin?: boolean;
+  promptFirebaseLogin?: (server: string, config: FirebaseConfig) => Promise<FirebaseLoginResult | null>;
   screenName: string;
   avatar: string;
   reconnect: boolean;
@@ -90,6 +265,7 @@ export class LiveSession {
   private rulesBundle: JsonObject | null = null;
   private rulesProvider: RulesProvider | null = null;
   private reopened = false;
+  private legacyHello = false;
   private startedAt = 0;
   private frameSink: FrameSink | null = null;
   private focusDeadline: number | null = null;
@@ -250,10 +426,30 @@ export class LiveSession {
       if (generation !== this.generation) return;
       if (identity !== null && !isRulesIdentity(identity)) throw new Error("rules_identity_invalid");
       this.rulesBundle = identity;
+      if ((options.firebaseIdToken || options.useFirebaseLogin) && !safeServer(options.wsUrl))
+        throw new Error("Firebase 登录需要 WSS 或本机服务器。");
       this.openSocket(options);
     }).catch(error => {
       if (generation === this.generation)
         this.fail(error instanceof Error ? error.message : String(error));
+    });
+  }
+
+  private promptLogin(options: SessionOptions, hello?: JsonObject): void {
+    if (!safeServer(options.wsUrl)) throw new Error("Firebase 登录需要 WSS 或本机服务器。");
+    if (!options.promptFirebaseLogin) throw new Error("服务器要求 Firebase 登录。");
+    // Give the player unlimited input time. A fresh generation also resets
+    // native rules ingress so the probe Hello cannot reach the new session.
+    this.disconnect();
+    const generation = this.generation;
+    this.phase = "connecting";
+    this.notify();
+    void options.promptFirebaseLogin(options.wsUrl, firebaseConfig(hello)).then(result => {
+      if (this.generation !== generation) return;
+      if (!result) throw new Error("已取消登录。");
+      this.connect({ ...options, ...result, promptFirebaseLogin: undefined });
+    }).catch(error => {
+      if (this.generation === generation) this.fail((error as Error).message);
     });
   }
 
@@ -406,7 +602,12 @@ export class LiveSession {
     this.sending = true;
     try {
       this.socket.send(frame);
-      this.observeFrame(true, frame);
+      if (message.command === Command.SIGNUP && message.payload.firebase_id_token) {
+        delete message.payload.firebase_id_token;
+        this.observeFrame(true, encodeMessage(message));
+      } else {
+        this.observeFrame(true, frame);
+      }
     } finally {
       this.sending = false;
       this.flushTransport();
@@ -436,6 +637,12 @@ export class LiveSession {
           || message.source !== "lobby")
         throw new Error("first frame must be SERVER_HELLO");
       this.lastIncoming = incoming;
+      const required = message.payload.firebase_auth_required;
+      if (required !== undefined && typeof required !== "boolean")
+        throw new Error("invalid firebase_auth_required");
+      this.legacyHello = required === undefined;
+      if (required && !options.firebaseIdToken && !options.useFirebaseLogin)
+        return this.promptLogin(options, message.payload);
       this.phase = "hello";
       this.state.setCardIdSpace(asNumber(message.payload.card_count));
       const generation = this.generation;
@@ -443,7 +650,7 @@ export class LiveSession {
         if (generation !== this.generation || this.phase !== "hello") return null;
         if (!this.rulesProvider) throw new Error("rules_reload_required");
         return this.rulesProvider(this, message.payload);
-      }).then(identity => {
+      }).then(async identity => {
         if (generation !== this.generation || this.phase !== "hello") return;
         if (identity instanceof RulesReopen) return this.reopenSocket(options, generation, identity);
         const compatibility = rulesCompatibilityError(message.payload.rules_bundle, identity);
@@ -456,6 +663,13 @@ export class LiveSession {
           avatar: options.avatar,
           rules_bundle: identity
         };
+        if (required !== false && options.useFirebaseLogin) {
+          signup.firebase_id_token = await firebaseLogin.token(options.wsUrl);
+          if (generation !== this.generation || this.phase !== "hello") return;
+        } else if (required !== false && options.firebaseIdToken) {
+          signup.firebase_id_token = options.firebaseIdToken;
+          delete options.firebaseIdToken;
+        }
         if (options.roomId !== undefined)
           signup.room_id = options.roomId;
         this.signupId = nextId(this.outgoing);
@@ -486,7 +700,13 @@ export class LiveSession {
         throw new Error("expected correlated SIGNUP reply");
       this.lastIncoming = incoming;
       if (!asBool(message.payload.accepted)) {
-        throw new Error(asString(message.payload.error_code) || asString(message.payload.message));
+        const code = asString(message.payload.error_code);
+        if (this.legacyHello && code === "firebase_token_required" && !options.useFirebaseLogin
+            && options.promptFirebaseLogin)
+          return this.promptLogin(options);
+        if (code === "firebase_subject_mismatch") throw new Error("请使用原账号重新连接。");
+        if (code.startsWith("firebase_")) throw new Error("服务器未能验证登录凭证，请重新登录或联系管理员。");
+        throw new Error(code || asString(message.payload.message));
       }
       this.state.setSelfName(asString(message.payload.player_id));
       this.state.setConnectionValue("reconnected", asBool(message.payload.reconnected));

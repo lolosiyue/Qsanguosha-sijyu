@@ -205,7 +205,8 @@ def main():
                         try:
                             adapter = p.ProviderAdapters(
                                 p.BudgetLedger(max_requests=h.POLICY['max_requests']),
-                                allowed_providers=('jev',), game_id=game_id)
+                                allowed_providers=('jev',), game_id=game_id,
+                                use_strategy_md=policy == 'hybrid50' and message.get('use_strategy_md') is True)
                         except OSError:
                             paid_disabled = True
                             notice('provider')
@@ -236,6 +237,7 @@ def main():
                         notice('bootstrap_socket')
                     else:
                         if client.hello.get('ok'):
+                            adapter.register_seat(name)
                             clients[name] = client
                         else:
                             client.close()

@@ -219,7 +219,18 @@ QVariantMap ServerHelloPayload::toVariant() const
     QVariantMap result{{QStringLiteral("schema_version"), SchemaVersion},
             {QStringLiteral("game_version"), gameVersion},
             {QStringLiteral("mod_name"), modName},
-            {QStringLiteral("card_count"), cardCount}};
+            {QStringLiteral("card_count"), cardCount},
+            {QStringLiteral("firebase_auth_required"), firebaseAuthRequired}};
+    if (firebaseAuthRequired) {
+        if (!firebase.apiKey.isEmpty())
+            result.insert(QStringLiteral("firebase_api_key"), firebase.apiKey);
+        if (!firebase.authDomain.isEmpty())
+            result.insert(QStringLiteral("firebase_auth_domain"), firebase.authDomain);
+        if (!firebase.googleClientId.isEmpty())
+            result.insert(QStringLiteral("firebase_google_client_id"), firebase.googleClientId);
+        if (!firebase.projectId.isEmpty())
+            result.insert(QStringLiteral("firebase_project_id"), firebase.projectId);
+    }
     if (!rulesBundle.isEmpty())
         result.insert(QStringLiteral("rules_bundle"), rulesBundle.toVariantMap());
     if (!rulesContent.isEmpty())
@@ -239,6 +250,12 @@ bool ServerHelloPayload::parse(const QVariant &value, ServerHelloPayload *payloa
                            QStringLiteral("ServerHelloPayload"), error)
         || !requiredString(object, QStringLiteral("mod_name"), &parsed.modName,
                            QStringLiteral("ServerHelloPayload"), error)
+        || !optionalBool(object, QStringLiteral("firebase_auth_required"), false,
+                         &parsed.firebaseAuthRequired, QStringLiteral("ServerHelloPayload"), error)
+        || !optionalString(object, "firebase_api_key", &parsed.firebase.apiKey, "ServerHelloPayload", error)
+        || !optionalString(object, "firebase_auth_domain", &parsed.firebase.authDomain, "ServerHelloPayload", error)
+        || !optionalString(object, "firebase_google_client_id", &parsed.firebase.googleClientId, "ServerHelloPayload", error)
+        || !optionalString(object, "firebase_project_id", &parsed.firebase.projectId, "ServerHelloPayload", error)
         || !requiredInt(object, QStringLiteral("card_count"), &parsed.cardCount,
                         QStringLiteral("ServerHelloPayload"), error)) {
         return false;
@@ -269,6 +286,8 @@ QVariantMap SignupRequestPayload::toVariant() const
         object.insert(QStringLiteral("room_id"), roomId);
     if (hasRulesBundle)
         object.insert(QStringLiteral("rules_bundle"), rulesBundle.toVariantMap());
+    if (!firebaseIdToken.isEmpty())
+        object.insert(QStringLiteral("firebase_id_token"), firebaseIdToken);
     if (hasMaxPlayers)
         object.insert(QStringLiteral("max_players"), maxPlayers);
     if (!personalStyleBinding.isEmpty())
@@ -291,6 +310,13 @@ bool SignupRequestPayload::parse(const QVariant &value, SignupRequestPayload *pa
         return fail(error, QStringLiteral("SignupRequestPayload schema_version must be integral 1 or 2"));
     }
     SignupRequestPayload parsed;
+    const QVariant token = object.value(QStringLiteral("firebase_id_token"));
+    if (token.isValid()) {
+        if (schemaVersion != 2 || token.userType() != QMetaType::QString
+            || token.toString().size() > 16384)
+            return fail(error, QStringLiteral("Invalid schema 2 firebase_id_token"));
+        parsed.firebaseIdToken = token.toString();
+    }
     parsed.hasRulesBundle = object.contains(QStringLiteral("rules_bundle"));
     if (parsed.hasRulesBundle) {
         if (object.value(QStringLiteral("rules_bundle")).userType() != QMetaType::QVariantMap)
