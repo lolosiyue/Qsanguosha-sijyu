@@ -29,6 +29,10 @@ public:
     bool initialize(QString *error = nullptr);
     void setSeed(quint64 seed);
     void setMemoryLimits(size_t softLimit, size_t hardLimit);
+    void configureAuthorMemoryBudget();
+    void beginAuthorMemoryBudget();
+    void endAuthorMemoryBudget();
+    bool authorMemoryBudgetExceeded() const { return m_memory.authorLimitExceeded; }
     bool addPackagePath(const QString &pattern, QString *error = nullptr);
     bool loadScript(const QString &path, QString *error = nullptr);
     // Takeover state is an explicit, versioned provider contract.  The Lua VM
@@ -67,6 +71,7 @@ public:
     // current nesting depth, for the calling thread.
     static quint64 protectedCallOuterNs();
     static int protectedCallDepth();
+    static bool setProtectedCallTiming(bool enabled);
     static void setCurrentForThread(LuaRuntime *runtime);
 
     class Binding
@@ -101,6 +106,8 @@ private:
         size_t peak = 0;
         size_t softLimit = 0;
         size_t hardLimit = 0;
+        size_t authorLimit = 0;
+        bool authorLimitExceeded = false;
     };
 
     static QMutex &registryMutex();
@@ -155,12 +162,14 @@ public:
     bool push(lua_State *target) const;
     lua_State *state() const;
     int registryRef() const { return m_registryRef; }
+    const QString &authorEntryId() const { return m_authorEntryId; }
     quint64 generation() const { return m_generation; }
 
 private:
     lua_State *m_state;
     quint64 m_generation;
     int m_registryRef;
+    QString m_authorEntryId;
 };
 
 typedef LuaCallbackRef LuaFunction;

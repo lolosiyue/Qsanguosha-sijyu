@@ -1,3 +1,5 @@
+#include "author-lua-sandbox.h"
+#include "author-session.h"
 #include "lua-runtime.h"
 #include "card-lifetime-manager.h"
 
@@ -41,11 +43,12 @@ thread_local LuaRuntime *currentRuntime = nullptr;
 thread_local quint64 protectedCallCounter = 0;
 thread_local quint64 protectedCallOuterNanoseconds = 0;
 thread_local int protectedCallNesting = 0;
+thread_local bool protectedCallTiming = false;
 
 struct ProtectedCallTimer {
     bool outer;
     std::chrono::steady_clock::time_point start;
-    ProtectedCallTimer() : outer(protectedCallNesting == 0) {
+    ProtectedCallTimer() : outer(protectedCallTiming && protectedCallNesting == 0) {
         ++protectedCallNesting;
         if (outer) start = std::chrono::steady_clock::now();
     }
@@ -481,7 +484,7 @@ bool LuaRuntime::initialize(QString *error)
     if (lifecycle == Lifecycle::Closed)
         m_lifecycle.store(Lifecycle::Running, std::memory_order_release);
 
-    if (m_memory.hardLimit > 0) {
+    if (m_memory.hardLimit > 0 || AuthorSession::isActive()) {
         m_state = m_hasSeed
             ? CreateLuaState(&LuaRuntime::memoryAllocator, &m_memory, m_seed)
             : CreateLuaState(&LuaRuntime::memoryAllocator, &m_memory);
@@ -524,6 +527,27 @@ void LuaRuntime::setMemoryLimits(size_t softLimit, size_t hardLimit)
     Q_ASSERT(hardLimit == 0 || softLimit <= hardLimit);
     m_memory.softLimit = softLimit;
     m_memory.hardLimit = hardLimit;
+}
+
+void LuaRuntime::configureAuthorMemoryBudget()
+{
+    // Author memory limits are computed dynamically per outermost author call
+    // from the live VM baseline so long-running matches never starve author skills.
+}
+
+void LuaRuntime::beginAuthorMemoryBudget()
+{
+    constexpr size_t AuthorCallHeadroom = 64 * 1024 * 1024;
+    const size_t maxLimit = std::numeric_limits<size_t>::max();
+    m_memory.authorLimit = (maxLimit - m_memory.current < AuthorCallHeadroom)
+        ? maxLimit
+        : (m_memory.current + AuthorCallHeadroom);
+    m_memory.authorLimitExceeded = false;
+}
+
+void LuaRuntime::endAuthorMemoryBudget()
+{
+    m_memory.authorLimit = 0;
 }
 
 bool LuaRuntime::loadScript(const QString &path, QString *error)
@@ -832,12 +856,20 @@ int LuaRuntime::protectedCallDepth()
     return protectedCallNesting;
 }
 
+bool LuaRuntime::setProtectedCallTiming(bool enabled)
+{
+    const bool previous = protectedCallTiming;
+    protectedCallTiming = enabled;
+    return previous;
+}
+
 int LuaRuntime::protectedCall(lua_State *state, int argumentCount,
                               int resultCount, int errorFunction)
 {
     ++protectedCallCounter;
     ProtectedCallTimer callTimer;
-    LuaRuntime *runtime = fromState(state);
+    LuaRuntime *runtime = currentRuntime && currentRuntime->rawState() == state
+        ? currentRuntime : fromState(state);
     // Coroutine states share their runtime's bridge, but only the main state
     // is in the ownership registry. Native callbacks already bind the owner.
     if (!runtime) runtime = currentRuntime;
@@ -927,22 +959,31 @@ void *LuaRuntime::memoryAllocator(void *userData, void *pointer,
     MemoryState *memory = static_cast<MemoryState *>(userData);
     if (newSize == 0) {
         if (pointer) {
-            memory->current -= std::min(memory->current, oldSize);
+            memory->current = (oldSize < memory->current) ? (memory->current - oldSize) : 0;
             std::free(pointer);
         }
         return nullptr;
     }
 
     const size_t accountedOldSize = pointer ? oldSize : 0;
-    const size_t retained = memory->current - std::min(memory->current, accountedOldSize);
-    if (memory->hardLimit > 0 && newSize > memory->hardLimit - retained)
-        return nullptr;
+    const size_t retained = (accountedOldSize < memory->current)
+        ? (memory->current - accountedOldSize) : 0;
+    if (newSize > accountedOldSize) {
+        if (memory->authorLimit && (retained >= memory->authorLimit
+            || newSize > memory->authorLimit - retained)) {
+            memory->authorLimitExceeded = true;
+            return nullptr;
+        }
+        if (memory->hardLimit && (retained >= memory->hardLimit || newSize > memory->hardLimit - retained))
+            return nullptr;
+    }
 
     void *resized = std::realloc(pointer, newSize);
     if (!resized)
         return nullptr;
     memory->current = retained + newSize;
-    memory->peak = std::max(memory->peak, memory->current);
+    if (memory->current > memory->peak)
+        memory->peak = memory->current;
     return resized;
 }
 
@@ -958,8 +999,11 @@ LuaCallbackRef::LuaCallbackRef(int nullValue)
 }
 
 LuaCallbackRef::LuaCallbackRef(lua_State *state, int registryRef)
-    : m_state(state), m_generation(0), m_registryRef(registryRef)
+    : m_state(state), m_generation(0), m_registryRef(registryRef),
+      m_authorEntryId(AuthorLuaSandbox::currentEntryId(state))
 {
+    if (!m_authorEntryId.isEmpty())
+        AuthorLuaSandbox::trackCallback(state, registryRef);
     LuaRuntime *runtime = LuaRuntime::fromState(state);
     if (runtime)
         m_generation = runtime->generation();
@@ -971,6 +1015,7 @@ LuaCallbackRef &LuaCallbackRef::operator=(int nullValue)
     m_state = nullptr;
     m_generation = 0;
     m_registryRef = LUA_NOREF;
+    m_authorEntryId.clear();
     return *this;
 }
 
@@ -993,7 +1038,12 @@ bool LuaCallbackRef::push(lua_State *target) const
         return false;
     }
 
-    LuaRuntime *runtime = LuaRuntime::fromState(target);
+    // A running, bound main state already has an owner. During shutdown
+    // the binding outlives registry removal, so closing states must still
+    // use the registry. Keep generation and owner checks on both paths.
+    LuaRuntime *runtime = LuaRuntime::current();
+    if (!runtime || runtime->rawState() != target || runtime->lifecycle() != LuaRuntime::Lifecycle::Running)
+        runtime = LuaRuntime::fromState(target);
     if (target != m_state || !runtime || runtime->generation() != m_generation
         || !runtime->isCurrentThreadOwner()) {
         qWarning() << "Rejected Lua callback from another runtime or owner thread";

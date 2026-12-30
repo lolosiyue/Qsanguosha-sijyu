@@ -104,6 +104,123 @@ function sgs.CreateTriggerSkill(spec)
 	return skill
 end
 
+local function configureFilterEvents(skill, list, property, field)
+	if list == nil then return end
+	assert(type(list) == "table", field .. " must be a list")
+	local events = {}
+	for _, event in ipairs(list) do
+		assert(type(event) == "number" and event % 1 == 0, field .. " needs event IDs")
+		events[#events + 1] = string.format("%d", event)
+	end
+	skill:setProperty(property, sgs.QVariant(table.concat(events, ",")))
+end
+
+local function configureTriggerableFilter(skill, filter)
+	if filter == nil then return end
+	assert(type(filter) == "table", "triggerable_filter must be a table")
+	configureFilterEvents(skill, filter.events, "V2TriggerableEvents", "triggerable_filter.events")
+	for key, property in pairs({target_owned = "V2TriggerableTargetOwned", move_source = "V2TriggerableMoveSource",
+		move_active_target = "V2TriggerableMoveActiveTarget",
+		move_endpoint = "V2TriggerableMoveEndpoint", move_endpoint_or_discard = "V2TriggerableMoveEndpointOrDiscard"}) do
+		if filter[key] ~= nil then
+			assert(type(filter[key]) == "boolean", "invalid triggerable_filter." .. key)
+			skill:setProperty(property, sgs.QVariant(filter[key]))
+		end
+	end
+	for key, property in pairs({mark_names = "V2TriggerableMarkNames", move_target_marks = "V2TriggerableMoveTargetMarks"}) do
+		local names = filter[key]
+		if names ~= nil then
+			assert(type(names) == "table" and #names > 0, "triggerable_filter." .. key .. " needs names")
+			for _, name in ipairs(names) do
+				assert(type(name) == "string" and name ~= "" and not name:find("\n", 1, true),
+					"invalid triggerable_filter." .. key .. " entry")
+			end
+			skill:setProperty(property, sgs.QVariant(table.concat(names, "\n")))
+		end
+	end
+	for key, property in pairs({package = "V2TriggerablePackage", any_owned = "V2TriggerableAnyOwned",
+		room_tag = "V2TriggerableRoomTag", any_flag = "V2TriggerableAnyFlag",
+		move_from_pile = "V2TriggerableMoveFromPile",
+		before_except_skill = "V2TriggerableBeforeExceptSkill",
+		move_card_property = "V2TriggerableMoveCardProperty"}) do
+		local value = filter[key]
+		if value ~= nil then
+			assert(type(value) == "string" and value ~= "", "invalid triggerable_filter." .. key)
+			skill:setProperty(property, sgs.QVariant(value))
+		end
+	end
+	if filter.partial_flag_after ~= nil then
+		local rule = filter.partial_flag_after
+		assert(type(rule) == "table" and type(rule.flag) == "string" and rule.flag ~= ""
+			and type(rule.room_tag) == "string" and rule.room_tag ~= "", "invalid triggerable_filter.partial_flag_after")
+		skill:setProperty("V2TriggerablePartialFlag", sgs.QVariant(rule.flag))
+		skill:setProperty("V2TriggerablePartialFlagReady", sgs.QVariant(rule.room_tag))
+	end
+	for key, property in pairs({move_from = "V2TriggerableMoveFrom", move_to = "V2TriggerableMoveTo",
+		before_move_from = "V2TriggerableBeforeMoveFrom"}) do
+		local value = filter[key]
+		if value ~= nil then
+			assert(type(value) == "number" and value >= 0 and value % 1 == 0, "invalid triggerable_filter." .. key)
+			skill:setProperty(property, sgs.QVariant(string.format("%d", value)))
+		end
+	end
+end
+
+local function configureRecordFilter(skill, spec)
+	if spec.record_filter then
+		local filter = spec.record_filter
+		assert(type(filter) == "table", "record_filter must be a table")
+		assert(filter.package ~= nil or filter.events ~= nil or filter.move_endpoint ~= nil or filter.move_any_mark ~= nil
+			or filter.move_from ~= nil or filter.move_to ~= nil or filter.move_source ~= nil or filter.move_room_tag ~= nil
+			or filter.owner_target_after ~= nil or filter.unless_room_tag ~= nil or filter.move_skill ~= nil
+			or filter.before_recipient ~= nil or filter.unless_skill_tag_prefix ~= nil,
+			"record_filter requires at least one record condition")
+		for key, property in pairs({move_from = "V2RecordMoveFrom", move_to = "V2RecordMoveTo"}) do
+			local value = filter[key]
+			if value ~= nil then
+				assert(type(value) == "number" and value >= 0 and value % 1 == 0, "invalid record_filter." .. key)
+				skill:setProperty(property, sgs.QVariant(string.format("%d", value)))
+			end
+		end
+		if filter.move_source ~= nil then
+			assert(type(filter.move_source) == "boolean", "invalid record_filter.move_source")
+			skill:setProperty("V2RecordMoveSource", sgs.QVariant(filter.move_source))
+		end
+		for key, property in pairs({after_room_tag = "V2RecordAfterRoomTag", move_room_tag = "V2RecordMoveTag",
+			unless_skill_tag_prefix = "V2RecordUnlessSkillTagPrefix", move_skill = "V2RecordMoveSkill"}) do
+			local value = filter[key]
+			if value ~= nil then
+				assert(type(value) == "string" and value ~= "" and (key ~= "unless_skill_tag_prefix" or spec.record_once),
+					"invalid record_filter." .. key)
+				skill:setProperty(property, sgs.QVariant(value))
+			end
+		end
+		if filter.before_recipient ~= nil then
+			assert(type(filter.before_recipient) == "boolean", "invalid record_filter.before_recipient")
+			skill:setProperty("V2RecordBeforeRecipient", sgs.QVariant(filter.before_recipient))
+		end
+		if filter.unless_room_tag ~= nil then
+			assert(spec.record_once and type(filter.unless_room_tag) == "string" and filter.unless_room_tag ~= "",
+				"record_filter.unless_room_tag requires record_once and a room tag")
+			skill:setProperty("V2RecordUnlessRoomTag", sgs.QVariant(filter.unless_room_tag))
+		end
+		if filter.owner_target_after ~= nil then
+			assert(type(filter.owner_target_after) == "string" and filter.owner_target_after ~= "",
+				"invalid record_filter.owner_target_after")
+			skill:setProperty("V2RecordOwnerTargetAfter", sgs.QVariant(filter.owner_target_after))
+		end
+		configureFilterEvents(skill, filter.events, "V2RecordEvents", "record_filter.events")
+		if filter.package ~= nil then
+			assert(type(filter.package) == "string" and filter.package ~= "", "invalid record_filter.package")
+			skill:setProperty("V2RecordPackage", sgs.QVariant(filter.package))
+		end
+		if filter.move_endpoint ~= nil then
+			assert(type(filter.move_endpoint) == "boolean", "invalid record_filter.move_endpoint")
+			skill:setProperty("V2RecordMoveEndpoint", sgs.QVariant(filter.move_endpoint))
+		end
+	end
+end
+
 function sgs.CreateTriggerSkillV2(spec)
 	assert(type(spec.name)=="string")
 	if spec.frequency then assert(type(spec.frequency)=="number") end
@@ -133,6 +250,8 @@ function sgs.CreateTriggerSkillV2(spec)
 	if spec.on_record then skill.on_record = spec.on_record end
 	if spec.on_turn_broken then skill.on_turn_broken = spec.on_turn_broken end
 	if spec.can_trigger then skill.can_trigger = spec.can_trigger end
+	configureTriggerableFilter(skill, spec.triggerable_filter)
+	configureRecordFilter(skill, spec)
 	if spec.check_custom_usage then skill.check_custom_usage = spec.check_custom_usage end
 	if spec.on_add_usage then skill.on_add_usage = spec.on_add_usage end
 	if spec.view_as_skill then skill:setViewAsSkill(spec.view_as_skill) end
@@ -167,6 +286,11 @@ function sgs.CreateRuleSkillV2(spec)
     assert(spec.scenario ~= nil or spec.global ~= false, "CreateRuleSkillV2 is globally registered")
     local skill = sgs.CreateTriggerSkillV2(spec)
     skill:setRule(true)
+    local mark = spec.record_filter and spec.record_filter.move_any_mark
+    if mark ~= nil then
+        assert(type(mark) == "string" and mark ~= "", "invalid record_filter.move_any_mark")
+        skill:setProperty("V2RecordMoveAnyMark", sgs.QVariant(mark))
+    end
     if spec.scenario then
         -- Scenario rules enter through the existing scenario registration point.
         skill:setGlobal(false)
@@ -186,6 +310,8 @@ function sgs.CreateEquipSkillV2(spec)
     assert(spec.on_trigger == nil, "CreateEquipSkillV2 requires V2 lifecycle callbacks")
     local skill = sgs.LuaEquipSkillV2(spec.name, spec.equipment, spec.equipment_type,
         spec.frequency or sgs.Skill_NotFrequent)
+    configureTriggerableFilter(skill, spec.triggerable_filter)
+    configureRecordFilter(skill, spec)
     configureTargetTip(skill, spec)
     skill:setGlobal(spec.global ~= false)
     local events = type(spec.events) == "table" and spec.events or { spec.events }
@@ -1212,7 +1338,12 @@ function sgs.CreateTreasure(spec)
 	return sgs.CreateEquipCard(spec)
 end
 
+local addTranslationTable = sgs.AddTranslationTable
+
 function sgs.LoadTranslationTable(t)
+	if addTranslationTable and addTranslationTable(t, pairs, sgs.AddTranslationEntry) then
+		return
+	end
 	for key,value in pairs(t)do
 		sgs.AddTranslationEntry(key,value)
 	end

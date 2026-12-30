@@ -27,6 +27,20 @@ public:
     }
 }
 
+// Player wrappers for the same native seat compare equal even when Lua
+// allocated two different userdata objects. The set borrows its keys and
+// provides no traversal order. Keep ordered results in the original lists.
+template <class T>
+class QSet {
+public:
+    QSet();
+    ~QSet();
+    bool contains(T value) const;
+    void insert(T value);
+    void clear();
+};
+
+%template(PlayerSet) QSet<const Player *>;
 %template(SPlayerList) QList<ServerPlayer *>;
 %template(PlayerList)  QList<const Player *>;
 %template(CardList) QList<const Card *>;

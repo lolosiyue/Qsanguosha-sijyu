@@ -1088,6 +1088,9 @@ room:askForUseCard(player, pattern, prompt)                   -- 要求使用卡
 room:askForDiscard(player, "skill_name", min, max)            -- 要求棄牌
 room:askForAG(player, card_ids, refusable, prompt)            -- 選牌（手推車）
 room:askForGuanxing(player, cards, type)                      -- 觀星
+-- 榻謀在牌堆不足以標示所有可選座位時使用。點選順序排在前面，餘下的依原座次接續。
+-- 排除主公及死亡座位。選擇僅用於排列，不產生選人目標事件，也不取牌或改動牌堆。
+room:askForNonLordSeatOrder(player, "mobile_tamo", "@mobile_tamo-seat")
 room:askForPindian(player, "skill_name", target)              -- 拼點
 
 -- 屬性修改
@@ -1674,7 +1677,14 @@ current default. The product headless runner queries the registered real game
 modes, with a built-in fallback list when the server is unavailable. The
 `50p` mode is now registered as an experimental identity game with one lord,
 23 loyalists, 25 rebels and one renegade; its desktop UI and full-game acceptance
-remain separate gates. The unregistered `30p` value remains a synthetic
+remain separate gates. The experimental identity modes `100p` and `1000p` use
+one lord and one renegade, with 48/498 loyalists and 50/500 rebels respectively.
+Each additional group of 20 seats contributes one complete extra copy of the
+standard and maneuvering physical sets (5 or 50 copies). Existing pack and card
+bans apply. Copies have their own IDs and retain their original suit and rank.
+The draft offers one eligible general ID per seat before distributing additional
+choices. Different versions of a character may sit together. Each general ID
+can be selected only once during the draft. The unregistered `30p` value remains a synthetic
 actor-count stress row, not a product mode.
 
 Headless verification requires an explicit `--exe` and an explicit unsigned

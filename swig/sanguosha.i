@@ -2,15 +2,19 @@
 
 %{
 
-//#include "structs.h"
+#include "author-lua-sandbox.h"
+#include "structs.h"
 #include "engine.h"
 #include "wrapped-card.h"
 #include "ai.h"
 #include "ai-runtime.h"
 #include "room.h"
+#include "room-roster.h"
 #include "roomthread.h"
+#include "skill-owner-index.h"
 #include "lua-wrapper.h"
 #include "card-lifetime-manager.h"
+#include <cstring>
 #include <stdexcept>
 
 namespace QSanEngine {
@@ -18,6 +22,24 @@ extern Player *Self;
 }
 
 //#include <QDir>
+
+// Install the lifetime hooks before native.i and generated wrappers use them.
+static void qsgsCardNewPointerObj(lua_State *state, void *pointer,
+                                 swig_type_info *type, int owner);
+static int qsgsCardConvertPtr(lua_State *state, int index, void **pointer,
+                              swig_type_info *type, int flags);
+static void *qsgsCardMustGetPtr(lua_State *state, int index, swig_type_info *type,
+                               int flags, int argnum, const char *functionName);
+
+#undef SWIG_NewPointerObj
+#undef SWIG_ConvertPtr
+#undef SWIG_MustGetPtr
+#define SWIG_NewPointerObj(L, ptr, type, owner) \
+    qsgsCardNewPointerObj(L, (void *)(ptr), type, owner)
+#define SWIG_ConvertPtr(L, index, ptr, type, flags) \
+    qsgsCardConvertPtr(L, index, ptr, type, flags)
+#define SWIG_MustGetPtr(L, index, type, flags, argnum, fnname) \
+    qsgsCardMustGetPtr(L, index, type, flags, argnum, fnname)
 
 %}
 
@@ -123,6 +145,26 @@ extern Player *Self;
 		swig_lua_class *clss = (swig_lua_class *)swig_types[i]->clientdata;
 		SWIG_Lua_get_class_metatable(L, clss->name);
 		if (lua_istable(L, -1)) {
+            lua_pushliteral(L, "__newindex");
+            lua_rawget(L, -2);
+            if (lua_isfunction(L, -1)) {
+                lua_pushcclosure(L, [](lua_State *state) -> int {
+                    if (AuthorLuaSandbox::isAuthorLuaCall(state)) {
+                        QObject *object = nullptr;
+                        if (SWIG_IsOK(SWIG_Lua_ConvertPtr(state, 1, reinterpret_cast<void **>(&object),
+                                                         SWIGTYPE_p_QObject, 0))
+                            && !AuthorLuaSandbox::canWriteFields(state, object))
+                            return luaL_error(state, "Author Lua cannot modify another package's definitions");
+                    }
+                    lua_pushvalue(state, lua_upvalueindex(1));
+                    lua_insert(state, 1);
+                    lua_call(state, 3, 0);
+                    return 0;
+                }, 1);
+                lua_setfield(L, -2, "__newindex");
+            } else {
+                lua_pop(L, 1);
+            }
             const bool cardClass = qsgsCardExposure(swig_types[i])
                 || qsgsQObjectExposure(swig_types[i]);
 			if (cardClass) {
@@ -138,6 +180,132 @@ extern Player *Self;
 	}
 	lua_pop(L, 1);
 %}
+
+// These guards also cover native wrappers reached from a trusted helper
+// while an author callback is on the Lua stack.
+%define AUTHOR_BLOCK(METHOD)
+%exception METHOD {
+    if (AuthorLuaSandbox::isAuthorLuaCall(L)) {
+        lua_pushliteral(L, "Native method is disabled in author Lua");
+        SWIG_fail;
+    }
+    $action
+}
+%enddef
+
+%define AUTHOR_OWNED_METHOD(METHOD)
+%exception METHOD {
+    if (AuthorLuaSandbox::isAuthorLuaCall(L) && !AuthorLuaSandbox::canWriteFields(L, arg1)) {
+        lua_pushliteral(L, "Author Lua cannot modify another package's definitions");
+        SWIG_fail;
+    }
+    $action
+}
+%enddef
+
+// Pair non-owning constructor results with their subsequent pointer wrapper.
+%define AUTHOR_TRACK_CTOR(CLASS)
+%exception CLASS::CLASS {
+    $action
+    if (AuthorLuaSandbox::isAuthorLuaCall(L) && result)
+        AuthorLuaSandbox::markPendingDefinition(result);
+}
+%enddef
+
+AUTHOR_BLOCK(QObject::deleteLater)
+AUTHOR_BLOCK(QObject::setProperty)
+AUTHOR_BLOCK(Skill::setProperty)
+AUTHOR_BLOCK(WrappedCard::deleteLater)
+AUTHOR_BLOCK(ServerPlayer::saveRecord)
+AUTHOR_BLOCK(ServerPlayer::setSocket)
+AUTHOR_BLOCK(Room::addSocket)
+AUTHOR_BLOCK(Room::doScript)
+AUTHOR_BLOCK(Room::getLuaState)
+AUTHOR_BLOCK(Room::askForQml)
+AUTHOR_BLOCK(Room::addQmlElement)
+AUTHOR_BLOCK(Room::updateQmlElement)
+AUTHOR_BLOCK(Room::removeQmlElement)
+AUTHOR_BLOCK(Room::clearQmlElements)
+AUTHOR_BLOCK(Room::setUiElement)
+AUTHOR_BLOCK(Room::setUiSlot)
+AUTHOR_BLOCK(Room::setUiFile)
+AUTHOR_BLOCK(Room::setUiThemePack)
+AUTHOR_BLOCK(Room::setUiColor)
+AUTHOR_BLOCK(Room::resetUi)
+AUTHOR_BLOCK(Room::doNotify)
+AUTHOR_BLOCK(Room::doBroadcastNotify)
+AUTHOR_BLOCK(Engine::addQmlMark)
+AUTHOR_BLOCK(Engine::setAiData)
+AUTHOR_BLOCK(Engine::getAiData)
+AUTHOR_BLOCK(Engine::setPackage)
+AUTHOR_BLOCK(Engine::getPackage)
+AUTHOR_BLOCK(Engine::finishLuaDefinitions)
+AUTHOR_BLOCK(Engine::addScenario)
+AUTHOR_BLOCK(Engine::addModes)
+AUTHOR_BLOCK(Engine::setGameModeShuffleSeats)
+AUTHOR_BLOCK(Engine::setGameModeLordWelfare)
+AUTHOR_BLOCK(Engine::setGameModeRewardPolicy)
+AUTHOR_BLOCK(Engine::setGameModeWinPolicy)
+AUTHOR_BLOCK(Engine::addModeGroup)
+AUTHOR_BLOCK(Engine::addRoleMapping)
+AUTHOR_BLOCK(Engine::addSkipGeneralMode)
+AUTHOR_BLOCK(Engine::removeSkipGeneralMode)
+AUTHOR_BLOCK(Engine::addShowRoleMode)
+AUTHOR_BLOCK(Engine::removeShowRoleMode)
+AUTHOR_BLOCK(Engine::addBanPackage)
+AUTHOR_BLOCK(Engine::setZhinangCard)
+AUTHOR_BLOCK(Engine::addResourceAlias)
+AUTHOR_BLOCK(Engine::setAudioType)
+AUTHOR_BLOCK(Engine::playAudioEffect)
+AUTHOR_BLOCK(Engine::playSystemAudioEffect)
+
+AUTHOR_OWNED_METHOD(QObject::setObjectName)
+AUTHOR_OWNED_METHOD(Package::insertRelatedSkills)
+AUTHOR_OWNED_METHOD(Package::insertConvertPairs)
+AUTHOR_OWNED_METHOD(Package::addSkills)
+AUTHOR_OWNED_METHOD(General::addSkill)
+AUTHOR_OWNED_METHOD(General::setHeadMaxHpAdjustedValue)
+AUTHOR_OWNED_METHOD(General::setDeputyMaxHpAdjustedValue)
+AUTHOR_OWNED_METHOD(General::setSubordinateKingdom)
+AUTHOR_OWNED_METHOD(General::setStartHp)
+AUTHOR_OWNED_METHOD(General::setStartHujia)
+AUTHOR_OWNED_METHOD(General::setGender)
+AUTHOR_OWNED_METHOD(General::addRelateSkill)
+AUTHOR_OWNED_METHOD(General::setAudioType)
+AUTHOR_OWNED_METHOD(General::setImage)
+AUTHOR_OWNED_METHOD(General::addCompanion)
+AUTHOR_OWNED_METHOD(Skill::setRelateToPlace)
+AUTHOR_OWNED_METHOD(Skill::setTargetTipRules)
+AUTHOR_OWNED_METHOD(Skill::addFamily)
+AUTHOR_OWNED_METHOD(Skill::initMediaSource)
+AUTHOR_OWNED_METHOD(Card::setId)
+AUTHOR_OWNED_METHOD(Card::setNumber)
+AUTHOR_OWNED_METHOD(Card::setSuit)
+AUTHOR_OWNED_METHOD(Card::setSkillName)
+AUTHOR_OWNED_METHOD(Card::setSkillInstanceId)
+AUTHOR_OWNED_METHOD(Card::setSourceSkill)
+AUTHOR_OWNED_METHOD(Card::setActivationSkill)
+AUTHOR_OWNED_METHOD(Card::addCharTag)
+AUTHOR_OWNED_METHOD(Card::setGift)
+AUTHOR_OWNED_METHOD(Card::setDamageCard)
+AUTHOR_OWNED_METHOD(Card::setSingleTargetCard)
+AUTHOR_OWNED_METHOD(Card::setMute)
+AUTHOR_OWNED_METHOD(Card::setCanRecast)
+AUTHOR_OWNED_METHOD(Card::addSubcard)
+AUTHOR_OWNED_METHOD(Card::addSubcards)
+AUTHOR_OWNED_METHOD(Card::clearSubcards)
+AUTHOR_OWNED_METHOD(WrappedCard::takeOver)
+AUTHOR_OWNED_METHOD(WrappedCard::copyEverythingFrom)
+AUTHOR_OWNED_METHOD(WrappedCard::setModified)
+
+%exception QObject::setParent {
+    if (AuthorLuaSandbox::isAuthorLuaCall(L)
+        && (!AuthorLuaSandbox::ownsDefinition(L, arg1) || !AuthorLuaSandbox::ownsDefinition(L, arg2))) {
+        lua_pushliteral(L, "Author Lua can only reparent objects it created");
+        SWIG_fail;
+    }
+    $action
+}
 
 // ----------------------------------------
 
@@ -187,6 +355,42 @@ public:
 %feature("new", "0") LuaOffensiveHorse;
 %feature("new", "0") LuaDefensiveHorse;
 %feature("new", "0") LuaTreasure;
+
+AUTHOR_TRACK_CTOR(General)
+AUTHOR_TRACK_CTOR(Package)
+AUTHOR_TRACK_CTOR(LuaScenario)
+AUTHOR_TRACK_CTOR(LuaTriggerSkill)
+AUTHOR_TRACK_CTOR(LuaTriggerSkillV2)
+AUTHOR_TRACK_CTOR(LuaScenarioRule)
+AUTHOR_TRACK_CTOR(LuaProhibitSkill)
+AUTHOR_TRACK_CTOR(LuaProhibitSkillV2)
+AUTHOR_TRACK_CTOR(LuaProhibitPindianSkill)
+AUTHOR_TRACK_CTOR(LuaDistanceSkill)
+AUTHOR_TRACK_CTOR(LuaDistanceSkillV2)
+AUTHOR_TRACK_CTOR(LuaMaxCardsSkill)
+AUTHOR_TRACK_CTOR(LuaMaxCardsSkillV2)
+AUTHOR_TRACK_CTOR(LuaTargetModSkill)
+AUTHOR_TRACK_CTOR(LuaTargetModSkillV2)
+AUTHOR_TRACK_CTOR(LuaInvaliditySkill)
+AUTHOR_TRACK_CTOR(LuaAttackRangeSkill)
+AUTHOR_TRACK_CTOR(LuaAttackRangeSkillV2)
+AUTHOR_TRACK_CTOR(LuaViewAsEquipSkill)
+AUTHOR_TRACK_CTOR(LuaCardLimitSkill)
+AUTHOR_TRACK_CTOR(LuaPreSelectionMetaSkill)
+AUTHOR_TRACK_CTOR(LuaAnytimeSkill)
+AUTHOR_TRACK_CTOR(LuaBattleArraySkill)
+AUTHOR_TRACK_CTOR(LuaViewAsSkillV2)
+AUTHOR_TRACK_CTOR(LuaViewAsSkill)
+AUTHOR_TRACK_CTOR(LuaFilterSkill)
+AUTHOR_TRACK_CTOR(LuaSkillCard)
+AUTHOR_TRACK_CTOR(LuaBasicCard)
+AUTHOR_TRACK_CTOR(LuaTrickCard)
+AUTHOR_TRACK_CTOR(LuaWeapon)
+AUTHOR_TRACK_CTOR(LuaArmor)
+AUTHOR_TRACK_CTOR(LuaHorse)
+AUTHOR_TRACK_CTOR(LuaOffensiveHorse)
+AUTHOR_TRACK_CTOR(LuaDefensiveHorse)
+AUTHOR_TRACK_CTOR(LuaTreasure)
 
 struct SkillDialogInfo {
     QString type;
@@ -274,6 +478,97 @@ enum SkillStateVisibility {
     SkillStatePrivate,
     SkillStatePublic
 };
+
+%{
+// Re-evaluate visibility per read. Never carry a viewer grant or a card
+// across an AI callback. Most hidden hands have no card flags at all.
+static QList<const Card *> qsgsKnownHandcards(const Player *player, const Player *viewer)
+{
+    QList<const Card *> known;
+    if (!viewer) return known;
+    const auto hand = player->getHandcards();
+    if (hand.isEmpty() || viewer->canSeeHandcard(player)) return hand;
+    QString flag;
+    for (const Card *card : hand) {
+        if (card->Card::getFlags().isEmpty()) continue;
+        if (card->hasFlag(QStringLiteral("visible"))) {
+            known.append(card);
+            continue;
+        }
+        if (flag.isNull())
+            flag = QStringLiteral("visible_") + viewer->objectName() + QLatin1Char('_') + player->objectName();
+        if (card->hasFlag(flag)) known.append(card);
+    }
+    return known;
+}
+// The public list query always returns a fresh array. The estimate query can
+// return two facts instead when the viewer has no cards to classify. Never
+// fetch the final count early when a view-as callback could change the hand.
+struct QsgsKnownCards {
+    QList<const Card *> cards;
+    QList<int> followingHiddenHands;
+    int hiddenHandSize = -1;
+    bool viewerDying = false;
+};
+
+static QsgsKnownCards qsgsKnownHandAndEquip(const Player *player, const Player *viewer,
+                                           bool summarizeEmpty)
+{
+    QsgsKnownCards result;
+    result.cards = qsgsKnownHandcards(player, viewer);
+    if (viewer && player->hasEquip()) result.cards.append(player->getEquips());
+    if (summarizeEmpty && viewer && result.cards.isEmpty()) {
+        result.hiddenHandSize = player->getHandcardNum();
+        result.viewerDying = viewer->hasFlag(QStringLiteral("Global_Dying"));
+    }
+    return result;
+}
+
+// Borrow this argument only while the wrapper is on the stack. Resolve each
+// player through the usual SWIG lifetime checks, never a saved native pointer.
+struct QsgsPlayerOrder {
+    lua_State *state;
+    int argument;
+};
+%}
+
+struct QsgsPlayerOrder;
+%typemap(in, checkfn = "lua_istable") QsgsPlayerOrder
+%{
+    $1 = {L, $input};
+%}
+
+struct QsgsKnownCards;
+%typemap(out) QsgsKnownCards
+%{
+{
+    if ($1.hiddenHandSize >= 0) {
+        lua_pushinteger(L, $1.hiddenHandSize);
+        lua_pushboolean(L, $1.viewerDying);
+        SWIG_arg += 2;
+        if (!$1.followingHiddenHands.isEmpty()) {
+            lua_createtable(L, $1.followingHiddenHands.size(), 0);
+            int index = 1;
+            for (int size : $1.followingHiddenHands) {
+                lua_pushinteger(L, size);
+                lua_rawseti(L, -2, index++);
+            }
+            SWIG_arg++;
+        }
+    } else {
+        // Same borrowed wrappers and nil filtering as CardList::at.
+        const QList<const Card *> &cards = $1.cards;
+        lua_createtable(L, cards.size(), 0);
+        int next = 1;
+        for (const Card *card : cards) {
+            SWIG_NewPointerObj(L, card, SWIGTYPE_p_Card, 0);
+            if (lua_isnil(L, -1)) lua_pop(L, 1);
+            else lua_rawseti(L, -2, next++);
+        }
+        SWIG_arg++;
+    }
+}
+%}
 
 struct EffectiveEquip;
 %typemap(out) QList<EffectiveEquip> Player::getEffectiveEquips
@@ -423,7 +718,6 @@ public:
 	QList<int> getJudgingAreaID() const;
 	void addDelayedTrick(const Card*trick);
 	void removeDelayedTrick(const Card*trick);
-	bool containsTrick(const char*trick_name) const;
 
 	virtual int getHandcardNum() const;
 	virtual void removeCard(int id, Place place);
@@ -479,6 +773,8 @@ public:
 	int getMark(const char*mark) const;
 	int getHujia() const;
 	QStringList getMarkNames() const;
+	QStringList getMarkNamesContaining(const char *part) const;
+	bool hasMarkWithPrefix(const char *prefix) const;
 
 	bool hasClub(const char *club_name) const;
 	bool hasClub() const;
@@ -665,6 +961,53 @@ static bool isNostalGeneral(const Player*p, const char*general_name);
 };
 
 %extend Player {
+    bool containsTrick(const char *trick_name) const {
+        // Opening rosters are mostly empty. Delay the UTF-8 conversion until
+        // there is a name to compare. Preserve the engine's exact spelling.
+        return !$self->getJudgingArea().isEmpty() && $self->containsTrick(trick_name);
+    }
+    QList<const Card *> knownHandcardsFor(const Player *viewer) const {
+        return qsgsKnownHandcards($self, viewer);
+    }
+    QsgsKnownCards knownHandAndEquipCardsFor(const Player *viewer) const {
+        return qsgsKnownHandAndEquip($self, viewer, false);
+    }
+    QsgsKnownCards knownHandAndEquipForEstimate(const Player *viewer) const {
+        return qsgsKnownHandAndEquip($self, viewer, true);
+    }
+    QsgsKnownCards knownHandAndEquipRun(const Player *viewer, QsgsPlayerOrder order, int index) const {
+        auto result = qsgsKnownHandAndEquip($self, viewer, true);
+        if (result.hiddenHandSize < 0 || index < 1) return result;
+        // Stop before the first possible view-as callback. Its effects must be
+        // observed before projecting ANY of the remaining players.
+        lua_State *state = order.state;
+        const size_t count = lua_rawlen(state, order.argument);
+        for (size_t i = static_cast<size_t>(index); i < count; ++i) {
+            lua_rawgeti(state, order.argument, i + 1);
+            void *ptr = nullptr;
+            const bool ok = lua_type(state, -1) == LUA_TUSERDATA
+                && SWIG_IsOK(SWIG_ConvertPtr(state, -1, &ptr, SWIGTYPE_p_Player, 0));
+            lua_pop(state, 1);
+            if (!ok || !ptr) break;
+            const auto *seat = static_cast<const Player *>(ptr);
+            if (seat->hasEquip() || !qsgsKnownHandcards(seat, viewer).isEmpty()) break;
+            result.followingHiddenHands.append(seat->getHandcardNum());
+        }
+        return result;
+    }
+    bool hasTagWithPrefix(const char *name) const {
+        const QString prefix = QString::fromUtf8(name);
+        const auto tags = $self->getAllTags();
+        const auto it = tags.lowerBound(prefix);
+        return it != tags.cend() && it.key().startsWith(prefix);
+    }
+    // A negative raw lookup excludes all living siblings, irrespective of
+    // whether the source itself is dead. Lua still checks status and validity.
+    bool anyLivingSiblingOwns(const char *baseName) const {
+        const auto living = $self->getAliveSiblings(true);
+        const auto owners = SkillOwnerIndex::forPlayers<SkillOwnerIndex::Roster::Living>($self->parent(), living);
+        return owners.byName.contains(QString::fromUtf8(baseName));
+    }
     SkillInstanceRef getSkillInstanceParentRef(const char *skillName, int instanceID) const {
         // Return a value snapshot, never a mutable pointer into the instance registry.
         const SkillInstance *instance = $self->findSkillInstance(skillName, instanceID);
@@ -1665,14 +2008,12 @@ SWIG_NewPointerObj(L, (void *)$1, SWIGTYPE_p_Card, 0);
 SWIG_arg++;
 %}
 
-%insert(runtime) %{
-#include "engine.h"
-#include "card-lifetime-manager.h"
-#include <cstring>
-
+// The C++ header section follows SWIG's generated type table.
+%wrapper %{
+extern "C++" {
 /* Card exposure policy is layered after SWIG's stock Lua helpers.  The
  * relation follows SWIG's resolved base metadata, never a class-name guess.
- * Non-Card types continue through the unmodified SWIG runtime functions. */
+ * Conversions between different types use SWIG's cast table. */
 static bool qsgsCardClass(const swig_lua_class *klass)
 {
     if (!klass)
@@ -1720,13 +2061,24 @@ static bool qsgsCardListExposure(swig_type_info *type)
     return false;
 }
 
-static Card *qsgsDynamicCard(void *pointer, swig_type_info *type)
+enum class QsgsPointerKind { Other, Card, QObject };
+
+static QsgsPointerKind qsgsPointerKind(swig_type_info *type)
+{
+    if (qsgsQObjectExposure(type))
+        return QsgsPointerKind::QObject;
+    if (qsgsCardExposure(type) && !qsgsCardListExposure(type))
+        return QsgsPointerKind::Card;
+    return QsgsPointerKind::Other;
+}
+
+static Card *qsgsDynamicCard(void *pointer, QsgsPointerKind kind)
 {
     if (!pointer)
         return nullptr;
-    if (qsgsCardExposure(type) && !qsgsCardListExposure(type))
+    if (kind == QsgsPointerKind::Card)
         return static_cast<Card *>(pointer);
-    if (qsgsQObjectExposure(type))
+    if (kind == QsgsPointerKind::QObject)
         return qobject_cast<Card *>(static_cast<QObject *>(pointer));
     return nullptr;
 }
@@ -1734,10 +2086,15 @@ static Card *qsgsDynamicCard(void *pointer, swig_type_info *type)
 static void qsgsCardNewPointerObj(lua_State *state, void *pointer,
                                   swig_type_info *type, int owner)
 {
-    Card *dynamicCard = qsgsCardListExposure(type)
-        ? nullptr : qsgsDynamicCard(pointer, type);
+    const bool authorConstructed = AuthorLuaSandbox::takePendingDefinition(pointer);
+    Card *dynamicCard = qsgsDynamicCard(pointer, qsgsPointerKind(type));
     if (!dynamicCard) {
         SWIG_Lua_NewPointerObj(state, pointer, type, owner);
+        if ((owner || authorConstructed) && AuthorLuaSandbox::isAuthorLuaCall(state)) {
+            QObject *object = nullptr;
+            SWIG_Lua_ConvertPtr(state, -1, reinterpret_cast<void **>(&object), SWIGTYPE_p_QObject, 0);
+            AuthorLuaSandbox::trackNewObject(state, object);
+        }
         return;
     }
     Card *card = dynamicCard;
@@ -1755,31 +2112,41 @@ static void qsgsCardNewPointerObj(lua_State *state, void *pointer,
     SWIG_Lua_NewPointerObj(state, pointer, type, 0);
     manager.retainWrapper(token);
     manager.bindWrapper(lua_touserdata(state, -1), token, owner != 0);
+    if ((owner || authorConstructed) && AuthorLuaSandbox::isAuthorLuaCall(state))
+        AuthorLuaSandbox::trackNewObject(state, card);
 }
 
 static int qsgsCardConvertPtr(lua_State *state, int index, void **pointer,
                               swig_type_info *type, int flags)
 {
-    const bool cardType = (qsgsCardExposure(type) && !qsgsCardListExposure(type))
-        || qsgsQObjectExposure(type);
-    const auto boundToken = lua_isuserdata(state, index)
-        ? globalCardLifetimeManager().wrapperBinding(lua_touserdata(state, index))
-        : std::shared_ptr<const CardLifetimeToken>();
+    const QsgsPointerKind kind = qsgsPointerKind(type);
+    const int argumentType = lua_type(state, index);
+    const bool fullUserdata = argumentType == LUA_TUSERDATA;
+    void *storage = fullUserdata || argumentType == LUA_TLIGHTUSERDATA
+        ? lua_touserdata(state, index) : nullptr;
+    // Bindings are only registered for Card and QObject exposures. An exact
+    // non-Card SWIG argument needs neither a lease lookup nor a base conversion.
+    if (type && kind == QsgsPointerKind::Other && flags == 0 && fullUserdata && storage
+        && lua_rawlen(state, index) == sizeof(swig_lua_userdata)) {
+        const auto *userdata = static_cast<const swig_lua_userdata *>(storage);
+        if (userdata->type == type) {
+            *pointer = userdata->ptr;
+            return SWIG_OK;
+        }
+    }
+    const auto boundToken = storage ? globalCardLifetimeManager().wrapperBinding(storage)
+                                    : std::shared_ptr<const CardLifetimeToken>();
     if (boundToken && !globalCardLifetimeManager().isLive(boundToken)) {
         *pointer = nullptr;
         return SWIG_ERROR;
     }
-    if (cardType && lua_islightuserdata(state, index)) {
+    if (kind != QsgsPointerKind::Other && argumentType == LUA_TLIGHTUSERDATA) {
         *pointer = nullptr;
         return SWIG_ERROR;
     }
     const int result = SWIG_Lua_ConvertPtr(state, index, pointer, type, flags);
-    if (SWIG_IsOK(result) && pointer && *pointer) {
-        Card *card = qsgsDynamicCard(*pointer, type);
-        if (!card)
-            return result;
-        if (!globalCardLifetimeManager().isLive(card)
-            || !card->lifetimeIsLive()) {
+    if (SWIG_IsOK(result) && kind != QsgsPointerKind::Other && pointer) {
+        if (Card *card = qsgsDynamicCard(*pointer, kind); card && !globalCardLifetimeManager().isLive(card)) {
             *pointer = nullptr;
             return SWIG_ERROR;
         }
@@ -1802,15 +2169,48 @@ static void *qsgsCardMustGetPtr(lua_State *state, int index,
     return pointer;
 }
 
-#undef SWIG_NewPointerObj
-#undef SWIG_ConvertPtr
-#undef SWIG_MustGetPtr
-#define SWIG_NewPointerObj(L, ptr, type, owner) \
-    qsgsCardNewPointerObj(L, (void *)(ptr), type, owner)
-#define SWIG_ConvertPtr(L, index, ptr, type, flags) \
-    qsgsCardConvertPtr(L, index, ptr, type, flags)
-#define SWIG_MustGetPtr(L, index, type, flags, argnum, fnname) \
-    qsgsCardMustGetPtr(L, index, type, flags, argnum, fnname)
+static int stageReturnedAuthorPackage(lua_State *state, int index)
+{
+    Package *package = nullptr;
+    if (!lua_isuserdata(state, index)
+        || !SWIG_IsOK(SWIG_Lua_ConvertPtr(state, index, reinterpret_cast<void **>(&package),
+                                         SWIGTYPE_p_Package, 0))
+        || !package || !AuthorLuaSandbox::ownsDefinition(state, package))
+        return luaL_error(state, "Author extension must return packages it created");
+    Sanguosha->addPackage(package);
+    return 0;
+}
+
+static int StageAuthorPackage(lua_State *state)
+{
+    if (!AuthorLuaSandbox::isAuthorLuaCall(state))
+        return luaL_error(state, "Author loader is inactive");
+    if (lua_isnil(state, 1))
+        return 0;
+    if (!lua_istable(state, 1))
+        return stageReturnedAuthorPackage(state, 1);
+    lua_pushliteral(state, "hidden");
+    lua_rawget(state, 1);
+    const bool hidden = lua_toboolean(state, -1);
+    lua_pop(state, 1);
+    if (hidden)
+        return 0;
+
+    const size_t count = lua_rawlen(state, 1);
+    if (!count) {
+        lua_pushliteral(state, "extension");
+        lua_rawget(state, 1);
+        return stageReturnedAuthorPackage(state, -1);
+    }
+    for (size_t i = 1; i <= count; ++i) {
+        lua_rawgeti(state, 1, i);
+        stageReturnedAuthorPackage(state, -1);
+        lua_pop(state, 1);
+    }
+    return 0;
+}
+
+} // extern "C++"
 %}
 
 %typemap(out) const Card *
@@ -2666,6 +3066,9 @@ public:
 	ServerPlayer*findPlayerBySkillName(const char*skill_name, bool include_lose = false) const;
 	ServerPlayer*findPlayerWithFlag(const char*flag, bool partial = false) const;
 	ServerPlayer*findPlayerWithMark(const char*mark) const;
+    bool hasAlivePlayerMark(const char *mark) const;
+    ServerPlayer *firstRawSkillHolder(const char *skillName) const;
+    ServerPlayer *firstValidSkillHolder(const char *skillName, bool allInActionOrder = false) const;
 	ServerPlayer*findPlayerByObjectName(const char*objectName, bool include_dead = false) const;
 	QList<ServerPlayer*> findPlayersBySkillName(const char*skill_name) const;
 	void installEquip(ServerPlayer*player, const char*equip_name);
@@ -2673,6 +3076,7 @@ public:
     void transformDeputyGeneral(ServerPlayer *player, const QString &name = QString(), bool show = true);
 	void changeHero(ServerPlayer*player, const char*new_general, bool full_state, bool invokeStart = true, bool isSecondaryHero = false, bool sendLog = true, int start_hp = 0);
 	void swapSeat(ServerPlayer*a, ServerPlayer*b);
+	void askForNonLordSeatOrder(ServerPlayer *player, const char *reason, const char *prompt);
 	lua_State*getLuaState() const;
 	void setFixedDistance(Player*from, const Player*to, int distance);
 	void removeFixedDistance(Player*from, const Player*to, int distance);
@@ -2898,6 +3302,26 @@ public:
 };
 
 %extend Room {
+    int aliveSeatCountBetween(int from, int to) const {
+        return RoomRoster::seatCountBetween($self->getAlivePlayers(), from, to);
+    }
+    QStringList aliveNamesBetweenSeats(int from, int to) const {
+        return RoomRoster::namesBetweenSeats($self->getAlivePlayers(), from, to);
+    }
+    // GameStart runs once per seat. Intervening callbacks can change any HP.
+    void syncPlayerHpTags(const char *tagName) {
+        const QString key = QString::fromUtf8(tagName);
+        const auto seats = $self->getAllPlayers(true);
+        for (ServerPlayer *seat : seats) {
+            const int hp = seat->getHp();
+            const auto previous = seat->getTag(key);
+            if (previous.userType() != QMetaType::Int || previous.toInt() != hp)
+                seat->setTag(key, hp);
+        }
+    }
+    bool hasPlayerTag(const char *tagName) const {
+        return Player::hasTagInSeats($self->getAllPlayers(), QString::fromUtf8(tagName));
+    }
 	ServerPlayer*nextPlayer() const{
 		return $self->getCurrent()->getNextGamePlayer();
 	}
@@ -3006,6 +3430,18 @@ SWIG_arg++;
 %{
 globalCardLifetimeManager().recordFactoryClone($1);
 SWIG_NewPointerObj(L, (void *)$1, SWIGTYPE_p_LuaTreasure, SWIG_POINTER_OWN);
+SWIG_arg++;
+%}
+
+// Access to callback fields from Lua cannot export trusted closures into an
+// author environment. Native dispatch still uses LuaCallbackRef directly.
+%typemap(out) LuaFunction
+%{
+if (AuthorLuaSandbox::isAuthorLuaCall(L)
+    && ($1.authorEntryId().isEmpty() || $1.authorEntryId() != AuthorLuaSandbox::currentEntryId(L)))
+    lua_pushnil(L);
+else
+    $1.push(L);
 SWIG_arg++;
 %}
 

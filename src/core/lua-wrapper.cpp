@@ -1,3 +1,5 @@
+#include "author-skill-faults.h"
+#include "author-lua-sandbox.h"
 #include "lua-wrapper.h"
 #include "room.h"
 #include "room-runtime.h"
@@ -30,9 +32,7 @@ LuaTriggerSkill::LuaTriggerSkill(const QString &name, Frequency frequency, const
 
 int LuaTriggerSkill::getPriority(TriggerEvent triggerEvent) const
 {
-    if (priority_table.keys().contains(triggerEvent))
-        return priority_table[triggerEvent];
-    return priority;//TriggerSkill::getPriority(triggerEvent);
+    return priority_table.value(triggerEvent, priority);
 }
 
 SkillDialogInfo LuaTriggerSkill::getDialogInfo() const
@@ -63,9 +63,7 @@ SkillDialogInfo LuaTriggerSkillV2::getDialogInfo() const
 
 int LuaTriggerSkillV2::getPriority(TriggerEvent triggerEvent) const
 {
-    if (priority_table.keys().contains(triggerEvent))
-        return priority_table[triggerEvent];
-    return priority;
+    return priority_table.value(triggerEvent, priority);
 }
 
 bool LuaTriggerSkillV2::collectTriggerContexts(TriggerEvent event, Room *room, ServerPlayer *player,
@@ -357,15 +355,18 @@ void LuaBattleArraySkill::summonFriends(ServerPlayer *player) const
     lua_State *L = on_summon.state();
     if (!L)
         return;
-    on_summon.push(L);
+    const AuthorSkillFaults::Callback callback(L, on_summon, this);
+    if (!callback.push())
+        return;
     lua_pushlightuserdata(L, player);
     LuaRuntime *runtime = LuaRuntime::fromState(L);
     if (runtime == nullptr)
         return;
-    int result = LuaRuntime::protectedCall(L, 1, 0, 0);
+    const int result = callback.call(1, 0);
     if (result != 0) {
-        qWarning("LuaBattleArraySkill::summonFriends error: %s",
-                 qUtf8Printable(luaErrorWithTraceback(L)));
+        if (!callback.isAuthor())
+            qWarning("LuaBattleArraySkill::summonFriends error: %s",
+                     qUtf8Printable(luaErrorWithTraceback(L)));
         lua_pop(L, 1);
     }
 }
@@ -377,21 +378,37 @@ LuaSkillCard::LuaSkillCard(const QString &name, const QString &skillName)
 {
 	if(name.isEmpty()) return;
 	setObjectName(name);
-	EngineRuntimeContext *context = Sanguosha ? Sanguosha->currentRoomContext() : nullptr;
-	RoomRuntime *runtime = context ? context->roomRuntime() : nullptr;
-	if (runtime)
-		runtime->registerLuaSkillCard(name, this);
-	else
-		LuaSkillCards.insert(name, this);
 	if (skillName.isEmpty())
 		m_skillName = name.toLower().remove("card");
 	else
 		m_skillName = skillName;
+    if (!AuthorLuaSandbox::stageSkillCard(this))
+        registerPrototype();
+}
+
+void LuaSkillCard::registerPrototype()
+{
+    EngineRuntimeContext *context = Sanguosha ? Sanguosha->currentRoomContext() : nullptr;
+    RoomRuntime *runtime = context ? context->roomRuntime() : nullptr;
+    if (runtime)
+        runtime->registerLuaSkillCard(objectName(), this);
+    else
+        LuaSkillCards.insert(objectName(), this);
+}
+
+bool LuaSkillCard::hasLocalPrototype(const QString &name)
+{
+    EngineRuntimeContext *context = Sanguosha ? Sanguosha->currentRoomContext() : nullptr;
+    RoomRuntime *runtime = context ? context->roomRuntime() : nullptr;
+    return runtime ? runtime->luaSkillCard(name) != nullptr : LuaSkillCards.contains(name);
 }
 
 LuaSkillCard *LuaSkillCard::clone() const
 {
     LuaSkillCard *new_card = new LuaSkillCard("", "");
+    const QString authorEntry = AuthorSkillFaults::definitionEntry(this);
+    if (!authorEntry.isEmpty())
+        AuthorSkillFaults::markDefinition(new_card, authorEntry);
 
     new_card->setObjectName(objectName());
     new_card->setSkillName(m_skillName);
@@ -461,7 +478,7 @@ LuaSkillCard *LuaSkillCard::Parse(const QString &str)
         else
             c = lookupLuaSkillCardPrototype(QLatin1Char('#') + name);
     }
-    if (c == nullptr) return nullptr;
+    if (c == nullptr || AuthorSkillFaults::isSkillDisabled(c)) return nullptr;
 
     LuaSkillCard *new_card = c->clone();
 
@@ -518,6 +535,9 @@ LuaBasicCard *LuaBasicCard::clone(Card::Suit suit, int number) const
     if (suit == Card::SuitToBeDecided) suit = getSuit();
     if (number == -1) number = getNumber();
     LuaBasicCard *new_card = new LuaBasicCard(suit, number, objectName(), class_name, subtype);
+    const QString authorEntry = AuthorSkillFaults::definitionEntry(this);
+    if (!authorEntry.isEmpty())
+        AuthorSkillFaults::markDefinition(new_card, authorEntry);
 
     new_card->target_fixed = target_fixed;
     new_card->can_recast = can_recast;
@@ -552,6 +572,9 @@ LuaTrickCard *LuaTrickCard::clone(Card::Suit suit, int number) const
     if (suit == Card::SuitToBeDecided) suit = getSuit();
     if (number == -1) number = getNumber();
     LuaTrickCard *new_card = new LuaTrickCard(suit, number, objectName(), class_name, subtype);
+    const QString authorEntry = AuthorSkillFaults::definitionEntry(this);
+    if (!authorEntry.isEmpty())
+        AuthorSkillFaults::markDefinition(new_card, authorEntry);
     new_card->subclass = subclass;
 
     new_card->target_fixed = target_fixed;
@@ -587,6 +610,9 @@ LuaWeapon *LuaWeapon::clone(Card::Suit suit, int number) const
     if (suit == Card::SuitToBeDecided) suit = getSuit();
     if (number == -1) number = getNumber();
     LuaWeapon *new_card = new LuaWeapon(suit, number, getRange(), objectName(), class_name);
+    const QString authorEntry = AuthorSkillFaults::definitionEntry(this);
+    if (!authorEntry.isEmpty())
+        AuthorSkillFaults::markDefinition(new_card, authorEntry);
 
     new_card->filter = filter;
     new_card->feasible = feasible;
@@ -612,6 +638,9 @@ LuaArmor *LuaArmor::clone(Card::Suit suit, int number) const
     if (suit == Card::SuitToBeDecided) suit = getSuit();
     if (number == -1) number = getNumber();
     LuaArmor *new_card = new LuaArmor(suit, number, objectName(), class_name);
+    const QString authorEntry = AuthorSkillFaults::definitionEntry(this);
+    if (!authorEntry.isEmpty())
+        AuthorSkillFaults::markDefinition(new_card, authorEntry);
 
     new_card->filter = filter;
     new_card->feasible = feasible;
@@ -637,6 +666,9 @@ LuaHorse *LuaHorse::clone(Card::Suit suit, int number) const
     if (suit == Card::SuitToBeDecided) suit = getSuit();
     if (number == -1) number = getNumber();
     LuaHorse *new_card = new LuaHorse(suit, number, getCorrect(), objectName(), class_name);
+    const QString authorEntry = AuthorSkillFaults::definitionEntry(this);
+    if (!authorEntry.isEmpty())
+        AuthorSkillFaults::markDefinition(new_card, authorEntry);
 
     new_card->filter = filter;
     new_card->feasible = feasible;
@@ -663,6 +695,9 @@ LuaOffensiveHorse *LuaOffensiveHorse::clone(Card::Suit suit, int number) const
     if (suit == Card::SuitToBeDecided) suit = getSuit();
     if (number == -1) number = getNumber();
     LuaOffensiveHorse *new_card = new LuaOffensiveHorse(suit, number, getCorrect(), objectName(), class_name);
+    const QString authorEntry = AuthorSkillFaults::definitionEntry(this);
+    if (!authorEntry.isEmpty())
+        AuthorSkillFaults::markDefinition(new_card, authorEntry);
 
     new_card->filter = filter;
     new_card->feasible = feasible;
@@ -690,6 +725,9 @@ LuaDefensiveHorse *LuaDefensiveHorse::clone(Card::Suit suit, int number) const
     if (suit == Card::SuitToBeDecided) suit = getSuit();
     if (number == -1) number = getNumber();
     LuaDefensiveHorse *new_card = new LuaDefensiveHorse(suit, number, getCorrect(), objectName(), class_name);
+    const QString authorEntry = AuthorSkillFaults::definitionEntry(this);
+    if (!authorEntry.isEmpty())
+        AuthorSkillFaults::markDefinition(new_card, authorEntry);
 
     new_card->filter = filter;
     new_card->feasible = feasible;
@@ -717,6 +755,9 @@ LuaTreasure *LuaTreasure::clone(Card::Suit suit, int number) const
     if (suit == Card::SuitToBeDecided) suit = getSuit();
     if (number == -1) number = getNumber();
     LuaTreasure *new_card = new LuaTreasure(suit, number, objectName(), class_name);
+    const QString authorEntry = AuthorSkillFaults::definitionEntry(this);
+    if (!authorEntry.isEmpty())
+        AuthorSkillFaults::markDefinition(new_card, authorEntry);
 
     new_card->filter = filter;
     new_card->feasible = feasible;

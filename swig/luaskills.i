@@ -108,6 +108,7 @@ public:
 %nodefaultctor EquipSkillV2;
 class EquipSkillV2 : public TriggerSkillV2 {};
 %feature("new", "0") LuaEquipSkillV2;
+AUTHOR_TRACK_CTOR(LuaEquipSkillV2)
 class LuaEquipSkillV2 : public EquipSkillV2 {
 public:
     LuaEquipSkillV2(const char *name, const char *equipment, const char *equipmentType, Frequency frequency);
@@ -880,6 +881,7 @@ public:
 
 %{
 
+#include "author-skill-faults.h"
 #include "lua-wrapper.h"
 #include "clientplayer.h"
 #include "gamerule.h"
@@ -968,14 +970,30 @@ bool tryLuaGameModeGetWinner(Room *room, ServerPlayer *victim, QString *winner)
 	return true;
 }
 
+static void luaRoomCallbackError(lua_State *L, const AuthorSkillFaults::Callback &callback, Room *room)
+{
+	if (callback.isAuthor() || !room) {
+		callback.discardError();
+		return;
+	}
+	const QString message = QString::fromUtf8(lua_tostring(L, -1));
+	lua_pop(L, 1);
+	room->output(message);
+}
+
 bool LuaTriggerSkill::triggerable(ServerPlayer *target, Room *room, TriggerEvent event, ServerPlayer *owner, QVariant data) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (can_trigger == 0)
 		return TriggerSkill::triggerable(target, room, event, owner, data);
 
 	lua_State*L = room->getLuaState();
 
-	can_trigger.push(L);
+	const AuthorSkillFaults::Callback callback(L, can_trigger, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTriggerSkill, 0);
 	SWIG_NewPointerObj(L, target, SWIGTYPE_p_ServerPlayer, 0);
 	SWIG_NewPointerObj(L, room, SWIGTYPE_p_Room, 0);
@@ -983,10 +1001,8 @@ bool LuaTriggerSkill::triggerable(ServerPlayer *target, Room *room, TriggerEvent
 	SWIG_NewPointerObj(L, owner, SWIGTYPE_p_ServerPlayer, 0);
 	SWIG_NewPointerObj(L, &data, SWIGTYPE_p_QVariant, 0);
 
-	if (LuaRuntime::protectedCall(L, 6, 1, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		room->output(error_msg);
+	if (callback.call(6, 1)!=0) {
+		luaRoomCallbackError(L, callback, room);
 		return false;
 	}
 
@@ -997,22 +1013,25 @@ bool LuaTriggerSkill::triggerable(ServerPlayer *target, Room *room, TriggerEvent
 
 bool LuaTriggerSkill::canWake(TriggerEvent event, ServerPlayer *player, QVariant &data, Room *room) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (can_wake == 0)
 		return TriggerSkill::canWake(event, player, data, room);
 
 	lua_State*L = room->getLuaState();
 
-	can_wake.push(L);
+	const AuthorSkillFaults::Callback callback(L, can_wake, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTriggerSkill, 0);
 	lua_pushinteger(L, event);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
 	SWIG_NewPointerObj(L, &data, SWIGTYPE_p_QVariant, 0);
 	SWIG_NewPointerObj(L, room, SWIGTYPE_p_Room, 0);
 
-	if (LuaRuntime::protectedCall(L, 5, 1, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		room->output(error_msg);
+	if (callback.call(5, 1)!=0) {
+		luaRoomCallbackError(L, callback, room);
 		return false;
 	}
 
@@ -1023,22 +1042,25 @@ bool LuaTriggerSkill::canWake(TriggerEvent event, ServerPlayer *player, QVariant
 
 bool LuaTriggerSkill::trigger(TriggerEvent event, Room *room, ServerPlayer *player, QVariant &data) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (on_trigger == 0)
 		return false;
 
 	lua_State*L = room->getLuaState();
 
-	on_trigger.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_trigger, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTriggerSkill, 0);
 	lua_pushinteger(L, event);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
 	SWIG_NewPointerObj(L, &data, SWIGTYPE_p_QVariant, 0);
 	SWIG_NewPointerObj(L, room, SWIGTYPE_p_Room, 0);
 
-	if (LuaRuntime::protectedCall(L, 5, 1, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		room->output(error_msg);
+	if (callback.call(5, 1)!=0) {
+		luaRoomCallbackError(L, callback, room);
 		return false;
 	}
 
@@ -1047,24 +1069,28 @@ bool LuaTriggerSkill::trigger(TriggerEvent event, Room *room, ServerPlayer *play
 	return result;
 }
 
-static SkillInstanceRef luaSkillUsageRef(lua_State *L, const LuaFunction &callback, void *self,
+template <typename LuaSkill>
+static SkillInstanceRef luaSkillUsageRef(lua_State *L, const LuaFunction &ref, const LuaSkill *self,
 	                                    swig_type_info *selfType,
 	                                    const SkillContext &ctx, const char *owner)
 {
-	callback.push(L);
-	SWIG_NewPointerObj(L, self, selfType, 0);
+	const AuthorSkillFaults::Callback callback(L, ref, self);
+	if (!callback.push())
+		return SkillInstanceRef();
+	SWIG_NewPointerObj(L, const_cast<LuaSkill *>(self), selfType, 0);
 	SWIG_NewPointerObj(L, const_cast<SkillContext *>(&ctx), SWIGTYPE_p_SkillContext, 0);
-	if (LuaRuntime::protectedCall(L, 2, 1, 0) != 0) {
-		qWarning("%s::get_usage_ref error: %s", owner, lua_tostring(L, -1));
+	if (callback.call(2, 1) != 0) {
+		if (!callback.isAuthor())
+			qWarning("%s::get_usage_ref error: %s", owner, lua_tostring(L, -1));
 		lua_pop(L, 1);
 		return SkillInstanceRef();
 	}
 
-	void *ref = nullptr;
-	const int converted = SWIG_ConvertPtr(L, -1, &ref, SWIGTYPE_p_SkillInstanceRef, 0);
+	void *usageRefPtr = nullptr;
+	const int converted = SWIG_ConvertPtr(L, -1, &usageRefPtr, SWIGTYPE_p_SkillInstanceRef, 0);
 	SkillInstanceRef result;
-	if (SWIG_IsOK(converted) && ref)
-		result = *static_cast<SkillInstanceRef *>(ref);
+	if (SWIG_IsOK(converted) && usageRefPtr)
+		result = *static_cast<SkillInstanceRef *>(usageRefPtr);
 	else
 		qWarning("%s::get_usage_ref must return SkillInstanceRef", owner);
 	lua_pop(L, 1);
@@ -1093,9 +1119,12 @@ Skill::LimitScope LuaTriggerSkillV2::getLimitScope() const
 
 SkillInstanceRef LuaTriggerSkillV2::getUsageRef(const SkillContext &ctx) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return SkillInstanceRef();
+
 	if (!get_usage_ref) return TriggerSkillV2::getUsageRef(ctx);
 	return luaSkillUsageRef(LuaRuntime::currentState(), get_usage_ref,
-		const_cast<LuaTriggerSkillV2 *>(this), SWIGTYPE_p_LuaTriggerSkillV2,
+		this, SWIGTYPE_p_LuaTriggerSkillV2,
 		ctx, "LuaTriggerSkillV2");
 }
 
@@ -1106,6 +1135,9 @@ int LuaTriggerSkillV2::getMaxUsageLimit(const SkillContext &) const
 
 bool LuaTriggerSkillV2::cost(TriggerEvent triggerEvent, Room *room, ServerPlayer *player, SkillContext &ctx) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (on_cost == 0)
 		return TriggerSkillV2::cost(triggerEvent, room, player, ctx);
 	try {
@@ -1113,7 +1145,9 @@ bool LuaTriggerSkillV2::cost(TriggerEvent triggerEvent, Room *room, ServerPlayer
 
 		int e = static_cast<int>(triggerEvent);
 
-		on_cost.push(L);
+		const AuthorSkillFaults::Callback callback(L, on_cost, this);
+		if (!callback.push())
+			return false;
 
 		LuaTriggerSkillV2 *self = const_cast<LuaTriggerSkillV2 *>(this);
 		SWIG_NewPointerObj(L, self, SWIGTYPE_p_LuaTriggerSkillV2, 0);
@@ -1126,12 +1160,10 @@ bool LuaTriggerSkillV2::cost(TriggerEvent triggerEvent, Room *room, ServerPlayer
 
 		SWIG_NewPointerObj(L, &ctx, SWIGTYPE_p_SkillContext, 0);
 
-		int error = LuaRuntime::protectedCall(L, 5, 1, 0);
+		int error = callback.call(5, 1);
 		if (error) {
-			const char *error_msg = lua_tostring(L, -1);
-			lua_pop(L, 1);
-			room->output(error_msg);
-			return true;
+			luaRoomCallbackError(L, callback, room);
+			return !callback.isAuthor();
 		} else {
 			bool result = lua_toboolean(L, -1);
 			lua_pop(L, 1);
@@ -1147,6 +1179,9 @@ bool LuaTriggerSkillV2::cost(TriggerEvent triggerEvent, Room *room, ServerPlayer
 
 bool LuaTriggerSkillV2::pay(TriggerEvent triggerEvent, Room *room, ServerPlayer *player, SkillContext &ctx) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (on_pay == 0)
 		return TriggerSkillV2::pay(triggerEvent, room, player, ctx);
 	try {
@@ -1154,7 +1189,9 @@ bool LuaTriggerSkillV2::pay(TriggerEvent triggerEvent, Room *room, ServerPlayer 
 
 		int e = static_cast<int>(triggerEvent);
 
-		on_pay.push(L);
+		const AuthorSkillFaults::Callback callback(L, on_pay, this);
+		if (!callback.push())
+			return false;
 
 		LuaTriggerSkillV2 *self = const_cast<LuaTriggerSkillV2 *>(this);
 		SWIG_NewPointerObj(L, self, SWIGTYPE_p_LuaTriggerSkillV2, 0);
@@ -1167,11 +1204,9 @@ bool LuaTriggerSkillV2::pay(TriggerEvent triggerEvent, Room *room, ServerPlayer 
 
 		SWIG_NewPointerObj(L, &ctx, SWIGTYPE_p_SkillContext, 0);
 
-		int error = LuaRuntime::protectedCall(L, 5, 1, 0);
+		int error = callback.call(5, 1);
 		if (error) {
-			const char *error_msg = lua_tostring(L, -1);
-			lua_pop(L, 1);
-			room->output(error_msg);
+			luaRoomCallbackError(L, callback, room);
 			return false;
 		} else {
 			bool result = lua_toboolean(L, -1);
@@ -1188,6 +1223,9 @@ bool LuaTriggerSkillV2::pay(TriggerEvent triggerEvent, Room *room, ServerPlayer 
 
 bool LuaTriggerSkillV2::effect(TriggerEvent triggerEvent, Room *room, ServerPlayer *player, SkillContext &ctx) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (on_effect == 0)
 		return TriggerSkillV2::effect(triggerEvent, room, player, ctx);
 
@@ -1196,7 +1234,9 @@ bool LuaTriggerSkillV2::effect(TriggerEvent triggerEvent, Room *room, ServerPlay
 
 		int e = static_cast<int>(triggerEvent);
 
-		on_effect.push(L);
+		const AuthorSkillFaults::Callback callback(L, on_effect, this);
+		if (!callback.push())
+			return false;
 
 		LuaTriggerSkillV2 *self = const_cast<LuaTriggerSkillV2 *>(this);
 		SWIG_NewPointerObj(L, self, SWIGTYPE_p_LuaTriggerSkillV2, 0);
@@ -1209,11 +1249,9 @@ bool LuaTriggerSkillV2::effect(TriggerEvent triggerEvent, Room *room, ServerPlay
 
 		SWIG_NewPointerObj(L, &ctx, SWIGTYPE_p_SkillContext, 0);
 
-		int error = LuaRuntime::protectedCall(L, 5, 1, 0);
+		int error = callback.call(5, 1);
 		if (error) {
-			const char *error_msg = lua_tostring(L, -1);
-			lua_pop(L, 1);
-			room->output(error_msg);
+			luaRoomCallbackError(L, callback, room);
 			return false;
 		} else {
 			bool result = lua_toboolean(L, -1);
@@ -1230,6 +1268,9 @@ bool LuaTriggerSkillV2::effect(TriggerEvent triggerEvent, Room *room, ServerPlay
 
 bool LuaTriggerSkillV2::effectTarget(TriggerEvent triggerEvent, Room *room, ServerPlayer *player, SkillContext &ctx, ServerPlayer *target) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (on_effect_target == 0)
 		return TriggerSkillV2::effectTarget(triggerEvent, room, player, ctx, target);
 
@@ -1238,7 +1279,9 @@ bool LuaTriggerSkillV2::effectTarget(TriggerEvent triggerEvent, Room *room, Serv
 
 		int e = static_cast<int>(triggerEvent);
 
-		on_effect_target.push(L);
+		const AuthorSkillFaults::Callback callback(L, on_effect_target, this);
+		if (!callback.push())
+			return false;
 
 		LuaTriggerSkillV2 *self = const_cast<LuaTriggerSkillV2 *>(this);
 		SWIG_NewPointerObj(L, self, SWIGTYPE_p_LuaTriggerSkillV2, 0);
@@ -1253,11 +1296,9 @@ bool LuaTriggerSkillV2::effectTarget(TriggerEvent triggerEvent, Room *room, Serv
 
 		SWIG_NewPointerObj(L, target, SWIGTYPE_p_ServerPlayer, 0);
 
-		int error = LuaRuntime::protectedCall(L, 6, 1, 0);
+		int error = callback.call(6, 1);
 		if (error) {
-			const char *error_msg = lua_tostring(L, -1);
-			lua_pop(L, 1);
-			room->output(error_msg);
+			luaRoomCallbackError(L, callback, room);
 			return false;
 		} else {
 			bool result = lua_toboolean(L, -1);
@@ -1275,11 +1316,16 @@ bool LuaTriggerSkillV2::effectTarget(TriggerEvent triggerEvent, Room *room, Serv
 void LuaEquipSkillV2::onTurnBroken(const char *function_name, TriggerEvent triggerEvent, Room *room,
                                     ServerPlayer *player, SkillContext &ctx) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_turn_broken == 0) return;
 
 	lua_State *L = room->getLuaState();
 
-	on_turn_broken.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_turn_broken, this);
+	if (!callback.push())
+		return;
 
 	LuaEquipSkillV2 *self = const_cast<LuaEquipSkillV2 *>(this);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_LuaEquipSkillV2, 0);
@@ -1294,19 +1340,23 @@ void LuaEquipSkillV2::onTurnBroken(const char *function_name, TriggerEvent trigg
 
 	SWIG_NewPointerObj(L, &ctx, SWIGTYPE_p_SkillContext, 0);
 
-	if (LuaRuntime::protectedCall(L, 6, 0, 0)) {
-        room->output(QString::fromUtf8(lua_tostring(L, -1)));
-        lua_pop(L, 1);
+	if (callback.call(6, 0)) {
+        luaRoomCallbackError(L, callback, room);
     }
 }
 
 void LuaEquipSkillV2::record(TriggerEvent triggerEvent, Room *room, ServerPlayer *player, SkillContext &ctx) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_record == 0) return;
 
 	lua_State *L = room->getLuaState();
 
-	on_record.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_record, this);
+	if (!callback.push())
+		return;
 
 	LuaEquipSkillV2 *self = const_cast<LuaEquipSkillV2 *>(this);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_LuaEquipSkillV2, 0);
@@ -1319,31 +1369,34 @@ void LuaEquipSkillV2::record(TriggerEvent triggerEvent, Room *room, ServerPlayer
 
 	SWIG_NewPointerObj(L, &ctx, SWIGTYPE_p_SkillContext, 0);
 
-	if (LuaRuntime::protectedCall(L, 5, 0, 0)) {
-        room->output(QString::fromUtf8(lua_tostring(L, -1)));
-        lua_pop(L, 1);
+	if (callback.call(5, 0)) {
+        luaRoomCallbackError(L, callback, room);
     }
 }
 
 // The equipment callbacks enter the same V2 lifecycle; Lua errors fail closed.
-static bool luaEquipV2Callback(const LuaEquipSkillV2 *self, const LuaFunction &callback,
+static bool luaEquipV2Callback(const LuaEquipSkillV2 *self, const LuaFunction &ref,
                                const char *name, TriggerEvent event, Room *room,
                                ServerPlayer *player, SkillContext &ctx, bool fallback,
                                ServerPlayer *target = nullptr, bool withTarget = false)
 {
-    if (!callback) return fallback;
+    if (AuthorSkillFaults::isSkillDisabled(self))
+        return false;
+
+    if (!ref) return fallback;
     try {
         lua_State *L = room->getLuaState();
-        callback.push(L);
+        const AuthorSkillFaults::Callback callback(L, ref, self);
+        if (!callback.push())
+            return false;
         SWIG_NewPointerObj(L, const_cast<LuaEquipSkillV2 *>(self), SWIGTYPE_p_LuaEquipSkillV2, 0);
         lua_pushinteger(L, event);
         SWIG_NewPointerObj(L, room, SWIGTYPE_p_Room, 0);
         SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
         SWIG_NewPointerObj(L, &ctx, SWIGTYPE_p_SkillContext, 0);
         if (withTarget) SWIG_NewPointerObj(L, target, SWIGTYPE_p_ServerPlayer, 0);
-        if (LuaRuntime::protectedCall(L, withTarget ? 6 : 5, 1, 0)) {
-            room->output(QString::fromUtf8(lua_tostring(L, -1)));
-            lua_pop(L, 1);
+        if (callback.call(withTarget ? 6 : 5, 1)) {
+            luaRoomCallbackError(L, callback, room);
             return false;
         }
         const bool result = lua_toboolean(L, -1);
@@ -1381,11 +1434,16 @@ bool LuaEquipSkillV2::effectTarget(TriggerEvent event, Room *room, ServerPlayer 
 void LuaTriggerSkillV2::onTurnBroken(const char *function_name, TriggerEvent triggerEvent, Room *room,
                                     ServerPlayer *player, SkillContext &ctx) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_turn_broken == 0) return;
 
 	lua_State *L = room->getLuaState();
 
-	on_turn_broken.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_turn_broken, this);
+	if (!callback.push())
+		return;
 
 	LuaTriggerSkillV2 *self = const_cast<LuaTriggerSkillV2 *>(this);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_LuaTriggerSkillV2, 0);
@@ -1400,16 +1458,22 @@ void LuaTriggerSkillV2::onTurnBroken(const char *function_name, TriggerEvent tri
 
 	SWIG_NewPointerObj(L, &ctx, SWIGTYPE_p_SkillContext, 0);
 
-	LuaRuntime::protectedCall(L, 6, 0, 0);
+	if (callback.call(6, 0) != 0)
+		callback.discardError();
 }
 
 void LuaTriggerSkillV2::record(TriggerEvent triggerEvent, Room *room, ServerPlayer *player, SkillContext &ctx) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_record == 0) return;
 
 	lua_State *L = room->getLuaState();
 
-	on_record.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_record, this);
+	if (!callback.push())
+		return;
 
 	LuaTriggerSkillV2 *self = const_cast<LuaTriggerSkillV2 *>(this);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_LuaTriggerSkillV2, 0);
@@ -1422,7 +1486,8 @@ void LuaTriggerSkillV2::record(TriggerEvent triggerEvent, Room *room, ServerPlay
 
 	SWIG_NewPointerObj(L, &ctx, SWIGTYPE_p_SkillContext, 0);
 
-	LuaRuntime::protectedCall(L, 5, 0, 0);
+	if (callback.call(5, 0) != 0)
+		callback.discardError();
 }
 
 static QStringList splitLuaV2TriggerNames(const QString &names)
@@ -1453,6 +1518,8 @@ static TriggerList luaV2TriggerList(const LuaSkill *self, swig_type_info *selfTy
                                   QVariant &data, bool allowNullPlayer)
 {
 	TriggerList result;
+	if (AuthorSkillFaults::isSkillDisabled(self))
+		return result;
 	if (self->objectName() == QLatin1String("testoccupy"))
 		qWarning("V2NOMINATE testoccupy event=%d can_trigger=%d player=%s allowNull=%d",
 		         int(triggerEvent), self->can_trigger ? 1 : 0,
@@ -1461,7 +1528,9 @@ static TriggerList luaV2TriggerList(const LuaSkill *self, swig_type_info *selfTy
 
 	lua_State *L = room->getLuaState();
 
-	self->can_trigger.push(L);
+	const AuthorSkillFaults::Callback callback(L, self->can_trigger, self);
+	if (!callback.push())
+		return result;
 	SkillTriggerScope triggerScope(self);
 
 	SWIG_NewPointerObj(L, const_cast<LuaSkill *>(self), selfType, 0);
@@ -1474,13 +1543,14 @@ static TriggerList luaV2TriggerList(const LuaSkill *self, swig_type_info *selfTy
 
 	SWIG_NewPointerObj(L, &data, SWIGTYPE_p_QVariant, 0);
 
-	if (LuaRuntime::protectedCall(L, 5, 2, 0) != 0) {
+	if (callback.call(5, 2) != 0) {
 		lua_pop(L, 1);
 		return result;
 	}
 
-	// Check whether the first return value (L[-2]) is false.
-	if (lua_isboolean(L, -2) && !lua_toboolean(L, -2)) {
+	// Most seat notifications return no candidate. Lua pads a bare return
+	// with two nils. No owner or name conversion is needed in that case.
+	if ((lua_isnil(L, -2) && lua_isnil(L, -1)) || (lua_isboolean(L, -2) && !lua_toboolean(L, -2))) {
 		lua_pop(L, 2);
 		return result;
 	}
@@ -1523,11 +1593,10 @@ static TriggerList luaV2TriggerList(const LuaSkill *self, swig_type_info *selfTy
 
 	// Check whether the first return value (L[-2]) is the skill name string.
 	if (lua_isstring(L, -2)) {
-		QString names = QString::fromUtf8(lua_tostring(L, -2));
 		lua_pop(L, 2);
 
-		if (!names.isEmpty()) {
-			QStringList nameList = splitLuaV2TriggerNames(names);
+		if (!trigger_str.isEmpty()) {
+			QStringList nameList = splitLuaV2TriggerNames(trigger_str);
 			foreach (const QString &name, nameList) {
 				QString skillName = name.trimmed();
 				if (!skillName.isEmpty()) {
@@ -1555,99 +1624,134 @@ TriggerList LuaEquipSkillV2::triggerable(TriggerEvent event, Room *room, ServerP
 
 void LuaTriggerSkillV2::willInvoke(SkillContext &ctx) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (!on_willInvoke) return;
 
 	lua_State *L = LuaRuntime::currentState();
 
-	on_willInvoke.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_willInvoke, this);
+	if (!callback.push())
+		return;
 
 	LuaTriggerSkillV2 *self = const_cast<LuaTriggerSkillV2 *>(this);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_LuaTriggerSkillV2, 0);
 
 	SWIG_NewPointerObj(L, &ctx, SWIGTYPE_p_SkillContext, 0);
 
-	LuaRuntime::protectedCall(L, 2, 0, 0);
+	if (callback.call(2, 0) != 0)
+		callback.discardError();
 }
 
 void LuaTriggerSkillV2::targetConfirming(SkillContext &ctx) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (!on_targetConfirming) return;
 
 	lua_State *L = LuaRuntime::currentState();
 
-	on_targetConfirming.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_targetConfirming, this);
+	if (!callback.push())
+		return;
 
 	LuaTriggerSkillV2 *self = const_cast<LuaTriggerSkillV2 *>(this);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_LuaTriggerSkillV2, 0);
 
 	SWIG_NewPointerObj(L, &ctx, SWIGTYPE_p_SkillContext, 0);
 
-	LuaRuntime::protectedCall(L, 2, 0, 0);
+	if (callback.call(2, 0) != 0)
+		callback.discardError();
 }
 
 void LuaTriggerSkillV2::invoking(SkillContext &ctx) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (!on_invoking) return;
 
 	lua_State *L = LuaRuntime::currentState();
 
-	on_invoking.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_invoking, this);
+	if (!callback.push())
+		return;
 
 	LuaTriggerSkillV2 *self = const_cast<LuaTriggerSkillV2 *>(this);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_LuaTriggerSkillV2, 0);
 
 	SWIG_NewPointerObj(L, &ctx, SWIGTYPE_p_SkillContext, 0);
 
-	LuaRuntime::protectedCall(L, 2, 0, 0);
+	if (callback.call(2, 0) != 0)
+		callback.discardError();
 }
 
 void LuaTriggerSkillV2::effect(SkillContext &ctx) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (!on_effectContext) return;
 
 	lua_State *L = LuaRuntime::currentState();
 
-	on_effectContext.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_effectContext, this);
+	if (!callback.push())
+		return;
 
 	LuaTriggerSkillV2 *self = const_cast<LuaTriggerSkillV2 *>(this);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_LuaTriggerSkillV2, 0);
 
 	SWIG_NewPointerObj(L, &ctx, SWIGTYPE_p_SkillContext, 0);
 
-	LuaRuntime::protectedCall(L, 2, 0, 0);
+	if (callback.call(2, 0) != 0)
+		callback.discardError();
 }
 
 void LuaTriggerSkillV2::effectFinished(SkillContext &ctx) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (!on_effectFinished) return;
 
 	lua_State *L = LuaRuntime::currentState();
 
-	on_effectFinished.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_effectFinished, this);
+	if (!callback.push())
+		return;
 
 	LuaTriggerSkillV2 *self = const_cast<LuaTriggerSkillV2 *>(this);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_LuaTriggerSkillV2, 0);
 
 	SWIG_NewPointerObj(L, &ctx, SWIGTYPE_p_SkillContext, 0);
 
-	LuaRuntime::protectedCall(L, 2, 0, 0);
+	if (callback.call(2, 0) != 0)
+		callback.discardError();
 }
 
 bool LuaTriggerSkillV2::checkCustomUsage(const SkillContext &ctx) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (!check_custom_usage)
 		return TriggerSkillV2::checkCustomUsage(ctx);
 
 	lua_State *L = LuaRuntime::currentState();
 
-	check_custom_usage.push(L);
+	const AuthorSkillFaults::Callback callback(L, check_custom_usage, this);
+	if (!callback.push())
+		return false;
 
 	LuaTriggerSkillV2 *self = const_cast<LuaTriggerSkillV2 *>(this);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_LuaTriggerSkillV2, 0);
 
 	SWIG_NewPointerObj(L, &ctx, SWIGTYPE_p_SkillContext, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0) != 0) {
+	if (callback.call(2, 1) != 0) {
 		lua_pop(L, 1);
 		return false;
 	}
@@ -1659,40 +1763,56 @@ bool LuaTriggerSkillV2::checkCustomUsage(const SkillContext &ctx) const
 
 void LuaTriggerSkillV2::addUsage(const SkillContext &ctx) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (getLimitScope() != Limit_Custom || !on_add_usage) {
 		TriggerSkillV2::addUsage(ctx);
 		return;
 	}
 
 	lua_State *L = LuaRuntime::currentState();
-	on_add_usage.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_add_usage, this);
+	if (!callback.push())
+		return;
 
 	LuaTriggerSkillV2 *self = const_cast<LuaTriggerSkillV2 *>(this);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_LuaTriggerSkillV2, 0);
 	SWIG_NewPointerObj(L, &ctx, SWIGTYPE_p_SkillContext, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 0, 0) != 0)
+	if (callback.call(2, 0) != 0)
 		lua_pop(L, 1);
 }
 
 bool LuaTriggerSkillV2::trigger(TriggerEvent triggerEvent, Room *room, ServerPlayer *player, QVariant &data) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	return TriggerSkillV2::trigger(triggerEvent, room, player, data, NULL);
 }
 
 bool LuaTriggerSkillV2::trigger(TriggerEvent triggerEvent, Room *room, ServerPlayer *player, QVariant &data, ServerPlayer *owner) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	return TriggerSkillV2::trigger(triggerEvent, room, player, data, owner);
 }
 
 void LuaTriggerSkillV2::onShimingSuccess(Room *room, ServerPlayer *player, const SkillInstanceRef &ref) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_shiming_success == 0)
 		return;
 
 	lua_State *L = room->getLuaState();
 
-	on_shiming_success.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_shiming_success, this);
+	if (!callback.push())
+		return;
 
 	LuaTriggerSkillV2 *self = const_cast<LuaTriggerSkillV2 *>(this);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_LuaTriggerSkillV2, 0);
@@ -1703,22 +1823,25 @@ void LuaTriggerSkillV2::onShimingSuccess(Room *room, ServerPlayer *player, const
 
 	SWIG_NewPointerObj(L, new SkillInstanceRef(ref), SWIGTYPE_p_SkillInstanceRef, SWIG_POINTER_OWN);
 
-	int error = LuaRuntime::protectedCall(L, 4, 0, 0);
+	int error = callback.call(4, 0);
 	if (error) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		room->output(error_msg);
+		luaRoomCallbackError(L, callback, room);
 	}
 }
 
 void LuaTriggerSkillV2::onShimingFail(Room *room, ServerPlayer *player, const SkillInstanceRef &ref) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_shiming_fail == 0)
 		return;
 
 	lua_State *L = room->getLuaState();
 
-	on_shiming_fail.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_shiming_fail, this);
+	if (!callback.push())
+		return;
 
 	LuaTriggerSkillV2 *self = const_cast<LuaTriggerSkillV2 *>(this);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_LuaTriggerSkillV2, 0);
@@ -1729,29 +1852,30 @@ void LuaTriggerSkillV2::onShimingFail(Room *room, ServerPlayer *player, const Sk
 
 	SWIG_NewPointerObj(L, new SkillInstanceRef(ref), SWIGTYPE_p_SkillInstanceRef, SWIG_POINTER_OWN);
 
-	int error = LuaRuntime::protectedCall(L, 4, 0, 0);
+	int error = callback.call(4, 0);
 	if (error) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		room->output(error_msg);
+		luaRoomCallbackError(L, callback, room);
 	}
 }
 
 bool LuaScenarioRule::triggerable(const ServerPlayer *target) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (can_trigger == 0)
 		return ScenarioRule::triggerable(target);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	can_trigger.push(L);
+	const AuthorSkillFaults::Callback callback(L, can_trigger, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaScenarioRule, 0);
 	SWIG_NewPointerObj(L, target, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		target->getRoom()->output(error_msg);
+	if (callback.call(2, 1)!=0) {
+		luaRoomCallbackError(L, callback, target ? target->getRoom() : nullptr);
 		return false;
 	}
 
@@ -1762,22 +1886,25 @@ bool LuaScenarioRule::triggerable(const ServerPlayer *target) const
 
 bool LuaScenarioRule::trigger(TriggerEvent event, Room *room, ServerPlayer *player, QVariant &data) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (on_trigger == 0)
 		return false;
 
 	lua_State*L = room->getLuaState();
 
-	on_trigger.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_trigger, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaScenarioRule, 0);
 	lua_pushinteger(L, event);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
 	SWIG_NewPointerObj(L, &data, SWIGTYPE_p_QVariant, 0);
 	SWIG_NewPointerObj(L, room, SWIGTYPE_p_Room, 0);
 
-	if (LuaRuntime::protectedCall(L, 5, 1, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		room->output(error_msg);
+	if (callback.call(5, 1)!=0) {
+		luaRoomCallbackError(L, callback, room);
 		return false;
 	}
 
@@ -1792,8 +1919,12 @@ bool LuaScenarioRule::trigger(TriggerEvent event, Room *room, ServerPlayer *play
 #include <QThread>
 #include <QCoreApplication>
 
-static void Error(lua_State *L)
+static void Error(lua_State *L, const AuthorSkillFaults::Callback &callback)
 {
+	if (callback.isAuthor()) {
+		callback.discardError();
+		return;
+	}
 	const QString error_string = lua_tostring(L, -1);
 	lua_pop(L, 1);
 	qWarning("Lua script error: %s", error_string.toUtf8().constData());
@@ -1814,14 +1945,31 @@ Skill::Frequency LuaTriggerSkillV2::getFrequency(const Player *target) const
 	return Skill::getFrequency(target);
 }
 
+static void luaCorrectSkillError(lua_State *L, const AuthorSkillFaults::Callback &callback,
+                                 const char *callbackName)
+{
+	if (callback.isAuthor()) {
+		callback.discardError();
+		return;
+	}
+	const char *message = lua_tostring(L, -1);
+	qWarning("%s error: %s", callbackName, message ? message : "unknown Lua error");
+	lua_pop(L, 1);
+}
+
 bool LuaProhibitSkill::isProhibited(const Player *from, const Player *to, const Card *card, const QList<const Player *> &others) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (is_prohibited == 0)
 		return false;
 
 	lua_State*L = LuaRuntime::currentState();
 
-	is_prohibited.push(L);
+	const AuthorSkillFaults::Callback callback(L, is_prohibited, this);
+	if (!callback.push())
+		return false;
 
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaProhibitSkill, 0);
 	SWIG_NewPointerObj(L, from, SWIGTYPE_p_Player, 0);
@@ -1833,8 +1981,8 @@ bool LuaProhibitSkill::isProhibited(const Player *from, const Player *to, const 
 		lua_rawseti(L, -2, i + 1);
 	}
 
-	if (LuaRuntime::protectedCall(L, 5, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(5, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -1845,16 +1993,19 @@ bool LuaProhibitSkill::isProhibited(const Player *from, const Player *to, const 
 
 bool LuaProhibitSkillV2::isProhibited(const ProhibitSkillContext &context) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (is_prohibited == 0) return false;
 	lua_State *L = LuaRuntime::currentState();
-	is_prohibited.push(L);
+	const AuthorSkillFaults::Callback callback(L, is_prohibited, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaProhibitSkillV2, 0);
 	// Like CorrectSkillContext, this read-only query is borrowed for this callback.
 	SWIG_NewPointerObj(L, const_cast<ProhibitSkillContext *>(&context), SWIGTYPE_p_ProhibitSkillContext, 0);
-	if (LuaRuntime::protectedCall(L, 2, 1, 0) != 0) {
-		const char *message = lua_tostring(L, -1);
-		qWarning("LuaProhibitSkillV2::is_prohibited error: %s", message ? message : "unknown Lua error");
-		lua_pop(L, 1);
+	if (callback.call(2, 1) != 0) {
+		luaCorrectSkillError(L, callback, "LuaProhibitSkillV2::is_prohibited");
 		return false;
 	}
 	const bool result = lua_isboolean(L, -1) && lua_toboolean(L, -1);
@@ -1866,18 +2017,23 @@ bool LuaProhibitSkillV2::isProhibited(const ProhibitSkillContext &context) const
 
 bool LuaProhibitPindianSkill::isPindianProhibited(const Player *from, const Player *to) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (is_pindianprohibited == 0)
 		return false;
 
 	lua_State*L = LuaRuntime::currentState();
 
-	is_pindianprohibited.push(L);
+	const AuthorSkillFaults::Callback callback(L, is_pindianprohibited, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaProhibitPindianSkill, 0);
 	SWIG_NewPointerObj(L, from, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, to, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -1915,23 +2071,20 @@ static CorrectSkillResult luaCorrectSkillResult(lua_State *L, int currentAmount,
 	return CorrectSkillResult::noEffect();
 }
 
-static void luaCorrectSkillError(lua_State *L, const char *callbackName)
-{
-	const char *message = lua_tostring(L, -1);
-	qWarning("%s error: %s", callbackName, message ? message : "unknown Lua error");
-	lua_pop(L, 1);
-}
-
 #define LUA_CORRECT_V2_METHOD(CLASS, METHOD, FIELD, LABEL) \
 CorrectSkillResult CLASS::METHOD(const CorrectSkillContext &context) const \
 { \
+	if (AuthorSkillFaults::isSkillDisabled(this)) \
+		return CorrectSkillResult::noEffect(); \
 	if (FIELD == 0) return CorrectSkillResult::noEffect(); \
 	lua_State *L = LuaRuntime::currentState(); \
-	FIELD.push(L); \
+	const AuthorSkillFaults::Callback callback(L, FIELD, this); \
+	if (!callback.push()) \
+		return CorrectSkillResult::noEffect(); \
 	SWIG_NewPointerObj(L, const_cast<CLASS *>(this), SWIGTYPE_p_##CLASS, 0); \
 	SWIG_NewPointerObj(L, const_cast<CorrectSkillContext *>(&context), SWIGTYPE_p_CorrectSkillContext, 0); \
-	if (LuaRuntime::protectedCall(L, 2, 1, 0) != 0) { \
-		luaCorrectSkillError(L, LABEL); \
+	if (callback.call(2, 1) != 0) { \
+		luaCorrectSkillError(L, callback, LABEL); \
 		return CorrectSkillResult::noEffect(); \
 	} \
 	return luaCorrectSkillResult(L, context.currentAmount, LABEL); \
@@ -1956,92 +2109,119 @@ LUA_CORRECT_V2_METHOD(LuaAttackRangeSkillV2, getFixedValue, fixed_func,
 
 int LuaDistanceSkill::getCorrect(const Player *from, const Player *to) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return 0;
+
 	if (correct_func == 0)
 		return DistanceSkill::getCorrect(from,to);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	correct_func.push(L);
+	const AuthorSkillFaults::Callback callback(L, correct_func, this);
+	if (!callback.push())
+		return 0;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaDistanceSkill, 0);
 	SWIG_NewPointerObj(L, from, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, to, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
-		return DistanceSkill::getCorrect(from,to);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
+		return callback.isAuthor() ? 0 : DistanceSkill::getCorrect(from,to);
 	}
 
 	int correct = lua_tointeger(L, -1);
 	lua_pop(L, 1);
 	return correct;
+
 }
 
 int LuaDistanceSkill::getFixed(const Player *from, const Player *to) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return -1;
+
 	if (fixed_func == 0)
 		return DistanceSkill::getFixed(from,to);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	fixed_func.push(L);
+	const AuthorSkillFaults::Callback callback(L, fixed_func, this);
+	if (!callback.push())
+		return -1;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaDistanceSkill, 0);
 	SWIG_NewPointerObj(L, from, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, to, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
-		return DistanceSkill::getFixed(from,to);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
+		return callback.isAuthor() ? -1 : DistanceSkill::getFixed(from,to);
 	}
 
 	int fixed = lua_tointeger(L, -1);
 	lua_pop(L, 1);
 	return fixed;
+
 }
 
 int LuaMaxCardsSkill::getExtra(const Player *target) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return 0;
+
 	if (extra_func == 0)
 		return MaxCardsSkill::getExtra(target);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	extra_func.push(L);
+	const AuthorSkillFaults::Callback callback(L, extra_func, this);
+	if (!callback.push())
+		return 0;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaMaxCardsSkill, 0);
 	SWIG_NewPointerObj(L, target, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
-		return MaxCardsSkill::getExtra(target);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
+		return callback.isAuthor() ? 0 : MaxCardsSkill::getExtra(target);
 	}
 
 	int extra = lua_tointeger(L, -1);
 	lua_pop(L, 1);
 	return extra;
+
 }
 
 int LuaMaxCardsSkill::getFixed(const Player *target) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return -1;
+
 	if (fixed_func == 0)
 		return MaxCardsSkill::getFixed(target);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	fixed_func.push(L);
+	const AuthorSkillFaults::Callback callback(L, fixed_func, this);
+	if (!callback.push())
+		return -1;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaMaxCardsSkill, 0);
 	SWIG_NewPointerObj(L, target, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
-		return MaxCardsSkill::getFixed(target);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
+		return callback.isAuthor() ? -1 : MaxCardsSkill::getFixed(target);
 	}
 
 	int fixed = lua_tointeger(L, -1);
 	lua_pop(L, 1);
 	return fixed;
+
 }
 
 int LuaTargetModSkill::getResidueNum(const Player *from, const Card *card, const Player *to) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return 0;
+
 	if (residue_func == 0)
 		return TargetModSkill::getResidueNum(from,card,to);
 	if (!from || !card)
@@ -2049,24 +2229,30 @@ int LuaTargetModSkill::getResidueNum(const Player *from, const Card *card, const
 
 	lua_State*L = LuaRuntime::currentState();
 
-	residue_func.push(L);
+	const AuthorSkillFaults::Callback callback(L, residue_func, this);
+	if (!callback.push())
+		return 0;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTargetModSkill, 0);
 	SWIG_NewPointerObj(L, from, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, card, SWIGTYPE_p_Card, 0);
 	SWIG_NewPointerObj(L, to, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 4, 1, 0)!=0) {
-		Error(L);
-		return TargetModSkill::getResidueNum(from,card,to);
+	if (callback.call(4, 1)!=0) {
+		Error(L, callback);
+		return callback.isAuthor() ? 0 : TargetModSkill::getResidueNum(from,card,to);
 	}
 
 	int residue = lua_tointeger(L, -1);
 	lua_pop(L, 1);
 	return residue;
+
 }
 
 int LuaTargetModSkill::getDistanceLimit(const Player *from, const Card *card, const Player *to) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return 0;
+
 	if (distance_limit_func == 0)
 		return TargetModSkill::getDistanceLimit(from,card,to);
 	if (!from || !card)
@@ -2074,24 +2260,30 @@ int LuaTargetModSkill::getDistanceLimit(const Player *from, const Card *card, co
 
 	lua_State*L = LuaRuntime::currentState();
 
-	distance_limit_func.push(L);
+	const AuthorSkillFaults::Callback callback(L, distance_limit_func, this);
+	if (!callback.push())
+		return 0;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTargetModSkill, 0);
 	SWIG_NewPointerObj(L, from, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, card, SWIGTYPE_p_Card, 0);
 	SWIG_NewPointerObj(L, to, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 4, 1, 0)!=0) {
-		Error(L);
-		return TargetModSkill::getDistanceLimit(from,card,to);
+	if (callback.call(4, 1)!=0) {
+		Error(L, callback);
+		return callback.isAuthor() ? 0 : TargetModSkill::getDistanceLimit(from,card,to);
 	}
 
 	int distance_limit = lua_tointeger(L, -1);
 	lua_pop(L, 1);
 	return distance_limit;
+
 }
 
 int LuaTargetModSkill::getExtraTargetNum(const Player *from, const Card *card) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return 0;
+
 	if (extra_target_func == 0)
 		return TargetModSkill::getExtraTargetNum(from,card);
 	if (!from || !card)
@@ -2099,79 +2291,99 @@ int LuaTargetModSkill::getExtraTargetNum(const Player *from, const Card *card) c
 
 	lua_State*L = LuaRuntime::currentState();
 
-	extra_target_func.push(L);
+	const AuthorSkillFaults::Callback callback(L, extra_target_func, this);
+	if (!callback.push())
+		return 0;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTargetModSkill, 0);
 	SWIG_NewPointerObj(L, from, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, card, SWIGTYPE_p_Card, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
-		return TargetModSkill::getExtraTargetNum(from,card);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
+		return callback.isAuthor() ? 0 : TargetModSkill::getExtraTargetNum(from,card);
 	}
 
 	int extra = lua_tointeger(L, -1);
 	lua_pop(L, 1);
 	return extra;
+
 }
 
 int LuaAttackRangeSkill::getExtra(const Player *target, bool include_weapon) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return 0;
+
 	if (extra_func == 0)
 		return AttackRangeSkill::getExtra(target, include_weapon);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	extra_func.push(L);
+	const AuthorSkillFaults::Callback callback(L, extra_func, this);
+	if (!callback.push())
+		return 0;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaAttackRangeSkill, 0);
 	SWIG_NewPointerObj(L, target, SWIGTYPE_p_Player, 0);
 	lua_pushboolean(L, include_weapon);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
-		return AttackRangeSkill::getExtra(target, include_weapon);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
+		return callback.isAuthor() ? 0 : AttackRangeSkill::getExtra(target, include_weapon);
 	}
 
 	int extra = lua_tointeger(L, -1);
 	lua_pop(L, 1);
 	return extra;
+
 }
 
 int LuaAttackRangeSkill::getFixed(const Player *target, bool include_weapon) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return -1;
+
 	if (fixed_func == 0)
 		return AttackRangeSkill::getFixed(target, include_weapon);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	fixed_func.push(L);
+	const AuthorSkillFaults::Callback callback(L, fixed_func, this);
+	if (!callback.push())
+		return -1;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaAttackRangeSkill, 0);
 	SWIG_NewPointerObj(L, target, SWIGTYPE_p_Player, 0);
 	lua_pushboolean(L, include_weapon);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
-		return AttackRangeSkill::getFixed(target, include_weapon);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
+		return callback.isAuthor() ? -1 : AttackRangeSkill::getFixed(target, include_weapon);
 	}
 
 	int fixed = lua_tointeger(L, -1);
 	lua_pop(L, 1);
 	return fixed;
+
 }
 
 bool LuaInvaliditySkill::isSkillValid(const Player *player, const Skill *skill) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return true;
+
 	if (skill_valid == 0)
 		return true;
 
 	lua_State*L = LuaRuntime::currentState();
 
-	skill_valid.push(L);
+	const AuthorSkillFaults::Callback callback(L, skill_valid, this);
+	if (!callback.push())
+		return true;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaInvaliditySkill, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, skill, SWIGTYPE_p_Skill, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
 		return true;
 	}
 
@@ -2182,17 +2394,22 @@ bool LuaInvaliditySkill::isSkillValid(const Player *player, const Skill *skill) 
 
 bool LuaFilterSkill::viewFilter(const Card *to_select) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (view_filter == 0)
 		return false;
 
 	lua_State*L = LuaRuntime::currentState();
 
-	view_filter.push(L);
+	const AuthorSkillFaults::Callback callback(L, view_filter, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaFilterSkill, 0);
 	SWIG_NewPointerObj(L, to_select, SWIGTYPE_p_Card, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -2203,17 +2420,22 @@ bool LuaFilterSkill::viewFilter(const Card *to_select) const
 
 const Card *LuaFilterSkill::viewAs(const Card *originalCard) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return nullptr;
+
 	if (view_as == 0)
 		return nullptr;
 
 	lua_State*L = LuaRuntime::currentState();
 
-	view_as.push(L);
+	const AuthorSkillFaults::Callback callback(L, view_as, this);
+	if (!callback.push())
+		return nullptr;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaFilterSkill, 0);
 	SWIG_NewPointerObj(L, originalCard, SWIGTYPE_p_Card, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
 		return nullptr;
 	}
 
@@ -2227,17 +2449,22 @@ const Card *LuaFilterSkill::viewAs(const Card *originalCard) const
 
 QString LuaViewAsEquipSkill::viewAsEquip(const Player *target) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return QString();
+
 	if (view_as_equip == 0)
 		return QString();
 
 	lua_State*L = LuaRuntime::currentState();
 
-	view_as_equip.push(L);
+	const AuthorSkillFaults::Callback callback(L, view_as_equip, this);
+	if (!callback.push())
+		return QString();
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaViewAsEquipSkill, 0);
 	SWIG_NewPointerObj(L, target, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
 		return QString();
 	}
 
@@ -2248,18 +2475,23 @@ QString LuaViewAsEquipSkill::viewAsEquip(const Player *target) const
 
 QString LuaCardLimitSkill::limitList(const Player *target, const Card *card) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return QString();
+
 	if (limit_list == 0)
 		return QString();
 
 	lua_State*L = LuaRuntime::currentState();
 
-	limit_list.push(L);
+	const AuthorSkillFaults::Callback callback(L, limit_list, this);
+	if (!callback.push())
+		return QString();
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaCardLimitSkill, 0);
 	SWIG_NewPointerObj(L, target, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, card, SWIGTYPE_p_Card, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
 		return QString();
 	}
 
@@ -2270,18 +2502,23 @@ QString LuaCardLimitSkill::limitList(const Player *target, const Card *card) con
 
 QString LuaCardLimitSkill::limitPattern(const Player *target, const Card *card) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return QString();
+
 	if (limit_pattern == 0)
 		return QString();
 
 	lua_State*L = LuaRuntime::currentState();
 
-	limit_pattern.push(L);
+	const AuthorSkillFaults::Callback callback(L, limit_pattern, this);
+	if (!callback.push())
+		return QString();
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaCardLimitSkill, 0);
 	SWIG_NewPointerObj(L, target, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, card, SWIGTYPE_p_Card, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
 		return QString();
 	}
 
@@ -2292,18 +2529,23 @@ QString LuaCardLimitSkill::limitPattern(const Player *target, const Card *card) 
 
 QString LuaCardLimitSkill::limitReason(const Player *target, const Card *card) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return QString();
+
 	if (limit_reason == 0)
 		return QString();
 
 	lua_State*L = LuaRuntime::currentState();
 
-	limit_reason.push(L);
+	const AuthorSkillFaults::Callback callback(L, limit_reason, this);
+	if (!callback.push())
+		return QString();
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaCardLimitSkill, 0);
 	SWIG_NewPointerObj(L, target, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, card, SWIGTYPE_p_Card, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
 		return QString();
 	}
 
@@ -2315,12 +2557,17 @@ QString LuaCardLimitSkill::limitReason(const Player *target, const Card *card) c
 QStringList LuaPreSelectionMetaSkill::onGeneralChoosing(Room *room, ServerPlayer *player,
 											QStringList generals, const QString &reason) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return generals;
+
 	if (on_general_choosing == 0)
 		return generals;
 
 	lua_State *L = room->getLuaState();
 
-	on_general_choosing.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_general_choosing, this);
+	if (!callback.push())
+		return generals;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaPreSelectionMetaSkill, 0);
 	SWIG_NewPointerObj(L, room, SWIGTYPE_p_Room, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
@@ -2331,8 +2578,8 @@ QStringList LuaPreSelectionMetaSkill::onGeneralChoosing(Room *room, ServerPlayer
 	}
 	lua_pushstring(L, reason.toLatin1().data());
 
-	if (LuaRuntime::protectedCall(L, 5, 1, 0) != 0) {
-		Error(L);
+	if (callback.call(5, 1) != 0) {
+		Error(L, callback);
 		return generals;
 	}
 
@@ -2356,12 +2603,17 @@ void LuaPreSelectionMetaSkill::onGeneralNotChosen(Room *room, ServerPlayer *play
 										 const QStringList &generals, const QString &chosen,
 										 const QString &reason) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_general_not_chosen == 0)
 		return;
 
 	lua_State *L = room->getLuaState();
 
-	on_general_not_chosen.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_general_not_chosen, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaPreSelectionMetaSkill, 0);
 	SWIG_NewPointerObj(L, room, SWIGTYPE_p_Room, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
@@ -2373,24 +2625,29 @@ void LuaPreSelectionMetaSkill::onGeneralNotChosen(Room *room, ServerPlayer *play
 	lua_pushstring(L, chosen.toLatin1().data());
 	lua_pushstring(L, reason.toLatin1().data());
 
-	if (LuaRuntime::protectedCall(L, 6, 0, 0) != 0) {
-		Error(L);
+	if (callback.call(6, 0) != 0) {
+		Error(L, callback);
 	}
 }
 
 bool LuaAnytimeSkill::canTrigger(ServerPlayer *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (can_trigger == 0)
 		return AnytimeSkill::canTrigger(player);
 
 	lua_State *L = LuaRuntime::currentState();
 
-	can_trigger.push(L);
+	const AuthorSkillFaults::Callback callback(L, can_trigger, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaAnytimeSkill, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0) != 0) {
-		Error(L);
+	if (callback.call(2, 1) != 0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -2401,18 +2658,23 @@ bool LuaAnytimeSkill::canTrigger(ServerPlayer *player) const
 
 bool LuaAnytimeSkill::onTrigger(Room *room, ServerPlayer *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (on_trigger == 0)
 		return AnytimeSkill::onTrigger(room, player);
 
 	lua_State *L = LuaRuntime::currentState();
 
-	on_trigger.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_trigger, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaAnytimeSkill, 0);
 	SWIG_NewPointerObj(L, room, SWIGTYPE_p_Room, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0) != 0) {
-		Error(L);
+	if (callback.call(3, 1) != 0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -2425,12 +2687,17 @@ bool LuaAnytimeSkill::onTrigger(Room *room, ServerPlayer *player) const
 
 bool LuaViewAsSkill::viewFilter(const QList<const Card *> &selected, const Card *to_select) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (view_filter == 0)
 		return false;
 
 	lua_State*L = LuaRuntime::currentState();
 
-	view_filter.push(L);
+	const AuthorSkillFaults::Callback callback(L, view_filter, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaViewAsSkill, 0);
 	lua_createtable(L, selected.length(), 0);
 	for (int i = 0; i < selected.length(); i++) {
@@ -2439,8 +2706,8 @@ bool LuaViewAsSkill::viewFilter(const QList<const Card *> &selected, const Card 
 	}
 	SWIG_NewPointerObj(L, to_select, SWIGTYPE_p_Card, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -2451,12 +2718,17 @@ bool LuaViewAsSkill::viewFilter(const QList<const Card *> &selected, const Card 
 
 const Card *LuaViewAsSkill::viewAs(const QList<const Card *> &cards) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return nullptr;
+
 	if (view_as == 0)
 		return nullptr;
 
 	lua_State*L = LuaRuntime::currentState();
 
-	view_as.push(L);
+	const AuthorSkillFaults::Callback callback(L, view_as, this);
+	if (!callback.push())
+		return nullptr;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaViewAsSkill, 0);
 	lua_createtable(L, cards.length(), 0);
 	for (int i = 0; i < cards.length(); i++) {
@@ -2464,8 +2736,8 @@ const Card *LuaViewAsSkill::viewAs(const QList<const Card *> &cards) const
 		lua_rawseti(L, -2, i + 1);
 	}
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
 		return nullptr;
 	}
 
@@ -2479,17 +2751,22 @@ const Card *LuaViewAsSkill::viewAs(const QList<const Card *> &cards) const
 
 bool LuaViewAsSkill::shouldBeVisible(const Player *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (should_be_visible == 0)
 		return ViewAsSkill::shouldBeVisible(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	should_be_visible.push(L);
+	const AuthorSkillFaults::Callback callback(L, should_be_visible, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaViewAsSkill, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -2500,17 +2777,22 @@ bool LuaViewAsSkill::shouldBeVisible(const Player *player) const
 
 bool LuaViewAsSkill::isEnabledAtPlay(const Player *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (enabled_at_play == 0)
 		return ViewAsSkill::isEnabledAtPlay(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	enabled_at_play.push(L);
+	const AuthorSkillFaults::Callback callback(L, enabled_at_play, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaViewAsSkill, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -2521,19 +2803,24 @@ bool LuaViewAsSkill::isEnabledAtPlay(const Player *player) const
 
 bool LuaViewAsSkill::isEnabledAtResponse(const Player *player, const QString &pattern) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (enabled_at_response == 0)
 		return ViewAsSkill::isEnabledAtResponse(player, pattern);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	enabled_at_response.push(L);
+	const AuthorSkillFaults::Callback callback(L, enabled_at_response, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaViewAsSkill, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_Player, 0);
 
 	lua_pushstring(L, pattern.toLatin1());
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -2544,17 +2831,22 @@ bool LuaViewAsSkill::isEnabledAtResponse(const Player *player, const QString &pa
 
 bool LuaViewAsSkill::isEnabledAtNullification(const ServerPlayer *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (enabled_at_nullification == 0)
 		return ViewAsSkill::isEnabledAtNullification(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	enabled_at_nullification.push(L);
+	const AuthorSkillFaults::Callback callback(L, enabled_at_nullification, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaViewAsSkill, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -2575,6 +2867,10 @@ bool LuaSkillCard::targetFilter(const QList<const Player *> &targets, const Play
 bool LuaSkillCard::targetFilter(const QList<const Player *> &targets, const Player *to_select, const Player *self,
 	int &maxVotes) const
 {
+	maxVotes = 0;
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (filter == 0) {
 		const bool canSelect = SkillCard::targetFilter(targets, to_select, self);
 		maxVotes = canSelect ? 1 : 0;
@@ -2583,7 +2879,9 @@ bool LuaSkillCard::targetFilter(const QList<const Player *> &targets, const Play
 
 	lua_State*L = LuaRuntime::currentState();
 
-	filter.push(L);
+	const AuthorSkillFaults::Callback callback(L, filter, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaSkillCard, 0);
 	lua_createtable(L, targets.length(), 0);
 	for (int i = 0; i < targets.length(); ++i) {
@@ -2593,8 +2891,8 @@ bool LuaSkillCard::targetFilter(const QList<const Player *> &targets, const Play
 	SWIG_NewPointerObj(L, to_select, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 4, 2, 0)!=0) {
-		Error(L);
+	if (callback.call(4, 2)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -2604,17 +2902,23 @@ bool LuaSkillCard::targetFilter(const QList<const Player *> &targets, const Play
 		lua_pop(L, 2);
 		return result;
 	}
+	lua_pop(L, 2);
 	return false;
 }
 
 bool LuaSkillCard::targetsFeasible(const QList<const Player *> &targets, const Player *self) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (feasible == 0)
 		return SkillCard::targetsFeasible(targets, self);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	feasible.push(L);
+	const AuthorSkillFaults::Callback callback(L, feasible, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaSkillCard, 0);
 	lua_createtable(L, targets.length(), 0);
 	for (int i = 0; i < targets.length(); i++) {
@@ -2623,8 +2927,8 @@ bool LuaSkillCard::targetsFeasible(const QList<const Player *> &targets, const P
 	}
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -2635,31 +2939,39 @@ bool LuaSkillCard::targetsFeasible(const QList<const Player *> &targets, const P
 
 void LuaSkillCard::onUse(Room *room, CardUseStruct &card_use) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (about_to_use == 0)
 		return SkillCard::onUse(room, card_use);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	about_to_use.push(L);
+	const AuthorSkillFaults::Callback callback(L, about_to_use, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaSkillCard, 0);
 	SWIG_NewPointerObj(L, room, SWIGTYPE_p_Room, 0);
 	SWIG_NewPointerObj(L, &card_use, SWIGTYPE_p_CardUseStruct, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		room->output(error_msg);
+	if (callback.call(3, 0)!=0) {
+		luaRoomCallbackError(L, callback, room);
 	}
 }
 
 void LuaSkillCard::use(Room *room, ServerPlayer *source, QList<ServerPlayer *> &targets) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_use == 0)
 		return SkillCard::use(room, source, targets);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_use.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_use, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaSkillCard, 0);
 	SWIG_NewPointerObj(L, room, SWIGTYPE_p_Room, 0);
 	SWIG_NewPointerObj(L, source, SWIGTYPE_p_ServerPlayer, 0);
@@ -2669,45 +2981,51 @@ void LuaSkillCard::use(Room *room, ServerPlayer *source, QList<ServerPlayer *> &
 		lua_rawseti(L, -2, i + 1);
 	}
 
-	if (LuaRuntime::protectedCall(L, 4, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		room->output(error_msg);
+	if (callback.call(4, 0)!=0) {
+		luaRoomCallbackError(L, callback, room);
 	}
 }
 
 void LuaSkillCard::onEffect(CardEffectStruct &effect) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_effect == 0)
 		return SkillCard::onEffect(effect);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_effect.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_effect, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaSkillCard, 0);
 	SWIG_NewPointerObj(L, &effect, SWIGTYPE_p_CardEffectStruct, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		effect.to->getRoom()->output(error_msg);
+	if (callback.call(2, 0)!=0) {
+		luaRoomCallbackError(L, callback, effect.to ? effect.to->getRoom() : nullptr);
 	}
 }
 
 const Card *LuaSkillCard::validate(CardUseStruct &cardUse) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return nullptr;
+
 	if (on_validate == 0)
 		return SkillCard::validate(cardUse);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_validate.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_validate, this);
+	if (!callback.push())
+		return nullptr;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaSkillCard, 0);
 	SWIG_NewPointerObj(L, &cardUse, SWIGTYPE_p_CardUseStruct, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
-		return SkillCard::validate(cardUse);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
+		return callback.isAuthor() ? nullptr : SkillCard::validate(cardUse);
 	}
 
 	void *card_ptr;
@@ -2715,23 +3033,28 @@ const Card *LuaSkillCard::validate(CardUseStruct &cardUse) const
 	lua_pop(L, 1);
 	if (SWIG_IsOK(result))
 		return static_cast<const Card *>(card_ptr);
-	return SkillCard::validate(cardUse);
+	return callback.isAuthor() ? nullptr : SkillCard::validate(cardUse);
 }
 
 const Card *LuaSkillCard::validateInResponse(ServerPlayer *user) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return nullptr;
+
 	if (on_validate_in_response == 0)
 		return SkillCard::validateInResponse(user);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_validate_in_response.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_validate_in_response, this);
+	if (!callback.push())
+		return nullptr;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaSkillCard, 0);
 	SWIG_NewPointerObj(L, user, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
-		return SkillCard::validateInResponse(user);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
+		return callback.isAuthor() ? nullptr : SkillCard::validateInResponse(user);
 	}
 
 	void *card_ptr;
@@ -2739,18 +3062,23 @@ const Card *LuaSkillCard::validateInResponse(ServerPlayer *user) const
 	lua_pop(L, 1);
 	if (SWIG_IsOK(result))
 		return static_cast<const Card *>(card_ptr);
-	return SkillCard::validateInResponse(user);
+	return callback.isAuthor() ? nullptr : SkillCard::validateInResponse(user);
 }
 
 
 bool LuaBasicCard::targetFilter(const QList<const Player *> &targets, const Player *to_select, const Player *self) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (filter == 0)
 		return BasicCard::targetFilter(targets, to_select, self);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	filter.push(L);
+	const AuthorSkillFaults::Callback callback(L, filter, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaBasicCard, 0);
 	lua_createtable(L, targets.length(), 0);
 	for (int i = 0; i < targets.length(); i++) {
@@ -2760,8 +3088,8 @@ bool LuaBasicCard::targetFilter(const QList<const Player *> &targets, const Play
 	SWIG_NewPointerObj(L, to_select, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 4, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(4, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -2773,6 +3101,10 @@ bool LuaBasicCard::targetFilter(const QList<const Player *> &targets, const Play
 bool LuaBasicCard::targetFilter(const QList<const Player *> &targets, const Player *to_select, const Player *self,
 	int &maxVotes) const
 {
+	maxVotes = 0;
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (filter == 0) {
 		const bool canSelect = BasicCard::targetFilter(targets, to_select, self);
 		maxVotes = canSelect ? 1 : 0;
@@ -2781,7 +3113,9 @@ bool LuaBasicCard::targetFilter(const QList<const Player *> &targets, const Play
 
 	lua_State*L = LuaRuntime::currentState();
 
-	filter.push(L);
+	const AuthorSkillFaults::Callback callback(L, filter, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaBasicCard, 0);
 	lua_createtable(L, targets.length(), 0);
 	for (int i = 0; i < targets.length(); ++i) {
@@ -2791,8 +3125,8 @@ bool LuaBasicCard::targetFilter(const QList<const Player *> &targets, const Play
 	SWIG_NewPointerObj(L, to_select, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 4, 2, 0)!=0) {
-		Error(L);
+	if (callback.call(4, 2)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -2802,17 +3136,23 @@ bool LuaBasicCard::targetFilter(const QList<const Player *> &targets, const Play
 		lua_pop(L, 2);
 		return result;
 	}
+	lua_pop(L, 2);
 	return false;
 }
 
 bool LuaBasicCard::targetsFeasible(const QList<const Player *> &targets, const Player *self) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (feasible == 0)
 		return BasicCard::targetsFeasible(targets, self);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	feasible.push(L);
+	const AuthorSkillFaults::Callback callback(L, feasible, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaBasicCard, 0);
 	lua_createtable(L, targets.length(), 0);
 	for (int i = 0; i < targets.length(); i++) {
@@ -2821,8 +3161,8 @@ bool LuaBasicCard::targetsFeasible(const QList<const Player *> &targets, const P
 	}
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -2833,31 +3173,39 @@ bool LuaBasicCard::targetsFeasible(const QList<const Player *> &targets, const P
 
 void LuaBasicCard::onUse(Room *room, CardUseStruct &card_use) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (about_to_use == 0)
 		return BasicCard::onUse(room, card_use);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	about_to_use.push(L);
+	const AuthorSkillFaults::Callback callback(L, about_to_use, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaBasicCard, 0);
 	SWIG_NewPointerObj(L, room, SWIGTYPE_p_Room, 0);
 	SWIG_NewPointerObj(L, &card_use, SWIGTYPE_p_CardUseStruct, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		room->output(error_msg);
+	if (callback.call(3, 0)!=0) {
+		luaRoomCallbackError(L, callback, room);
 	}
 }
 
 void LuaBasicCard::use(Room *room, ServerPlayer *source, QList<ServerPlayer *> &targets) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_use == 0)
 		return BasicCard::use(room, source, targets);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_use.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_use, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaBasicCard, 0);
 	SWIG_NewPointerObj(L, room, SWIGTYPE_p_Room, 0);
 	SWIG_NewPointerObj(L, source, SWIGTYPE_p_ServerPlayer, 0);
@@ -2867,44 +3215,50 @@ void LuaBasicCard::use(Room *room, ServerPlayer *source, QList<ServerPlayer *> &
 		lua_rawseti(L, -2, i + 1);
 	}
 
-	if (LuaRuntime::protectedCall(L, 4, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		room->output(error_msg);
+	if (callback.call(4, 0)!=0) {
+		luaRoomCallbackError(L, callback, room);
 	}
 }
 
 void LuaBasicCard::onEffect(CardEffectStruct &effect) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_effect == 0)
 		return BasicCard::onEffect(effect);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_effect.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_effect, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaBasicCard, 0);
 	SWIG_NewPointerObj(L, &effect, SWIGTYPE_p_CardEffectStruct, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		effect.to->getRoom()->output(error_msg);
+	if (callback.call(2, 0)!=0) {
+		luaRoomCallbackError(L, callback, effect.to ? effect.to->getRoom() : nullptr);
 	}
 }
 
 bool LuaBasicCard::isAvailable(const Player *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (available == 0)
 		return BasicCard::isAvailable(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	available.push(L);
+	const AuthorSkillFaults::Callback callback(L, available, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaBasicCard, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -2915,18 +3269,23 @@ bool LuaBasicCard::isAvailable(const Player *player) const
 
 const Card *LuaBasicCard::validate(CardUseStruct &cardUse) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return nullptr;
+
 	if (on_validate == 0)
 		return BasicCard::validate(cardUse);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_validate.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_validate, this);
+	if (!callback.push())
+		return nullptr;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaBasicCard, 0);
 	SWIG_NewPointerObj(L, &cardUse, SWIGTYPE_p_CardUseStruct, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
-		return BasicCard::validate(cardUse);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
+		return callback.isAuthor() ? nullptr : BasicCard::validate(cardUse);
 	}
 
 	void *card_ptr;
@@ -2934,23 +3293,28 @@ const Card *LuaBasicCard::validate(CardUseStruct &cardUse) const
 	lua_pop(L, 1);
 	if (SWIG_IsOK(result))
 		return static_cast<const Card *>(card_ptr);
-	return BasicCard::validate(cardUse);
+	return callback.isAuthor() ? nullptr : BasicCard::validate(cardUse);
 }
 
 const Card *LuaBasicCard::validateInResponse(ServerPlayer *user) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return nullptr;
+
 	if (on_validate_in_response == 0)
 		return BasicCard::validateInResponse(user);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_validate_in_response.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_validate_in_response, this);
+	if (!callback.push())
+		return nullptr;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaBasicCard, 0);
 	SWIG_NewPointerObj(L, user, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
-		return BasicCard::validateInResponse(user);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
+		return callback.isAuthor() ? nullptr : BasicCard::validateInResponse(user);
 	}
 
 	void *card_ptr;
@@ -2958,19 +3322,24 @@ const Card *LuaBasicCard::validateInResponse(ServerPlayer *user) const
 	lua_pop(L, 1);
 	if (SWIG_IsOK(result))
 		return static_cast<const Card *>(card_ptr);
-	return BasicCard::validateInResponse(user);
+	return callback.isAuthor() ? nullptr : BasicCard::validateInResponse(user);
 }
 
 // ---------------------
 
 bool LuaTrickCard::targetFilter(const QList<const Player *> &targets, const Player *to_select, const Player *self) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (filter == 0)
 		return TrickCard::targetFilter(targets, to_select, self);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	filter.push(L);
+	const AuthorSkillFaults::Callback callback(L, filter, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTrickCard, 0);
 	lua_createtable(L, targets.length(), 0);
 	for (int i = 0; i < targets.length(); i++) {
@@ -2980,8 +3349,8 @@ bool LuaTrickCard::targetFilter(const QList<const Player *> &targets, const Play
 	SWIG_NewPointerObj(L, to_select, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 4, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(4, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -2993,6 +3362,10 @@ bool LuaTrickCard::targetFilter(const QList<const Player *> &targets, const Play
 bool LuaTrickCard::targetFilter(const QList<const Player *> &targets, const Player *to_select, const Player *self,
 	int &maxVotes) const
 {
+	maxVotes = 0;
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (filter == 0) {
 		const bool canSelect = TrickCard::targetFilter(targets, to_select, self);
 		maxVotes = canSelect ? 1 : 0;
@@ -3001,7 +3374,9 @@ bool LuaTrickCard::targetFilter(const QList<const Player *> &targets, const Play
 
 	lua_State*L = LuaRuntime::currentState();
 
-	filter.push(L);
+	const AuthorSkillFaults::Callback callback(L, filter, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTrickCard, 0);
 	lua_createtable(L, targets.length(), 0);
 	for (int i = 0; i < targets.length(); ++i) {
@@ -3011,8 +3386,8 @@ bool LuaTrickCard::targetFilter(const QList<const Player *> &targets, const Play
 	SWIG_NewPointerObj(L, to_select, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 4, 2, 0)!=0) {
-		Error(L);
+	if (callback.call(4, 2)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3022,17 +3397,23 @@ bool LuaTrickCard::targetFilter(const QList<const Player *> &targets, const Play
 		lua_pop(L, 2);
 		return result;
 	}
+	lua_pop(L, 2);
 	return false;
 }
 
 bool LuaTrickCard::targetsFeasible(const QList<const Player *> &targets, const Player *self) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (feasible == 0)
 		return TrickCard::targetsFeasible(targets, self);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	feasible.push(L);
+	const AuthorSkillFaults::Callback callback(L, feasible, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTrickCard, 0);
 	lua_createtable(L, targets.length(), 0);
 	for (int i = 0; i < targets.length(); i++) {
@@ -3041,8 +3422,8 @@ bool LuaTrickCard::targetsFeasible(const QList<const Player *> &targets, const P
 	}
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3053,35 +3434,43 @@ bool LuaTrickCard::targetsFeasible(const QList<const Player *> &targets, const P
 
 void LuaTrickCard::onNullified(ServerPlayer *target) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_nullified == 0)
 		return TrickCard::onNullified(target);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_nullified.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_nullified, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTrickCard, 0);
 	SWIG_NewPointerObj(L, target, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		target->getRoom()->output(error_msg);
+	if (callback.call(2, 0)!=0) {
+		luaRoomCallbackError(L, callback, target ? target->getRoom() : nullptr);
 	}
 }
 
 bool LuaTrickCard::isCancelable(const CardEffectStruct &effect) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (is_cancelable == 0)
 		return TrickCard::isCancelable(effect);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	is_cancelable.push(L);
+	const AuthorSkillFaults::Callback callback(L, is_cancelable, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTrickCard, 0);
 	SWIG_NewPointerObj(L, &effect, SWIGTYPE_p_CardEffectStruct, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 	bool result = lua_toboolean(L, -1);
@@ -3091,31 +3480,39 @@ bool LuaTrickCard::isCancelable(const CardEffectStruct &effect) const
 
 void LuaTrickCard::onUse(Room *room, CardUseStruct &card_use) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (about_to_use == 0)
 		return TrickCard::onUse(room, card_use);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	about_to_use.push(L);
+	const AuthorSkillFaults::Callback callback(L, about_to_use, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTrickCard, 0);
 	SWIG_NewPointerObj(L, room, SWIGTYPE_p_Room, 0);
 	SWIG_NewPointerObj(L, &card_use, SWIGTYPE_p_CardUseStruct, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		room->output(error_msg);
+	if (callback.call(3, 0)!=0) {
+		luaRoomCallbackError(L, callback, room);
 	}
 }
 
 void LuaTrickCard::use(Room *room, ServerPlayer *source, QList<ServerPlayer *> &targets) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_use == 0)
 		return TrickCard::use(room, source, targets);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_use.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_use, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTrickCard, 0);
 	SWIG_NewPointerObj(L, room, SWIGTYPE_p_Room, 0);
 	SWIG_NewPointerObj(L, source, SWIGTYPE_p_ServerPlayer, 0);
@@ -3126,44 +3523,50 @@ void LuaTrickCard::use(Room *room, ServerPlayer *source, QList<ServerPlayer *> &
 		lua_rawseti(L, -2, i + 1);
 	}
 
-	if (LuaRuntime::protectedCall(L, 4, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		room->output(error_msg);
+	if (callback.call(4, 0)!=0) {
+		luaRoomCallbackError(L, callback, room);
 	}
 }
 
 void LuaTrickCard::onEffect(CardEffectStruct &effect) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_effect == 0)
 		return TrickCard::onEffect(effect);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_effect.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_effect, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTrickCard, 0);
 	SWIG_NewPointerObj(L, &effect, SWIGTYPE_p_CardEffectStruct, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		effect.to->getRoom()->output(error_msg);
+	if (callback.call(2, 0)!=0) {
+		luaRoomCallbackError(L, callback, effect.to ? effect.to->getRoom() : nullptr);
 	}
 }
 
 bool LuaTrickCard::isAvailable(const Player *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (available == 0)
 		return TrickCard::isAvailable(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	available.push(L);
+	const AuthorSkillFaults::Callback callback(L, available, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTrickCard, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3174,18 +3577,23 @@ bool LuaTrickCard::isAvailable(const Player *player) const
 
 const Card *LuaTrickCard::validate(CardUseStruct &cardUse) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return nullptr;
+
 	if (on_validate == 0)
 		return TrickCard::validate(cardUse);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_validate.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_validate, this);
+	if (!callback.push())
+		return nullptr;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTrickCard, 0);
 	SWIG_NewPointerObj(L, &cardUse, SWIGTYPE_p_CardUseStruct, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
-		return TrickCard::validate(cardUse);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
+		return callback.isAuthor() ? nullptr : TrickCard::validate(cardUse);
 	}
 
 	void *card_ptr;
@@ -3193,23 +3601,28 @@ const Card *LuaTrickCard::validate(CardUseStruct &cardUse) const
 	lua_pop(L, 1);
 	if (SWIG_IsOK(result))
 		return static_cast<const Card *>(card_ptr);
-	return TrickCard::validate(cardUse);
+	return callback.isAuthor() ? nullptr : TrickCard::validate(cardUse);
 }
 
 const Card *LuaTrickCard::validateInResponse(ServerPlayer *user) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return nullptr;
+
 	if (on_validate_in_response == 0)
 		return TrickCard::validateInResponse(user);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_validate_in_response.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_validate_in_response, this);
+	if (!callback.push())
+		return nullptr;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTrickCard, 0);
 	SWIG_NewPointerObj(L, user, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
-		return TrickCard::validateInResponse(user);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
+		return callback.isAuthor() ? nullptr : TrickCard::validateInResponse(user);
 	}
 
 	void *card_ptr;
@@ -3217,17 +3630,22 @@ const Card *LuaTrickCard::validateInResponse(ServerPlayer *user) const
 	lua_pop(L, 1);
 	if (SWIG_IsOK(result))
 		return static_cast<const Card *>(card_ptr);
-	return TrickCard::validateInResponse(user);
+	return callback.isAuthor() ? nullptr : TrickCard::validateInResponse(user);
 }
 
 bool LuaWeapon::targetFilter(const QList<const Player *> &targets, const Player *to_select, const Player *self) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (filter == 0)
 		return Weapon::targetFilter(targets, to_select, self);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	filter.push(L);
+	const AuthorSkillFaults::Callback callback(L, filter, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaWeapon, 0);
 	lua_createtable(L, targets.length(), 0);
 	for (int i = 0; i < targets.length(); i++) {
@@ -3237,8 +3655,8 @@ bool LuaWeapon::targetFilter(const QList<const Player *> &targets, const Player 
 	SWIG_NewPointerObj(L, to_select, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 4, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(4, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3249,12 +3667,17 @@ bool LuaWeapon::targetFilter(const QList<const Player *> &targets, const Player 
 
 bool LuaWeapon::targetsFeasible(const QList<const Player *> &targets, const Player *self) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (feasible == 0)
 		return Weapon::targetsFeasible(targets, self);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	feasible.push(L);
+	const AuthorSkillFaults::Callback callback(L, feasible, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaWeapon, 0);
 	lua_createtable(L, targets.length(), 0);
 	for (int i = 0; i < targets.length(); i++) {
@@ -3263,8 +3686,8 @@ bool LuaWeapon::targetsFeasible(const QList<const Player *> &targets, const Play
 	}
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3275,17 +3698,22 @@ bool LuaWeapon::targetsFeasible(const QList<const Player *> &targets, const Play
 
 bool LuaWeapon::isAvailable(const Player *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (available == 0)
 		return Weapon::isAvailable(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	available.push(L);
+	const AuthorSkillFaults::Callback callback(L, available, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaWeapon, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3296,48 +3724,59 @@ bool LuaWeapon::isAvailable(const Player *player) const
 
 void LuaWeapon::onInstall(ServerPlayer *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_install == 0)
 		return Weapon::onInstall(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_install.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_install, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaWeapon, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		player->getRoom()->output(error_msg);
+	if (callback.call(2, 0)!=0) {
+		luaRoomCallbackError(L, callback, player ? player->getRoom() : nullptr);
 	}
 }
 
 void LuaWeapon::onUninstall(ServerPlayer *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_uninstall == 0)
 		return Weapon::onUninstall(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_uninstall.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_uninstall, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaWeapon, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		player->getRoom()->output(error_msg);
+	if (callback.call(2, 0)!=0) {
+		luaRoomCallbackError(L, callback, player ? player->getRoom() : nullptr);
 	}
 }
 
 bool LuaArmor::targetFilter(const QList<const Player *> &targets, const Player *to_select, const Player *self) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (filter == 0)
 		return Armor::targetFilter(targets, to_select, self);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	filter.push(L);
+	const AuthorSkillFaults::Callback callback(L, filter, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaArmor, 0);
 	lua_createtable(L, targets.length(), 0);
 	for (int i = 0; i < targets.length(); i++) {
@@ -3347,8 +3786,8 @@ bool LuaArmor::targetFilter(const QList<const Player *> &targets, const Player *
 	SWIG_NewPointerObj(L, to_select, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 4, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(4, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3359,12 +3798,17 @@ bool LuaArmor::targetFilter(const QList<const Player *> &targets, const Player *
 
 bool LuaArmor::targetsFeasible(const QList<const Player *> &targets, const Player *self) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (feasible == 0)
 		return Armor::targetsFeasible(targets, self);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	feasible.push(L);
+	const AuthorSkillFaults::Callback callback(L, feasible, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaArmor, 0);
 	lua_createtable(L, targets.length(), 0);
 	for (int i = 0; i < targets.length(); i++) {
@@ -3373,8 +3817,8 @@ bool LuaArmor::targetsFeasible(const QList<const Player *> &targets, const Playe
 	}
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3385,17 +3829,22 @@ bool LuaArmor::targetsFeasible(const QList<const Player *> &targets, const Playe
 
 bool LuaArmor::isAvailable(const Player *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (available == 0)
 		return Armor::isAvailable(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	available.push(L);
+	const AuthorSkillFaults::Callback callback(L, available, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaArmor, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3406,48 +3855,59 @@ bool LuaArmor::isAvailable(const Player *player) const
 
 void LuaArmor::onInstall(ServerPlayer *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_install == 0)
 		return Armor::onInstall(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_install.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_install, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaArmor, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		player->getRoom()->output(error_msg);
+	if (callback.call(2, 0)!=0) {
+		luaRoomCallbackError(L, callback, player ? player->getRoom() : nullptr);
 	}
 }
 
 void LuaArmor::onUninstall(ServerPlayer *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_uninstall == 0)
 		return Armor::onUninstall(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_uninstall.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_uninstall, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaArmor, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		player->getRoom()->output(error_msg);
+	if (callback.call(2, 0)!=0) {
+		luaRoomCallbackError(L, callback, player ? player->getRoom() : nullptr);
 	}
 }
 
 bool LuaHorse::targetFilter(const QList<const Player *> &targets, const Player *to_select, const Player *self) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (filter == 0)
 		return Horse::targetFilter(targets, to_select, self);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	filter.push(L);
+	const AuthorSkillFaults::Callback callback(L, filter, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaHorse, 0);
 	lua_createtable(L, targets.length(), 0);
 	for (int i = 0; i < targets.length(); i++) {
@@ -3457,8 +3917,8 @@ bool LuaHorse::targetFilter(const QList<const Player *> &targets, const Player *
 	SWIG_NewPointerObj(L, to_select, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 4, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(4, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3469,12 +3929,17 @@ bool LuaHorse::targetFilter(const QList<const Player *> &targets, const Player *
 
 bool LuaHorse::targetsFeasible(const QList<const Player *> &targets, const Player *self) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (feasible == 0)
 		return Horse::targetsFeasible(targets, self);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	feasible.push(L);
+	const AuthorSkillFaults::Callback callback(L, feasible, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaHorse, 0);
 	lua_createtable(L, targets.length(), 0);
 	for (int i = 0; i < targets.length(); i++) {
@@ -3483,8 +3948,8 @@ bool LuaHorse::targetsFeasible(const QList<const Player *> &targets, const Playe
 	}
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3495,17 +3960,22 @@ bool LuaHorse::targetsFeasible(const QList<const Player *> &targets, const Playe
 
 bool LuaHorse::isAvailable(const Player *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (available == 0)
 		return Horse::isAvailable(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	available.push(L);
+	const AuthorSkillFaults::Callback callback(L, available, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaHorse, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3516,69 +3986,86 @@ bool LuaHorse::isAvailable(const Player *player) const
 
 void LuaHorse::onInstall(ServerPlayer *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_install == 0)
 		return Horse::onInstall(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_install.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_install, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaHorse, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		player->getRoom()->output(error_msg);
+	if (callback.call(2, 0)!=0) {
+		luaRoomCallbackError(L, callback, player ? player->getRoom() : nullptr);
 	}
 }
 
 void LuaHorse::onUninstall(ServerPlayer *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_uninstall == 0)
 		return Horse::onUninstall(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_uninstall.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_uninstall, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaHorse, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		player->getRoom()->output(error_msg);
+	if (callback.call(2, 0)!=0) {
+		luaRoomCallbackError(L, callback, player ? player->getRoom() : nullptr);
 	}
 }
 
 int LuaHorse::getCorrect(const Player *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return 0;
+
 	if (correct_func == 0)
 		return Horse::getCorrect(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	correct_func.push(L);
+	const AuthorSkillFaults::Callback callback(L, correct_func, this);
+	if (!callback.push())
+		return 0;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaHorse, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
-		return Horse::getCorrect(player);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
+		return callback.isAuthor() ? 0 : Horse::getCorrect(player);
 	}
 
 	int correct = lua_tointeger(L, -1);
 	lua_pop(L, 1);
 	return correct;
+
 }
 
 bool LuaOffensiveHorse::targetFilter(const QList<const Player *> &targets, const Player *to_select, const Player *self) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (filter == 0)
 		return OffensiveHorse::targetFilter(targets, to_select, self);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	filter.push(L);
+	const AuthorSkillFaults::Callback callback(L, filter, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaOffensiveHorse, 0);
 	lua_createtable(L, targets.length(), 0);
 	for (int i = 0; i < targets.length(); i++) {
@@ -3588,8 +4075,8 @@ bool LuaOffensiveHorse::targetFilter(const QList<const Player *> &targets, const
 	SWIG_NewPointerObj(L, to_select, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 4, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(4, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3600,17 +4087,22 @@ bool LuaOffensiveHorse::targetFilter(const QList<const Player *> &targets, const
 
 bool LuaOffensiveHorse::isAvailable(const Player *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (available == 0)
 		return OffensiveHorse::isAvailable(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	available.push(L);
+	const AuthorSkillFaults::Callback callback(L, available, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaOffensiveHorse, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3621,12 +4113,17 @@ bool LuaOffensiveHorse::isAvailable(const Player *player) const
 
 bool LuaOffensiveHorse::targetsFeasible(const QList<const Player *> &targets, const Player *self) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (feasible == 0)
 		return OffensiveHorse::targetsFeasible(targets, self);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	feasible.push(L);
+	const AuthorSkillFaults::Callback callback(L, feasible, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaOffensiveHorse, 0);
 	lua_createtable(L, targets.length(), 0);
 	for (int i = 0; i < targets.length(); i++) {
@@ -3635,8 +4132,8 @@ bool LuaOffensiveHorse::targetsFeasible(const QList<const Player *> &targets, co
 	}
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3647,69 +4144,86 @@ bool LuaOffensiveHorse::targetsFeasible(const QList<const Player *> &targets, co
 
 void LuaOffensiveHorse::onInstall(ServerPlayer *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_install == 0)
 		return OffensiveHorse::onInstall(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_install.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_install, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaOffensiveHorse, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		player->getRoom()->output(error_msg);
+	if (callback.call(2, 0)!=0) {
+		luaRoomCallbackError(L, callback, player ? player->getRoom() : nullptr);
 	}
 }
 
 void LuaOffensiveHorse::onUninstall(ServerPlayer *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_uninstall == 0)
 		return OffensiveHorse::onUninstall(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_uninstall.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_uninstall, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaOffensiveHorse, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		player->getRoom()->output(error_msg);
+	if (callback.call(2, 0)!=0) {
+		luaRoomCallbackError(L, callback, player ? player->getRoom() : nullptr);
 	}
 }
 
 int LuaOffensiveHorse::getCorrect(const Player *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return 0;
+
 	if (correct_func == 0)
 		return OffensiveHorse::getCorrect(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	correct_func.push(L);
+	const AuthorSkillFaults::Callback callback(L, correct_func, this);
+	if (!callback.push())
+		return 0;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaOffensiveHorse, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
-		return OffensiveHorse::getCorrect(player);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
+		return callback.isAuthor() ? 0 : OffensiveHorse::getCorrect(player);
 	}
 
 	int correct = lua_tointeger(L, -1);
 	lua_pop(L, 1);
 	return correct;
+
 }
 
 bool LuaDefensiveHorse::targetFilter(const QList<const Player *> &targets, const Player *to_select, const Player *self) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (filter == 0)
 		return DefensiveHorse::targetFilter(targets, to_select, self);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	filter.push(L);
+	const AuthorSkillFaults::Callback callback(L, filter, this);
+	if (!callback.push())
+		return false;
 
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaDefensiveHorse, 0);
 	lua_createtable(L, targets.length(), 0);
@@ -3720,8 +4234,8 @@ bool LuaDefensiveHorse::targetFilter(const QList<const Player *> &targets, const
 	SWIG_NewPointerObj(L, to_select, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 4, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(4, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3732,12 +4246,17 @@ bool LuaDefensiveHorse::targetFilter(const QList<const Player *> &targets, const
 
 bool LuaDefensiveHorse::targetsFeasible(const QList<const Player *> &targets, const Player *self) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (feasible == 0)
 		return DefensiveHorse::targetsFeasible(targets, self);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	feasible.push(L);
+	const AuthorSkillFaults::Callback callback(L, feasible, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaDefensiveHorse, 0);
 	lua_createtable(L, targets.length(), 0);
 	for (int i = 0; i < targets.length(); i++) {
@@ -3746,8 +4265,8 @@ bool LuaDefensiveHorse::targetsFeasible(const QList<const Player *> &targets, co
 	}
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3758,17 +4277,22 @@ bool LuaDefensiveHorse::targetsFeasible(const QList<const Player *> &targets, co
 
 bool LuaDefensiveHorse::isAvailable(const Player *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (available == 0)
 		return DefensiveHorse::isAvailable(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	available.push(L);
+	const AuthorSkillFaults::Callback callback(L, available, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaDefensiveHorse, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3779,69 +4303,86 @@ bool LuaDefensiveHorse::isAvailable(const Player *player) const
 
 void LuaDefensiveHorse::onInstall(ServerPlayer *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_install == 0)
 		return DefensiveHorse::onInstall(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_install.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_install, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaDefensiveHorse, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		player->getRoom()->output(error_msg);
+	if (callback.call(2, 0)!=0) {
+		luaRoomCallbackError(L, callback, player ? player->getRoom() : nullptr);
 	}
 }
 
 void LuaDefensiveHorse::onUninstall(ServerPlayer *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_uninstall == 0)
 		return DefensiveHorse::onUninstall(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_uninstall.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_uninstall, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaDefensiveHorse, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		player->getRoom()->output(error_msg);
+	if (callback.call(2, 0)!=0) {
+		luaRoomCallbackError(L, callback, player ? player->getRoom() : nullptr);
 	}
 }
 
 int LuaDefensiveHorse::getCorrect(const Player *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return 0;
+
 	if (correct_func == 0)
 		return DefensiveHorse::getCorrect(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	correct_func.push(L);
+	const AuthorSkillFaults::Callback callback(L, correct_func, this);
+	if (!callback.push())
+		return 0;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaDefensiveHorse, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
-		return DefensiveHorse::getCorrect(player);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
+		return callback.isAuthor() ? 0 : DefensiveHorse::getCorrect(player);
 	}
 
 	int correct = lua_tointeger(L, -1);
 	lua_pop(L, 1);
 	return correct;
+
 }
 
 bool LuaTreasure::targetFilter(const QList<const Player *> &targets, const Player *to_select, const Player *self) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (filter == 0)
 		return Treasure::targetFilter(targets, to_select, self);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	filter.push(L);
+	const AuthorSkillFaults::Callback callback(L, filter, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTreasure, 0);
 	lua_createtable(L, targets.length(), 0);
 	for (int i = 0; i < targets.length(); i++) {
@@ -3851,8 +4392,8 @@ bool LuaTreasure::targetFilter(const QList<const Player *> &targets, const Playe
 	SWIG_NewPointerObj(L, to_select, SWIGTYPE_p_Player, 0);
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 4, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(4, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3863,12 +4404,17 @@ bool LuaTreasure::targetFilter(const QList<const Player *> &targets, const Playe
 
 bool LuaTreasure::targetsFeasible(const QList<const Player *> &targets, const Player *self) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (feasible == 0)
 		return Treasure::targetsFeasible(targets, self);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	feasible.push(L);
+	const AuthorSkillFaults::Callback callback(L, feasible, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTreasure, 0);
 	lua_createtable(L, targets.length(), 0);
 	for (int i = 0; i < targets.length(); i++) {
@@ -3877,8 +4423,8 @@ bool LuaTreasure::targetsFeasible(const QList<const Player *> &targets, const Pl
 	}
 	SWIG_NewPointerObj(L, self, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 3, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(3, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3889,17 +4435,22 @@ bool LuaTreasure::targetsFeasible(const QList<const Player *> &targets, const Pl
 
 bool LuaTreasure::isAvailable(const Player *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (available == 0)
 		return Treasure::isAvailable(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	available.push(L);
+	const AuthorSkillFaults::Callback callback(L, available, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTreasure, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_Player, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 1, 0)!=0) {
-		Error(L);
+	if (callback.call(2, 1)!=0) {
+		Error(L, callback);
 		return false;
 	}
 
@@ -3910,71 +4461,90 @@ bool LuaTreasure::isAvailable(const Player *player) const
 
 void LuaTreasure::onInstall(ServerPlayer *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_install == 0)
 		return Treasure::onInstall(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_install.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_install, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTreasure, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		player->getRoom()->output(error_msg);
+	if (callback.call(2, 0)!=0) {
+		luaRoomCallbackError(L, callback, player ? player->getRoom() : nullptr);
 	}
 }
 
 void LuaTreasure::onUninstall(ServerPlayer *player) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return;
+
 	if (on_uninstall == 0)
 		return Treasure::onUninstall(player);
 
 	lua_State*L = LuaRuntime::currentState();
 
-	on_uninstall.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_uninstall, this);
+	if (!callback.push())
+		return;
 	SWIG_NewPointerObj(L, this, SWIGTYPE_p_LuaTreasure, 0);
 	SWIG_NewPointerObj(L, player, SWIGTYPE_p_ServerPlayer, 0);
 
-	if (LuaRuntime::protectedCall(L, 2, 0, 0)!=0) {
-		const char *error_msg = lua_tostring(L, -1);
-		lua_pop(L, 1);
-		player->getRoom()->output(error_msg);
+	if (callback.call(2, 0)!=0) {
+		luaRoomCallbackError(L, callback, player ? player->getRoom() : nullptr);
 	}
 }
-static bool luaActivePCall(lua_State *L, int nargs, int nresults, const char *callback)
+static bool luaActivePCall(lua_State *L, const AuthorSkillFaults::Callback &callback,
+                           int nargs, int nresults, const char *name)
 {
-	if (LuaRuntime::protectedCall(L, nargs, nresults, 0) == 0) return true;
-	qWarning("LuaViewAsSkillV2::%s error: %s", callback, lua_tostring(L, -1));
+	if (callback.call(nargs, nresults) == 0) return true;
+	if (!callback.isAuthor())
+		qWarning("LuaViewAsSkillV2::%s error: %s", name, lua_tostring(L, -1));
 	lua_pop(L, 1);
 	return false;
 }
 
 SkillInstanceRef LuaViewAsSkillV2::getUsageRef(const SkillContext &ctx) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return SkillInstanceRef();
+
 	if (!get_usage_ref) return ViewAsSkillV2::getUsageRef(ctx);
 	return luaSkillUsageRef(LuaRuntime::currentState(), get_usage_ref,
-		const_cast<LuaViewAsSkillV2 *>(this), SWIGTYPE_p_LuaViewAsSkillV2,
+		this, SWIGTYPE_p_LuaViewAsSkillV2,
 		ctx, "LuaViewAsSkillV2");
 }
 
 SkillInstanceRef LuaViewAsSkillV2::getAmountRef(const SkillContext &ctx) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return SkillInstanceRef();
+
 	if (!get_amount_ref) return ViewAsSkillV2::getAmountRef(ctx);
 	return luaSkillUsageRef(LuaRuntime::currentState(), get_amount_ref,
-		const_cast<LuaViewAsSkillV2 *>(this), SWIGTYPE_p_LuaViewAsSkillV2,
+		this, SWIGTYPE_p_LuaViewAsSkillV2,
 		ctx, "LuaViewAsSkillV2 amount");
 }
 
 bool LuaViewAsSkillV2::canActivate(const ActiveSkillRequest &request) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (!can_activate) return ViewAsSkillV2::canActivate(request);
 	lua_State *L = LuaRuntime::currentState();
-	can_activate.push(L);
+	const AuthorSkillFaults::Callback callback(L, can_activate, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, const_cast<LuaViewAsSkillV2 *>(this), SWIGTYPE_p_LuaViewAsSkillV2, 0);
 	SWIG_NewPointerObj(L, const_cast<ActiveSkillRequest *>(&request), SWIGTYPE_p_ActiveSkillRequest, 0);
-	if (!luaActivePCall(L, 2, 1, "can_activate")) return false;
+	if (!luaActivePCall(L, callback, 2, 1, "can_activate")) return false;
 	const bool result = lua_toboolean(L, -1);
 	lua_pop(L, 1);
 	return result;
@@ -3982,13 +4552,18 @@ bool LuaViewAsSkillV2::canActivate(const ActiveSkillRequest &request) const
 
 bool LuaViewAsSkillV2::canSelectCard(const ActiveSkillRequest &request, const Card *candidate) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (!can_select_card) return ViewAsSkillV2::canSelectCard(request, candidate);
 	lua_State *L = LuaRuntime::currentState();
-	can_select_card.push(L);
+	const AuthorSkillFaults::Callback callback(L, can_select_card, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, const_cast<LuaViewAsSkillV2 *>(this), SWIGTYPE_p_LuaViewAsSkillV2, 0);
 	SWIG_NewPointerObj(L, const_cast<ActiveSkillRequest *>(&request), SWIGTYPE_p_ActiveSkillRequest, 0);
 	SWIG_NewPointerObj(L, const_cast<Card *>(candidate), SWIGTYPE_p_Card, 0);
-	if (!luaActivePCall(L, 3, 1, "can_select_card")) return false;
+	if (!luaActivePCall(L, callback, 3, 1, "can_select_card")) return false;
 	const bool result = lua_toboolean(L, -1);
 	lua_pop(L, 1);
 	return result;
@@ -3996,12 +4571,17 @@ bool LuaViewAsSkillV2::canSelectCard(const ActiveSkillRequest &request, const Ca
 
 bool LuaViewAsSkillV2::cardSelectionFeasible(const ActiveSkillRequest &request) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (!card_selection_feasible) return ViewAsSkillV2::cardSelectionFeasible(request);
 	lua_State *L = LuaRuntime::currentState();
-	card_selection_feasible.push(L);
+	const AuthorSkillFaults::Callback callback(L, card_selection_feasible, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, const_cast<LuaViewAsSkillV2 *>(this), SWIGTYPE_p_LuaViewAsSkillV2, 0);
 	SWIG_NewPointerObj(L, const_cast<ActiveSkillRequest *>(&request), SWIGTYPE_p_ActiveSkillRequest, 0);
-	if (!luaActivePCall(L, 2, 1, "card_selection_feasible")) return false;
+	if (!luaActivePCall(L, callback, 2, 1, "card_selection_feasible")) return false;
 	const bool result = lua_toboolean(L, -1);
 	lua_pop(L, 1);
 	return result;
@@ -4009,12 +4589,17 @@ bool LuaViewAsSkillV2::cardSelectionFeasible(const ActiveSkillRequest &request) 
 
 const Card *LuaViewAsSkillV2::createCard(const ActiveSkillRequest &request) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return nullptr;
+
 	if (!create_card) return ViewAsSkillV2::createCard(request);
 	lua_State *L = LuaRuntime::currentState();
-	create_card.push(L);
+	const AuthorSkillFaults::Callback callback(L, create_card, this);
+	if (!callback.push())
+		return nullptr;
 	SWIG_NewPointerObj(L, const_cast<LuaViewAsSkillV2 *>(this), SWIGTYPE_p_LuaViewAsSkillV2, 0);
 	SWIG_NewPointerObj(L, const_cast<ActiveSkillRequest *>(&request), SWIGTYPE_p_ActiveSkillRequest, 0);
-	if (!luaActivePCall(L, 2, 1, "create_card")) return nullptr;
+	if (!luaActivePCall(L, callback, 2, 1, "create_card")) return nullptr;
 	void *card = nullptr;
 	const int converted = SWIG_ConvertPtr(L, -1, &card, SWIGTYPE_p_Card, 0);
 	lua_pop(L, 1);
@@ -4023,13 +4608,18 @@ const Card *LuaViewAsSkillV2::createCard(const ActiveSkillRequest &request) cons
 
 bool LuaViewAsSkillV2::allowDeclaration(const Player *player, const QString &name) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (!allow_declaration) return ViewAsSkillV2::allowDeclaration(player, name);
 	lua_State *L = LuaRuntime::currentState();
-	allow_declaration.push(L);
+	const AuthorSkillFaults::Callback callback(L, allow_declaration, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, const_cast<LuaViewAsSkillV2 *>(this), SWIGTYPE_p_LuaViewAsSkillV2, 0);
 	SWIG_NewPointerObj(L, const_cast<Player *>(player), SWIGTYPE_p_Player, 0);
 	lua_pushstring(L, name.toUtf8().constData());
-	if (!luaActivePCall(L, 3, 1, "allow_declaration")) return false;
+	if (!luaActivePCall(L, callback, 3, 1, "allow_declaration")) return false;
 	const bool result = lua_toboolean(L, -1);
 	lua_pop(L, 1);
 	return result;
@@ -4037,13 +4627,18 @@ bool LuaViewAsSkillV2::allowDeclaration(const Player *player, const QString &nam
 
 Card *LuaViewAsSkillV2::buildCard(const ActiveSkillRequest &request, const QString &name) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return nullptr;
+
 	if (!build_card) return ViewAsSkillV2::buildCard(request, name);
 	lua_State *L = LuaRuntime::currentState();
-	build_card.push(L);
+	const AuthorSkillFaults::Callback callback(L, build_card, this);
+	if (!callback.push())
+		return nullptr;
 	SWIG_NewPointerObj(L, const_cast<LuaViewAsSkillV2 *>(this), SWIGTYPE_p_LuaViewAsSkillV2, 0);
 	SWIG_NewPointerObj(L, const_cast<ActiveSkillRequest *>(&request), SWIGTYPE_p_ActiveSkillRequest, 0);
 	lua_pushstring(L, name.toUtf8().constData());
-	if (!luaActivePCall(L, 3, 1, "build_card")) return nullptr;
+	if (!luaActivePCall(L, callback, 3, 1, "build_card")) return nullptr;
 	void *card = nullptr;
 	const int converted = SWIG_ConvertPtr(L, -1, &card, SWIGTYPE_p_Card, 0);
 	lua_pop(L, 1);
@@ -4052,14 +4647,19 @@ Card *LuaViewAsSkillV2::buildCard(const ActiveSkillRequest &request, const QStri
 
 bool LuaViewAsSkillV2::cost(Room *room, SkillContext &context, const ActiveSkillRequest &request) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (!on_cost) return ViewAsSkillV2::cost(room, context, request);
 	lua_State *L = LuaRuntime::currentState();
-	on_cost.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_cost, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, const_cast<LuaViewAsSkillV2 *>(this), SWIGTYPE_p_LuaViewAsSkillV2, 0);
 	SWIG_NewPointerObj(L, room, SWIGTYPE_p_Room, 0);
 	SWIG_NewPointerObj(L, &context, SWIGTYPE_p_SkillContext, 0);
 	SWIG_NewPointerObj(L, const_cast<ActiveSkillRequest *>(&request), SWIGTYPE_p_ActiveSkillRequest, 0);
-	if (!luaActivePCall(L, 4, 1, "cost")) return false;
+	if (!luaActivePCall(L, callback, 4, 1, "cost")) return false;
 	const bool result = lua_toboolean(L, -1);
 	lua_pop(L, 1);
 	return result;
@@ -4067,14 +4667,19 @@ bool LuaViewAsSkillV2::cost(Room *room, SkillContext &context, const ActiveSkill
 
 bool LuaViewAsSkillV2::pay(Room *room, SkillContext &context, const ActiveSkillRequest &request) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (!on_pay) return ViewAsSkillV2::pay(room, context, request);
 	lua_State *L = LuaRuntime::currentState();
-	on_pay.push(L);
+	const AuthorSkillFaults::Callback callback(L, on_pay, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, const_cast<LuaViewAsSkillV2 *>(this), SWIGTYPE_p_LuaViewAsSkillV2, 0);
 	SWIG_NewPointerObj(L, room, SWIGTYPE_p_Room, 0);
 	SWIG_NewPointerObj(L, &context, SWIGTYPE_p_SkillContext, 0);
 	SWIG_NewPointerObj(L, const_cast<ActiveSkillRequest *>(&request), SWIGTYPE_p_ActiveSkillRequest, 0);
-	if (!luaActivePCall(L, 4, 1, "pay")) return false;
+	if (!luaActivePCall(L, callback, 4, 1, "pay")) return false;
 	const bool result = lua_toboolean(L, -1);
 	lua_pop(L, 1);
 	return result;
@@ -4092,14 +4697,19 @@ static void pushActiveTargets(lua_State *L, const QList<const Player *> &selecte
 bool LuaViewAsSkillV2::canSelectTarget(const ActiveSkillRequest &request, const QList<const Player *> &selected,
 		const Player *candidate) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (!can_select_target) return ViewAsSkillV2::canSelectTarget(request, selected, candidate);
 	lua_State *L = LuaRuntime::currentState();
-	can_select_target.push(L);
+	const AuthorSkillFaults::Callback callback(L, can_select_target, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, const_cast<LuaViewAsSkillV2 *>(this), SWIGTYPE_p_LuaViewAsSkillV2, 0);
 	SWIG_NewPointerObj(L, const_cast<ActiveSkillRequest *>(&request), SWIGTYPE_p_ActiveSkillRequest, 0);
 	pushActiveTargets(L, selected);
 	SWIG_NewPointerObj(L, const_cast<Player *>(candidate), SWIGTYPE_p_Player, 0);
-	if (!luaActivePCall(L, 4, 1, "can_select_target")) return false;
+	if (!luaActivePCall(L, callback, 4, 1, "can_select_target")) return false;
 	const bool result = lua_toboolean(L, -1);
 	lua_pop(L, 1);
 	return result;
@@ -4107,24 +4717,30 @@ bool LuaViewAsSkillV2::canSelectTarget(const ActiveSkillRequest &request, const 
 
 bool LuaViewAsSkillV2::targetsFeasible(const ActiveSkillRequest &request, const QList<const Player *> &selected) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return false;
+
 	if (!targets_feasible) return ViewAsSkillV2::targetsFeasible(request, selected);
 	lua_State *L = LuaRuntime::currentState();
-	targets_feasible.push(L);
+	const AuthorSkillFaults::Callback callback(L, targets_feasible, this);
+	if (!callback.push())
+		return false;
 	SWIG_NewPointerObj(L, const_cast<LuaViewAsSkillV2 *>(this), SWIGTYPE_p_LuaViewAsSkillV2, 0);
 	SWIG_NewPointerObj(L, const_cast<ActiveSkillRequest *>(&request), SWIGTYPE_p_ActiveSkillRequest, 0);
 	pushActiveTargets(L, selected);
-	if (!luaActivePCall(L, 3, 1, "targets_feasible")) return false;
+	if (!luaActivePCall(L, callback, 3, 1, "targets_feasible")) return false;
 	const bool result = lua_toboolean(L, -1);
 	lua_pop(L, 1);
 	return result;
 }
 
-static ViewAsSkillV2::EffectFlow luaActiveEffectResult(lua_State *L, const LuaFunction &callback,
+static ViewAsSkillV2::EffectFlow luaActiveEffectResult(lua_State *L, const LuaFunction &ref,
 	const LuaViewAsSkillV2 *self, SkillContext &context, ServerPlayer *target,
 	const QList<ServerPlayer *> *targets, const char *name)
 {
-	if (!callback) return ViewAsSkillV2::ContinueEffects;
-	callback.push(L);
+	const AuthorSkillFaults::Callback callback(L, ref, self);
+	if (!callback.push())
+		return ViewAsSkillV2::FinishSkill;
 	SWIG_NewPointerObj(L, const_cast<LuaViewAsSkillV2 *>(self), SWIGTYPE_p_LuaViewAsSkillV2, 0);
 	SWIG_NewPointerObj(L, &context, SWIGTYPE_p_SkillContext, 0);
 	int nargs = 2;
@@ -4139,7 +4755,7 @@ static ViewAsSkillV2::EffectFlow luaActiveEffectResult(lua_State *L, const LuaFu
 		}
 		++nargs;
 	}
-	if (!luaActivePCall(L, nargs, 1, name)) return ViewAsSkillV2::FinishSkill;
+	if (!luaActivePCall(L, callback, nargs, 1, name)) return ViewAsSkillV2::FinishSkill;
 	const ViewAsSkillV2::EffectFlow result = lua_isnil(L, -1)
 		? ViewAsSkillV2::ContinueEffects
 		: static_cast<ViewAsSkillV2::EffectFlow>(lua_tointeger(L, -1));
@@ -4149,12 +4765,18 @@ static ViewAsSkillV2::EffectFlow luaActiveEffectResult(lua_State *L, const LuaFu
 
 ViewAsSkillV2::EffectFlow LuaViewAsSkillV2::effect(SkillContext &context) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return ViewAsSkillV2::FinishSkill;
+
 	if (!on_effect) return ViewAsSkillV2::effect(context);
 	return luaActiveEffectResult(LuaRuntime::currentState(), on_effect, this, context, nullptr, nullptr, "on_effect");
 }
 
 ViewAsSkillV2::EffectFlow LuaViewAsSkillV2::effectOnTarget(SkillContext &context, ServerPlayer *target) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return ViewAsSkillV2::FinishSkill;
+
 	if (!on_effect_target) return ViewAsSkillV2::effectOnTarget(context, target);
 	return luaActiveEffectResult(LuaRuntime::currentState(), on_effect_target, this, context, target, nullptr, "on_effect_target");
 }
@@ -4162,6 +4784,9 @@ ViewAsSkillV2::EffectFlow LuaViewAsSkillV2::effectOnTarget(SkillContext &context
 ViewAsSkillV2::EffectFlow LuaViewAsSkillV2::effectOnTargetGroup(SkillContext &context,
 	const QList<ServerPlayer *> &targets) const
 {
+	if (AuthorSkillFaults::isSkillDisabled(this))
+		return ViewAsSkillV2::FinishSkill;
+
 	if (!on_effect_target_group) return ViewAsSkillV2::effectOnTargetGroup(context, targets);
 	return luaActiveEffectResult(LuaRuntime::currentState(), on_effect_target_group, this, context, nullptr, &targets,
 		"on_effect_target_group");

@@ -4,12 +4,16 @@ public:
 	QVariant(int);
 	QVariant(const char *);
 	QVariant(bool);
+	bool isNull() const;
 	int toInt() const;
 	QString toString() const;
 	QStringList toStringList() const;
 	bool toBool() const;
 };
 
+// Lua owns the snapshot. Build it in its final allocation so the wrapper
+// does not assign a temporary, copy it again and release both event payloads.
+%newobject QVariant::toMoveOneTime;
 %extend QVariant {
 	void setValue(int value) {
 		$self->setValue(QVariant::fromValue(value));
@@ -123,8 +127,19 @@ public:
 		$self->setValue(QVariant::fromValue(*move));
 	}
 
-	CardsMoveOneTimeStruct toMoveOneTime() const{
-		return $self->value<CardsMoveOneTimeStruct>();
+	CardsMoveOneTimeStruct *toMoveOneTime() const{
+		return new CardsMoveOneTimeStruct($self->value<CardsMoveOneTimeStruct>());
+	}
+
+	// A miss is conclusive only for an exact move payload. Never lend a
+	// pointer to Lua: an earlier or nested interceptor may replace the data.
+	bool moveMayLeaveOrEnter(int fromPlace, int toPlace) const{
+		if ($self->userType() != qMetaTypeId<CardsMoveOneTimeStruct>()) return true;
+		const auto *move = static_cast<const CardsMoveOneTimeStruct *>($self->constData());
+		if (int(move->to_place) == toPlace) return true;
+		for (const auto place : move->from_places)
+			if (int(place) == fromPlace) return true;
+		return false;
 	}
 
 	void setValue(CardResponseStruct *resp) {

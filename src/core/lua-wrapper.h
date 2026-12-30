@@ -679,6 +679,9 @@ class LuaSkillCard : public SkillCard
 public:
     LuaSkillCard(const QString &name, const QString &skillName);
     LuaSkillCard *clone() const;
+    const QString &authorSkillName() const { return m_skillName; }
+    void registerPrototype();
+    static bool hasLocalPrototype(const QString &name);
     inline void setTargetFixed(bool target_fixed)
     {
         this->target_fixed = target_fixed;
