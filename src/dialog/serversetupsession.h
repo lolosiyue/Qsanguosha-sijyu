@@ -10,9 +10,20 @@
 class ServerSetupSession : public QObject
 {
     Q_OBJECT
+    // Phone party hosting runs the dedicated server as a child process, which XP and Android builds do not ship.
+    Q_PROPERTY(bool partyHostAvailable READ partyHostAvailable CONSTANT)
 
 public:
     explicit ServerSetupSession(QObject *parent = nullptr);
+
+    bool partyHostAvailable() const
+    {
+#if defined(QSAN_XP_LEGACY) || defined(Q_OS_ANDROID)
+        return false;
+#else
+        return true;
+#endif
+    }
 
     Q_INVOKABLE QVariantMap load() const;
     // Mode entries in dialog order: grouped modes, single modes, then scenarios and mini scenes.
@@ -29,7 +40,7 @@ public:
     Q_INVOKABLE bool editCustomMiniScene();
     Q_INVOKABLE void editBossMode();
 
-    // acceptType -1 starts a console game; 1 hosts a server.
+    // acceptType -1 starts a console game; 1 hosts a server; 2 hosts a phone party.
     Q_INVOKABLE void start(const QVariantMap &values, int acceptType);
 
     static void commit(const QVariantMap &values);

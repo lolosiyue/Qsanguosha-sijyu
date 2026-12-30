@@ -15,6 +15,14 @@
     <file alias="SettingsScene.qml">SettingsScene.qml</file>
     <file alias="RecordScene.qml">RecordScene.qml</file>
     <file alias="ScenarioWorksScene.qml">ScenarioWorksScene.qml</file>
+    <file alias="AuthorContentScene.qml">AuthorContentScene.qml</file>
+    <file alias="AuthorEntryDelegate.qml">AuthorEntryDelegate.qml</file>
+    <file alias="AuthorReviewDialog.qml">AuthorReviewDialog.qml</file>
+    <file alias="AuthorFaultPanel.qml">AuthorFaultPanel.qml</file>
+    <file alias="AuthorNoticeBanner.qml">AuthorNoticeBanner.qml</file>
+    <file alias="RoguelikeScene.qml">RoguelikeScene.qml</file>
+    <file alias="CareerScene.qml">CareerScene.qml</file>
+    <file alias="ExpeditionOrders.qml">ExpeditionOrders.qml</file>
     <file alias="ServerScene.qml">ServerScene.qml</file>
     <file alias="CardBrowserTile.qml">CardBrowserTile.qml</file>
     <file alias="CardComboBox.qml">CardComboBox.qml</file>

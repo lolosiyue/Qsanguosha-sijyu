@@ -25,6 +25,9 @@ public:
     void addButton(QAction *action);
     void setServerLogBackground();
     void switchToServer(Server *server);
+    // The same log view without a Server; the owner feeds it through appendServerLog().
+    void switchToPartyHost();
+    void appendServerLog(const QString &line);
 #ifdef QSAN_XP_LEGACY
     void switchToServer(LocalServerController *controller);
 #endif

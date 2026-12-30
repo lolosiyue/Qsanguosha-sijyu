@@ -595,6 +595,20 @@ void StartScene::switchToServer(Server *server)
     relayout();
 }
 
+void StartScene::switchToPartyHost()
+{
+    switchToServer(static_cast<Server *>(nullptr));
+    server_log->document()->setMaximumBlockCount(1000);
+}
+
+void StartScene::appendServerLog(const QString &line)
+{
+    // The span makes QTextEdit parse the escaped line as HTML; without a tag, text with
+    // quotes or ampersands would be shown as plain text with its entities visible.
+    if (server_log)
+        server_log->append(QStringLiteral("<span>") + line.toHtmlEscaped() + QStringLiteral("</span>"));
+}
+
 void StartScene::printServerInfo()
 {
     if (!m_server)

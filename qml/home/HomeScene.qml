@@ -60,7 +60,8 @@ Item {
 
     property string visualMode: homeController ? homeController.visualMode : "normal"
     property real uiScale: 1.0
-    readonly property bool compact: Config.responsiveUiEnabled
+    // The expedition's field manual reflows at the window's real reading width.
+    readonly property bool compact: (Config.responsiveUiEnabled || root.roguelikeOpen || root.careerOpen)
                                     && (width < 900 || height > width)
     readonly property var navBar: compact ? compactShell : bottomBar
     onCompactChanged: Qt.callLater(restoreHomeKeyboard)
@@ -70,8 +71,11 @@ Item {
     readonly property bool replaysOpen: homeController.currentPage === "replays"
     readonly property bool worksOpen: homeController.currentPage === "works"
     readonly property bool serverOpen: homeController.currentPage === "server"
+    readonly property bool roguelikeOpen: homeController.currentPage === "roguelike"
+    readonly property bool careerOpen: homeController.currentPage === "career"
+    readonly property bool authorOpen: homeController.currentPage === "author"
     readonly property bool subPageOpen: generalsOpen || cardsOpen || settingsOpen || replaysOpen || worksOpen
-                                        || serverOpen
+                                        || serverOpen || roguelikeOpen || careerOpen || authorOpen
     property bool generalsMounted: false
     property bool cardsMounted: false
     // Card a general's skill text linked to before CardScene finished loading.
@@ -80,6 +84,8 @@ Item {
     property bool replaysMounted: false
     property bool worksMounted: false
     property bool serverMounted: false
+    property bool roguelikeMounted: false
+    property bool authorMounted: false
     property bool tvKeepTabFocus: false
     property double tvTabCycleAt: 0
     readonly property bool generalPageBusy: {
@@ -91,6 +97,11 @@ Item {
         if (!cardsOpen)
             return false
         return cardPage.status !== Loader.Ready || cardPage.item === null
+    }
+    readonly property bool authorPageBusy: {
+        if (!authorOpen)
+            return false
+        return authorPage.status !== Loader.Ready || authorPage.item === null
     }
     readonly property bool cardsReadyForSmoke: cardsOpen && cardPage.status === Loader.Ready
                                                 && cardPage.item !== null
@@ -116,6 +127,14 @@ Item {
     onWorksOpenChanged: {
         if (worksOpen)
             worksMounted = true
+    }
+    onRoguelikeOpenChanged: {
+        if (roguelikeOpen)
+            roguelikeMounted = true
+    }
+    onAuthorOpenChanged: {
+        if (authorOpen)
+            authorMounted = true
     }
 
     // The server page reads Config on every entry; a loaded page is reused.
@@ -235,6 +254,7 @@ Item {
                     onGeneralsClicked: homeController.openGenerals()
                     onCardsClicked: homeController.openCards()
                     onReplaysClicked: homeController.openReplays()
+                    onAuthorClicked: homeController.openAuthorContent()
                     onSettingsClicked: homeController.openSettings()
                 }
             }
@@ -320,6 +340,8 @@ Item {
                 onJoinGameClicked: homeController.joinGame()
                 onStartServerClicked: homeController.startServer()
                 onScenarioWorksClicked: homeController.openScenarioWorks()
+                onRoguelikeClicked: homeController.openRoguelike()
+                onCareerClicked: homeController.openCareer()
             }
 
             HomeSideBar {
@@ -740,6 +762,52 @@ Item {
             }
 
             Loader {
+                id: roguelikePage
+                parent: root.compact ? compactShell.pageHost : uiCanvas
+                anchors.fill: parent
+                anchors.leftMargin: root.compact ? HomeTheme.compactGap : 0
+                anchors.rightMargin: root.compact ? HomeTheme.compactGap : 0
+                anchors.bottomMargin: root.compact ? 0 : 148
+                z: 40
+                active: root.roguelikeMounted
+                source: "RoguelikeScene.qml"
+                visible: root.roguelikeOpen
+                onLoaded: {
+                    if (root.roguelikeOpen) {
+                        root.applyRoguelikeNavGraph()
+                        roguelikePage.item.takeKeyboard()
+                    }
+                }
+            }
+
+            Loader {
+                id: careerPage
+                parent: root.compact ? compactShell.pageHost : uiCanvas
+                anchors.fill: parent
+                anchors.margins: root.compact ? HomeTheme.compactGap : 20
+                anchors.bottomMargin: root.compact ? 0 : 148
+                z: 40
+                active: root.careerOpen
+                source: "CareerScene.qml"
+                visible: root.careerOpen
+                onLoaded: item.takeKeyboard()
+            }
+            Binding {
+                target: roguelikePage.item
+                property: "compact"
+                value: root.compact
+                when: roguelikePage.item !== null
+            }
+            Connections {
+                target: roguelikePage.item
+                ignoreUnknownSignals: true
+                function onNavigationEndpointChanged() {
+                    if (root.roguelikeOpen)
+                        Qt.callLater(root.applyRoguelikeNavGraph)
+                }
+            }
+
+            Loader {
                 id: worksPage
                 parent: root.compact ? compactShell.pageHost : uiCanvas
 
@@ -811,6 +879,88 @@ Item {
                 function onNavigationEndpointChanged() {
                     if (root.serverOpen)
                         Qt.callLater(root.applyServerNavGraph)
+                }
+            }
+
+            // Author content: mounted on first visit only, so extensions are never scanned at boot.
+            Loader {
+                id: authorPage
+                parent: root.compact ? compactShell.pageHost : uiCanvas
+
+                anchors.fill: parent
+                // Sheared panel edges overhang their box; the compact host clips at its edges.
+                anchors.leftMargin: root.compact ? HomeTheme.compactGap : 0
+                anchors.rightMargin: root.compact ? HomeTheme.compactGap : 0
+                anchors.bottomMargin: root.compact ? 0 : 148
+                z: 40
+                asynchronous: true
+                active: root.authorMounted
+                source: "AuthorContentScene.qml"
+                visible: root.authorOpen && !root.authorPageBusy
+                onStatusChanged: {
+                    if (status === Loader.Ready && authorPage.item && root.authorOpen) {
+                        root.applyAuthorNavGraph()
+                        if (!root.tvKeepTabFocus)
+                            authorPage.item.takeKeyboard()
+                    }
+                }
+            }
+
+            Binding {
+                target: authorPage.item
+                property: "compact"
+                value: root.compact
+                when: authorPage.item !== null
+            }
+
+            Connections {
+                target: authorPage.item
+                ignoreUnknownSignals: true
+                function onNavigationEndpointChanged() {
+                    if (root.authorOpen)
+                        Qt.callLater(root.applyAuthorNavGraph)
+                }
+            }
+
+            // Desktop placeholder while the asynchronous author page compiles; compact shows "Now loading...".
+            Item {
+                // Anchored to the canvas: in compact mode authorPage moves into the compact shell.
+                anchors.fill: parent
+                anchors.bottomMargin: 148
+                z: 41
+                visible: root.authorOpen && root.authorPageBusy && !root.compact
+
+                Column {
+                    anchors.fill: parent
+                    anchors.leftMargin: HomeTheme.cardPageHMargin
+                    anchors.rightMargin: HomeTheme.cardPageHMargin
+                    anchors.topMargin: HomeTheme.cardPageTopMargin
+                    anchors.bottomMargin: HomeTheme.cardPageBottomMargin
+                    spacing: HomeTheme.cardPanelGap
+
+                    SkeletonBlock {
+                        width: parent.width
+                        height: HomeTheme.cardHeaderHeight
+                        radius: HomeTheme.cardPanelRadius
+                    }
+
+                    Row {
+                        width: parent.width
+                        height: parent.height - HomeTheme.cardHeaderHeight - HomeTheme.cardPanelGap
+                        spacing: HomeTheme.cardPanelGap
+
+                        SkeletonBlock {
+                            width: Math.round(parent.width * HomeTheme.authorListShare)
+                            height: parent.height
+                            radius: HomeTheme.cardPanelRadius
+                        }
+                        SkeletonBlock {
+                            width: parent.width - Math.round(parent.width * HomeTheme.authorListShare)
+                                   - HomeTheme.cardPanelGap
+                            height: parent.height
+                            radius: HomeTheme.cardPanelRadius
+                        }
+                    }
                 }
             }
 
@@ -926,7 +1076,7 @@ Item {
         transformOrigin: Item.TopLeft
         visible: root.compact
         subPageOpen: root.subPageOpen
-        pageLoading: root.generalPageBusy || root.cardPageBusy
+        pageLoading: root.generalPageBusy || root.cardPageBusy || root.authorPageBusy
     }
 
     HomePointerFx {
@@ -947,9 +1097,22 @@ Item {
 
         actionPanel.quickJoinBtn.KeyNavigation.down = actionPanel.joinGameBtn
         actionPanel.joinGameBtn.KeyNavigation.down = actionPanel.startServerBtn
-        actionPanel.startServerBtn.KeyNavigation.down = actionPanel.worksBtn.visible ? actionPanel.worksBtn : bottomBar.replaysBtn
-        actionPanel.worksBtn.KeyNavigation.up = actionPanel.startServerBtn
-        actionPanel.worksBtn.KeyNavigation.down = bottomBar.replaysBtn
+        var afterCareer = actionPanel.growthBtn.visible ? actionPanel.growthBtn : bottomBar.replaysBtn
+        var afterWorks = actionPanel.careerBtn.visible ? actionPanel.careerBtn : afterCareer
+        var afterServer = actionPanel.worksBtn.visible ? actionPanel.worksBtn : afterWorks
+        actionPanel.startServerBtn.KeyNavigation.down = actionPanel.roguelikeBtn.visible ? actionPanel.roguelikeBtn : afterServer
+        actionPanel.roguelikeBtn.KeyNavigation.up = actionPanel.startServerBtn
+        actionPanel.roguelikeBtn.KeyNavigation.down = afterServer
+        actionPanel.roguelikeBtn.KeyNavigation.right = sideBar.layoutBtn
+        actionPanel.worksBtn.KeyNavigation.up = actionPanel.roguelikeBtn.visible ? actionPanel.roguelikeBtn : actionPanel.startServerBtn
+        actionPanel.worksBtn.KeyNavigation.down = afterWorks
+        actionPanel.careerBtn.KeyNavigation.up = actionPanel.worksBtn.visible ? actionPanel.worksBtn
+            : actionPanel.roguelikeBtn.visible ? actionPanel.roguelikeBtn : actionPanel.startServerBtn
+        actionPanel.careerBtn.KeyNavigation.down = afterCareer
+        actionPanel.careerBtn.KeyNavigation.right = sideBar.layoutBtn
+        actionPanel.growthBtn.KeyNavigation.up = actionPanel.growthBtn.KeyNavigation.backtab
+        actionPanel.growthBtn.KeyNavigation.down = bottomBar.replaysBtn
+        actionPanel.growthBtn.KeyNavigation.right = sideBar.layoutBtn
         actionPanel.startServerBtn.KeyNavigation.up = actionPanel.joinGameBtn
         actionPanel.joinGameBtn.KeyNavigation.up = actionPanel.quickJoinBtn
         actionPanel.quickJoinBtn.KeyNavigation.up = bottomBar.homeBtn
@@ -965,33 +1128,23 @@ Item {
         sideBar.aboutBtn.KeyNavigation.up = sideBar.settingsBtn
         sideBar.settingsBtn.KeyNavigation.up = sideBar.layoutBtn
 
-        bottomBar.homeBtn.KeyNavigation.right = bottomBar.generalsBtn
-        bottomBar.generalsBtn.KeyNavigation.right = bottomBar.cardsBtn
-        bottomBar.cardsBtn.KeyNavigation.right = bottomBar.replaysBtn
-        bottomBar.replaysBtn.KeyNavigation.right = bottomBar.settingsBtn
-        bottomBar.settingsBtn.KeyNavigation.right = bottomBar.homeBtn
-        bottomBar.settingsBtn.KeyNavigation.left = bottomBar.replaysBtn
-        bottomBar.replaysBtn.KeyNavigation.left = bottomBar.cardsBtn
-        bottomBar.cardsBtn.KeyNavigation.left = bottomBar.generalsBtn
-        bottomBar.generalsBtn.KeyNavigation.left = bottomBar.homeBtn
-        bottomBar.homeBtn.KeyNavigation.left = bottomBar.settingsBtn
+        // Close the visible dock tabs into one ring; the author tab joins it only where it is shown.
+        var dockTabs = bottomBar.visibleButtons()
+        for (var t = 0; t < dockTabs.length; ++t) {
+            var nextTab = dockTabs[(t + 1) % dockTabs.length]
+            var prevTab = dockTabs[(t - 1 + dockTabs.length) % dockTabs.length]
+            dockTabs[t].KeyNavigation.right = nextTab
+            dockTabs[t].KeyNavigation.left = prevTab
+            dockTabs[t].KeyNavigation.tab = nextTab
+            dockTabs[t].KeyNavigation.backtab = prevTab
+        }
 
         bottomBar.homeBtn.KeyNavigation.up = actionPanel.quickJoinBtn
         bottomBar.generalsBtn.KeyNavigation.up = actionPanel.joinGameBtn
         bottomBar.cardsBtn.KeyNavigation.up = actionPanel.startServerBtn
         bottomBar.replaysBtn.KeyNavigation.up = actionPanel.quickJoinBtn
+        bottomBar.authorBtn.KeyNavigation.up = actionPanel.startServerBtn
         bottomBar.settingsBtn.KeyNavigation.up = actionPanel.joinGameBtn
-
-        bottomBar.homeBtn.KeyNavigation.tab = bottomBar.generalsBtn
-        bottomBar.generalsBtn.KeyNavigation.tab = bottomBar.cardsBtn
-        bottomBar.cardsBtn.KeyNavigation.tab = bottomBar.replaysBtn
-        bottomBar.replaysBtn.KeyNavigation.tab = bottomBar.settingsBtn
-        bottomBar.settingsBtn.KeyNavigation.tab = bottomBar.homeBtn
-        bottomBar.homeBtn.KeyNavigation.backtab = bottomBar.settingsBtn
-        bottomBar.generalsBtn.KeyNavigation.backtab = bottomBar.homeBtn
-        bottomBar.cardsBtn.KeyNavigation.backtab = bottomBar.generalsBtn
-        bottomBar.replaysBtn.KeyNavigation.backtab = bottomBar.cardsBtn
-        bottomBar.settingsBtn.KeyNavigation.backtab = bottomBar.replaysBtn
     }
 
     function applyGeneralsNavGraph() {
@@ -1008,6 +1161,7 @@ Item {
         root.navBar.generalsBtn.KeyNavigation.up = g.searchField
         root.navBar.cardsBtn.KeyNavigation.up = g.searchField
         root.navBar.replaysBtn.KeyNavigation.up = g.searchField
+        root.navBar.authorBtn.KeyNavigation.up = g.searchField
         root.navBar.settingsBtn.KeyNavigation.up = g.searchField
         root.navBar.settingsBtn.KeyNavigation.tab = g.searchField
         root.navBar.homeBtn.KeyNavigation.backtab = g.banBtn
@@ -1036,6 +1190,7 @@ Item {
         root.navBar.generalsBtn.KeyNavigation.up = c.searchField
         root.navBar.cardsBtn.KeyNavigation.up = c.lastControl
         root.navBar.replaysBtn.KeyNavigation.up = c.searchField
+        root.navBar.authorBtn.KeyNavigation.up = c.searchField
         root.navBar.settingsBtn.KeyNavigation.up = c.searchField
         root.navBar.settingsBtn.KeyNavigation.tab = c.backButton
         root.navBar.cardsBtn.KeyNavigation.backtab = c.lastControl
@@ -1058,6 +1213,11 @@ Item {
         if (w)
             applyCompactCatalogNav(w.navigationEntry, w.lastControl)
     }
+    function applyRoguelikeNavGraph() {
+        var g = roguelikePage.item
+        if (g)
+            applyCompactCatalogNav(g.navigationEntry, g.lastControl)
+    }
 
     function applyServerNavGraph() {
         var s = serverPage.item
@@ -1065,14 +1225,26 @@ Item {
             applyCompactCatalogNav(s.navigationEntry, s.lastControl)
     }
 
+    function applyAuthorNavGraph() {
+        var a = authorPage.item
+        if (a)
+            applyCompactCatalogNav(a.navigationEntry, a.lastControl)
+    }
+
     function restoreHomeKeyboard() {
+        if (root.careerOpen && careerPage.item) {
+            careerPage.item.takeKeyboard()
+            return
+        }
         if (root.compact) {
             if (root.generalsOpen) applyGeneralsNavGraph()
             else if (root.cardsOpen) applyCardsNavGraph()
             else if (root.settingsOpen) applySettingsNavGraph()
             else if (root.replaysOpen) applyReplaysNavGraph()
             else if (root.worksOpen) applyWorksNavGraph()
+            else if (root.roguelikeOpen) applyRoguelikeNavGraph()
             else if (root.serverOpen) applyServerNavGraph()
+            else if (root.authorOpen) applyAuthorNavGraph()
             if (HomeTheme.tvMode && compactShell.quickJoinBtn && !root.subPageOpen)
                 compactShell.quickJoinBtn.forceActiveFocus()
             else
@@ -1097,9 +1269,10 @@ Item {
         return false
     }
 
+    // Tab index as in HomeBottomBar.currentIndex: 0 home ... 4 author content, 5 settings.
     function currentTvTabIndex() {
         var idx = root.navBar.currentIndex
-        if (idx >= 0 && idx <= 4)
+        if (root.navBar.visibleIndices().indexOf(idx) >= 0)
             return idx
         if (root.generalsOpen)
             return 1
@@ -1107,20 +1280,28 @@ Item {
             return 2
         if (root.replaysOpen)
             return 3
-        if (root.settingsOpen)
+        if (root.authorOpen)
             return 4
+        if (root.settingsOpen)
+            return 5
         return 0
     }
 
     function cycleTvTab(delta) {
+        // A modal popup on the author page keeps the page underneath in place.
+        if (root.authorOpen && authorPage.item && authorPage.item.modalOpen)
+            return
         var now = Date.now()
         if (now - root.tvTabCycleAt < 80)
             return
         root.tvTabCycleAt = now
-        var next = (currentTvTabIndex() + delta + 5) % 5
         var bar = root.navBar
-        var buttons = [bar.homeBtn, bar.generalsBtn, bar.cardsBtn, bar.replaysBtn, bar.settingsBtn]
-        var btn = buttons[next]
+        var buttons = bar.visibleButtons()
+        var indices = bar.visibleIndices()
+        var at = Math.max(0, indices.indexOf(currentTvTabIndex()))
+        var slot = (at + delta + buttons.length) % buttons.length
+        var next = indices[slot]
+        var btn = buttons[slot]
         root.tvKeepTabFocus = true
         bar.currentIndex = next
         switch (next) {
@@ -1134,6 +1315,9 @@ Item {
             homeController.openReplays()
             break
         case 4:
+            homeController.openAuthorContent()
+            break
+        case 5:
             homeController.openSettings()
             break
         default:
@@ -1153,8 +1337,7 @@ Item {
         endpoint.KeyNavigation.tab = root.navBar.homeBtn
         root.navBar.homeBtn.KeyNavigation.backtab = endpoint
         root.navBar.settingsBtn.KeyNavigation.tab = entry
-        var buttons = [root.navBar.homeBtn, root.navBar.generalsBtn, root.navBar.cardsBtn,
-                       root.navBar.replaysBtn, root.navBar.settingsBtn]
+        var buttons = root.navBar.visibleButtons()
         for (var i = 0; i < buttons.length; ++i) buttons[i].KeyNavigation.up = entry
         // Setting up implicitly points entry's down back at the bar, which traps Down in a two-item loop.
         entry.KeyNavigation.down = entry.nextItemInFocusChain(true)
@@ -1315,6 +1498,10 @@ Item {
             worksMounted = true
         if (serverOpen)
             serverMounted = true
+        if (roguelikeOpen)
+            roguelikeMounted = true
+        if (authorOpen)
+            authorMounted = true
         applyHomeNavGraph()
         attachPopupOverlayEffect()
         if (HomeTheme.tvMode)
@@ -1344,7 +1531,8 @@ Item {
         function onCurrentPageChanged() {
             if (!root.tvKeepTabFocus) {
                 bottomBar.currentIndex = root.generalsOpen ? 1 : root.cardsOpen ? 2
-                                         : root.replaysOpen ? 3 : root.settingsOpen ? 4 : 0
+                                         : root.replaysOpen ? 3 : root.authorOpen ? 4
+                                         : root.settingsOpen ? 5 : 0
             }
             if (root.generalsOpen) {
                 if (generalPage.item) {
@@ -1376,11 +1564,23 @@ Item {
                     if (!root.tvKeepTabFocus)
                         worksPage.item.takeKeyboard()
                 }
+            } else if (root.roguelikeOpen) {
+                if (roguelikePage.item) {
+                    root.applyRoguelikeNavGraph()
+                    if (!root.tvKeepTabFocus)
+                        roguelikePage.item.takeKeyboard()
+                }
             } else if (root.serverOpen) {
                 if (serverPage.item) {
                     root.applyServerNavGraph()
                     if (!root.tvKeepTabFocus)
                         serverPage.item.takeKeyboard()
+                }
+            } else if (root.authorOpen) {
+                if (authorPage.item) {
+                    root.applyAuthorNavGraph()
+                    if (!root.tvKeepTabFocus)
+                        authorPage.item.takeKeyboard()
                 }
             } else if (!root.tvKeepTabFocus) {
                 Qt.callLater(root.restoreHomeKeyboard)

@@ -12,9 +12,14 @@ Item {
     property alias generalsBtn: dock.generalsBtn
     property alias cardsBtn: dock.cardsBtn
     property alias replaysBtn: dock.replaysBtn
+    property alias authorBtn: dock.authorBtn
     property alias settingsBtn: dock.settingsBtn
     property alias currentIndex: dock.currentIndex
     property alias quickJoinBtn: actions.quickJoinBtn
+
+    // HomeScene treats this shell and HomeBottomBar alike as its navigation bar.
+    function visibleButtons() { return dock.visibleButtons() }
+    function visibleIndices() { return dock.visibleIndices() }
 
     // Portrait rearranges the native home components, including their artwork and skin.
     HomePlayerInfo {
@@ -79,6 +84,8 @@ Item {
         onJoinGameClicked: homeController.joinGame()
         onStartServerClicked: homeController.startServer()
         onScenarioWorksClicked: homeController.openScenarioWorks()
+        onRoguelikeClicked: homeController.openRoguelike()
+        onCareerClicked: homeController.openCareer()
     }
     HomeSideBar {
         id: tools
@@ -112,6 +119,7 @@ Item {
             onGeneralsClicked: homeController.openGenerals()
             onCardsClicked: homeController.openCards()
             onReplaysClicked: homeController.openReplays()
+            onAuthorClicked: homeController.openAuthorContent()
             onSettingsClicked: homeController.openSettings()
         }
         function reveal(item) {
@@ -128,7 +136,8 @@ Item {
             dock.currentIndex = homeController.currentPage === "generals" ? 1
                                 : homeController.currentPage === "cards" ? 2
                                 : homeController.currentPage === "replays" ? 3
-                                : homeController.currentPage === "settings" ? 4 : 0
+                                : homeController.currentPage === "author" ? 4
+                                : homeController.currentPage === "settings" ? 5 : 0
         }
     }
     Connections {
@@ -136,8 +145,7 @@ Item {
         function onActiveFocusItemChanged() {
             var item = shell.Window.window.activeFocusItem
             if (!item) return
-            if ([dock.homeBtn, dock.generalsBtn, dock.cardsBtn, dock.replaysBtn,
-                 dock.settingsBtn].indexOf(item) >= 0) navigation.reveal(item)
+            if (dock.visibleButtons().indexOf(item) >= 0) navigation.reveal(item)
             if (!shell.subPageOpen) return
             var ancestor = item.parent
             while (ancestor && ancestor !== pages.contentItem) ancestor = ancestor.parent

@@ -6,6 +6,8 @@
 #include "structs.h"
 #include <functional>
 #include <memory>
+#include <optional>
+#include <QPointer>
 
 namespace Ui {
     class MainWindow;
@@ -30,17 +32,23 @@ class ServerSetupSession;
 class QStackedWidget;
 class QLabel;
 class QProgressBar;
+class QProcess;
+class QThread;
 class QQuickItem;
 class QQuickWidget;
 class QQuickView;
 class QQmlContext;
 class QQmlEngine;
 class HomeController;
+class AuthorContentLibrary;
 class PointerEffectOverlay;
 class Replayer;
+class StartScene;
 #if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
 struct ScenarioWorkSessionState;
 class ScenarioWorkLibrary;
+class CareerRun;
+class RoguelikeRun;
 namespace ScenarioWork { struct WorkLaunch; struct StageRunResult; }
 #endif
 #ifdef Q_OS_ANDROID
@@ -157,14 +165,26 @@ private:
     void showLocalLoadingPage(const QString &status);
     void completeLocalRoomStart();
     void failLocalRoomStart(const QString &error);
+    bool m_authorStarted = false;
+    int m_authorExitCode = 0;
 #if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
     void openScenarioWorks();
-    void startScenarioWork(const ScenarioWork::WorkLaunch &launch);
+    void openCharacterGrowth(QWidget *parent = nullptr);
+    void decorateCharacterGrowthResult(QDialog *dialog, const QStringList &directions);
+    void startScenarioWork(const ScenarioWork::WorkLaunch &launch,
+        std::optional<quint64> privateSeed = std::nullopt, bool career = false);
     void receiveScenarioWorkResult(const ScenarioWork::StageRunResult &result);
     void decorateScenarioWorkResult(QDialog *dialog);
     void leaveScenarioWork(const std::function<void()> &after = std::function<void()>());
     std::unique_ptr<ScenarioWorkSessionState> m_scenarioWork;
     ScenarioWorkLibrary *m_scenarioWorkLibrary = nullptr;
+#if QSAN_ENABLE_QML
+    void openRoguelike();
+    void openCareer();
+    void decoratePrivateBattleResult(QDialog *dialog);
+    RoguelikeRun *m_roguelikeRun = nullptr;
+    CareerRun *m_careerRun = nullptr;
+#endif
 #endif
 #if QSAN_ENABLE_QML
     QQmlContext *homeRootContext() const;
@@ -174,6 +194,7 @@ private:
     void setHomeSceneClearColor(const QColor &color);
     void focusHomeScene();
     void updateHomeSceneLoadState(HomeSceneLoadState state);
+    void updateAuthorContentSession();
 #endif
 
     QStackedWidget *pageStack = nullptr;
@@ -201,6 +222,7 @@ private:
     void setupLocalServerController();
 #endif
     HomeController *homeController = nullptr;
+    AuthorContentLibrary *m_authorContent = nullptr;
     PointerEffectOverlay *m_pointerOverlay = nullptr;
     bool m_homeSceneReady = false;
     QString m_homeSceneError;
@@ -215,6 +237,7 @@ public slots:
     // operation is deliberately two phase: the old replay is kept restorable
     // until the takeover server has accepted the first live client.
     void startTakeoverGame(const QString &snapshotPath, const QString &seatName);
+    void startAuthorStandaloneGame();
 
 private slots:
     void on_actionAbout_GPLv3_triggered();
@@ -272,6 +295,15 @@ private:
     bool stopReplayForTakeover(Replayer *replayer, QString *error) const;
     void startConnectionWithReconnect(bool reconnectRequested);
     void launchServer(int accept_type);
+#if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
+    void startPartyHost();
+    void stopPartyHost();
+    void readPartyOutput();
+    void appendPartyLog(const QString &line);
+    void startPartyServer(const QString &serverPath, const QString &webRoot,
+                          const QString &runtimeRoot, const QString &userDataRoot);
+    void showPartyPage();
+#endif
     void rollbackTakeover(const QString &reason);
     void reopenReplay(const ReplayRestoreState &state);
     bool openReplayPosition(QString path, int pairIndex,
@@ -281,6 +313,18 @@ private:
 #endif
 
     ReplayRestoreState m_replayRestoreState;
+#if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
+    // The dedicated server that serves browser clients, run from a prepared runtime root.
+    QProcess *m_partyProcess = nullptr;
+    // The runtime folder is prepared on a worker thread. Queued calls of a stopped run carry an
+    // older m_partyRun and are ignored.
+    QThread *m_partyWorker = nullptr;
+    quint64 m_partyRun = 0;
+    QPointer<StartScene> m_partyScene;
+    bool m_partyPageShown = false;
+    QByteArray m_partyOutput;
+    bool m_partyHostPageSeen = false;
+#endif
     bool m_takeoverInProgress = false;
     bool m_takeoverGameStarted = false;
 #ifdef Q_OS_ANDROID

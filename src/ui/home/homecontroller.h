@@ -151,11 +151,21 @@ public:
     Q_INVOKABLE void quickJoin();
     Q_INVOKABLE void joinGame();
     Q_INVOKABLE void startServer();
+    Q_PROPERTY(bool authorContentAvailable READ authorContentAvailable CONSTANT)
+    bool authorContentAvailable() const;
+    Q_INVOKABLE void openAuthorContent();
     Q_INVOKABLE void openScenarioWorks();
     Q_PROPERTY(bool scenarioWorksAvailable READ scenarioWorksAvailable CONSTANT)
     bool scenarioWorksAvailable() const;
     // MainWindow shows the works page after preparing the shared work library.
     void openScenarioWorksPage();
+    Q_PROPERTY(bool roguelikeAvailable READ roguelikeAvailable CONSTANT)
+    bool roguelikeAvailable() const;
+    Q_INVOKABLE void openRoguelike();
+    void openRoguelikePage();
+    Q_INVOKABLE void openCareer();
+    Q_INVOKABLE void openCharacterGrowth();
+    void openCareerPage();
 
     Q_INVOKABLE void openHome();
     Q_INVOKABLE void openGenerals();
@@ -196,6 +206,8 @@ public:
     Q_INVOKABLE QUrl hujiaImage() const;
     Q_INVOKABLE QUrl lordIcon() const;
     Q_INVOKABLE QUrl navButtonImage(const QString &name) const;
+    // Optional local artwork in qml/home/art/ (not in the repository); empty when absent.
+    Q_INVOKABLE QUrl homeArtImage(const QString &name) const;
     Q_INVOKABLE qreal generalOverlayLuma(const QString &generalName) const;
     Q_INVOKABLE void playAudio(const QString &path) const;
     Q_INVOKABLE void playCardAudio(int cardId, const QString &variant) const;
@@ -236,6 +248,9 @@ signals:
     void quickJoinRequested();
     void joinGameRequested();
     void scenarioWorksRequested();
+    void roguelikeRequested();
+    void careerRequested();
+    void characterGrowthRequested();
 
     void generalsRequested();
     void cardsRequested();

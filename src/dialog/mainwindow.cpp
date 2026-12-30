@@ -1,3 +1,4 @@
+#include "author-session.h"
 #include "mainwindow.h"
 #if !defined(QSAN_XP_LEGACY)
 #include "desktop-game-presentation.h"
@@ -43,6 +44,7 @@
 // Automated-test diagnostics and the --asset-root forwarding both use QSanRuntimePaths, not just the XP legacy path.
 #include "runtime-paths.h"
 #if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
+#include "client/character-growth-profile.h"
 #include "package-manager-dialog.h"
 #include "update-dialog.h"
 #include "update-build.h"
@@ -51,12 +53,32 @@
 #include "scenario-work-library.h"
 #include "work-scenario.h"
 #include "scenario-work.h"
+#if QSAN_ENABLE_QML
+#include "career-run.h"
+#include "roguelike-run.h"
+#endif
 #include <QDialogButtonBox>
 #include <QDesktopServices>
+#include <QGroupBox>
 #include <QPointer>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QTextDocumentFragment>
 #include <limits>
 #include <QUuid>
 #include <QMenu>
+#include "package-catalog.h"
+#include "rules-content-manifest.h"
+#include <QDirIterator>
+#include <QJsonArray>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QSet>
+#include <QStandardPaths>
+#include <QThread>
+#include <QUrl>
 #endif
 #ifdef QSAN_XP_LEGACY
 #include "local-server-controller.h"
@@ -71,9 +93,14 @@
 #include <QDesktopServices>
 #endif
 #if QSAN_ENABLE_QML
+#include "authorcontentlibrary.h"
 #include "homecontroller.h"
 #include "pointer-effect-overlay.h"
 #include "pointer-hover-delivery.h"
+#include "socket.h"
+#ifndef Q_OS_ANDROID
+#include "client-live-session.h"
+#endif
 #endif
 #include "game-view.h"
 #include "crashhandler.h"
@@ -235,7 +262,10 @@ struct ScenarioWorkSessionState
     bool resultReady = false;
     bool progressSaved = false;
     bool stopping = false;
+    bool privateBattle = false;
+    bool career = false;
     QString progressError;
+    QString privateBattleExitError;
     QPointer<Client> client;
     QList<std::function<void()>> restoreActions;
 
@@ -366,6 +396,19 @@ MainWindow::MainWindow(QWidget *parent)
 				library->close();
 			startScenarioWork(launch);
 		}, Qt::QueuedConnection);
+#if QSAN_ENABLE_QML
+	m_roguelikeRun = new RoguelikeRun(
+		QDir(QSanRuntimePaths::userDataRoot()).filePath(QStringLiteral("roguelike/expedition.json")), this);
+	connect(m_roguelikeRun, &RoguelikeRun::battleRequested, this,
+		[this](const ScenarioWork::WorkLaunch &launch, quint64 seed) {
+			startScenarioWork(launch, seed);
+		}, Qt::QueuedConnection);
+	m_careerRun = new CareerRun(QSanRuntimePaths::userDataPath(QStringLiteral("career/xuzhou.json")), this);
+	connect(m_careerRun, &CareerRun::battleRequested, this,
+		[this](const ScenarioWork::WorkLaunch &launch, quint64 seed) {
+			startScenarioWork(launch, seed, true);
+		}, Qt::QueuedConnection);
+#endif
 #endif
 
 	connect(ui->actionAbout_Qt, SIGNAL(triggered()), qApp, SLOT(aboutQt()));
@@ -374,6 +417,7 @@ MainWindow::MainWindow(QWidget *parent)
 
 #if QSAN_ENABLE_QML
 	homeController = new HomeController(this);
+	m_authorContent = new AuthorContentLibrary(this);
 	connect(settingsSession, &SettingsSession::visualModeChanged, homeController, &HomeController::notifyVisualSettings);
 	connect(settingsSession, &SettingsSession::themeChanged, homeController, &HomeController::themeChanged);
 	connect(settingsSession, &SettingsSession::backgroundChanged, homeController, &HomeController::backgroundChanged);
@@ -430,11 +474,22 @@ MainWindow::MainWindow(QWidget *parent)
 		&MainWindow::handleApplicationStateChanged);
 #endif
 
-	setupHomePage();
+#if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
+    if (!AuthorSession::isActive()) {
+        QAction *growthAction = ui->menuGame->addAction(tr("Character Growth"));
+        growthAction->setObjectName(QStringLiteral("actionCharacterGrowth"));
+        connect(growthAction, &QAction::triggered, this, [this] { openCharacterGrowth(); });
+    }
+#endif
+    if (!AuthorSession::isActive())
+        setupHomePage();
 #ifdef Q_OS_ANDROID
 	restoreAndroidOfflineMarker();
 #endif
-	showHomePage();
+    if (AuthorSession::isActive())
+        showLocalLoadingPage(tr("Initializing local rules and AI..."));
+    else
+        showHomePage();
 
 	addAction(ui->actionShow_Hide_Menu);
 	addAction(ui->actionFullscreen);
@@ -455,6 +510,7 @@ MainWindow::MainWindow(QWidget *parent)
 	connect(ui->actionRestart_Game, &QAction::triggered, this, [this]() {
 #if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
         if (m_scenarioWork) {
+            if (m_scenarioWork->privateBattle) return;
             const auto launch = m_scenarioWork->launch;
             leaveScenarioWork([this, launch]() { startScenarioWork(launch); });
             return;
@@ -518,6 +574,7 @@ void MainWindow::setupHomePage()
 
 	homeRootContext()->setContextProperty(
 		QStringLiteral("homeController"), homeController);
+	homeRootContext()->setContextProperty(QStringLiteral("authorContent"), m_authorContent);
 	homeRootContext()->setContextProperty(
 		QStringLiteral("Config"), &Config);
 	homeRootContext()->setContextProperty(
@@ -527,6 +584,8 @@ void MainWindow::setupHomePage()
 #if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
 	homeRootContext()->setContextProperty(
 		QStringLiteral("scenarioWorkLibrary"), m_scenarioWorkLibrary);
+	homeRootContext()->setContextProperty(QStringLiteral("roguelikeRun"), m_roguelikeRun);
+	homeRootContext()->setContextProperty(QStringLiteral("careerRun"), m_careerRun);
 #endif
 
 	// QT_QML_IMPORT_PATH is the build machine's Qt qml/ directory.  A packaged layout
@@ -542,6 +601,7 @@ void MainWindow::setupHomePage()
 	qmlRegisterType<HomePointerFxItem>(
 		"QSanguosha.HomeFx", 1, 0, "HomePointerFx");
 
+	updateAuthorContentSession();
 	setHomeSceneSource(homeUrl);
 	connect(homeController, &HomeController::qmlSceneRequested, this,
 		[this](const QUrl &source) {
@@ -558,6 +618,12 @@ void MainWindow::setupHomePage()
 #if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
 	connect(homeController, &HomeController::scenarioWorksRequested,
 		this, &MainWindow::openScenarioWorks);
+	connect(homeController, &HomeController::roguelikeRequested,
+		this, &MainWindow::openRoguelike);
+	connect(homeController, &HomeController::careerRequested,
+		this, &MainWindow::openCareer);
+	connect(homeController, &HomeController::characterGrowthRequested,
+		this, [this] { openCharacterGrowth(); });
 #endif
 	connect(homeController, &HomeController::joinGameRequested,
 		ui->actionStart_Game, &QAction::trigger);
@@ -779,6 +845,41 @@ void MainWindow::setupLocalLoadingPage()
 	pageStack->addWidget(localLoadingPage);
 }
 
+#if QSAN_ENABLE_QML
+void MainWindow::updateAuthorContentSession()
+{
+	if (!m_authorContent || !m_authorContent->available())
+		return;
+
+	const auto binding = server ? server->statusSnapshot() : ServerStatusSnapshot();
+	const QHostAddress bindAddress(binding.bindAddress);
+	if ((binding.port || binding.websocketPort) && (bindAddress.isNull() || !bindAddress.isLoopback())) {
+		m_authorContent->setConnectionContext(QStringLiteral("remote"), QStringLiteral("non_loopback_bind"));
+		return;
+	}
+
+	if (ClientInstance && !ClientInstance->isReplayState()) {
+		auto *live = ClientInstance->liveSession();
+		auto *socket = live ? live->findChild<ClientSocket *>(QString(), Qt::FindDirectChildrenOnly) : nullptr;
+		const QHostAddress peer(socket && socket->isConnected() ? socket->peerAddress() : QString());
+		if (peer.isNull()) {
+			m_authorContent->setConnectionContext(QStringLiteral("unknown"), QStringLiteral("unknown_endpoint"));
+		} else if (!peer.isLoopback()) {
+			m_authorContent->setConnectionContext(QStringLiteral("remote"), QStringLiteral("remote_server"));
+		} else if (!binding.port || !live || live->options().port != binding.port) {
+			m_authorContent->setConnectionContext(QStringLiteral("loopback"), QStringLiteral("unpaired_loopback"));
+		} else {
+			m_authorContent->setConnectionContext(QStringLiteral("loopback"));
+		}
+	} else if (server || (pageStack && pageStack->currentWidget() == localLoadingPage)) {
+		m_authorContent->setConnectionContext(binding.port ? QStringLiteral("loopback") : QStringLiteral("unknown"),
+			binding.port ? QString() : QStringLiteral("unknown_endpoint"));
+	} else {
+		m_authorContent->setConnectionContext(QStringLiteral("offline"));
+	}
+}
+#endif
+
 void MainWindow::showLocalLoadingPage(const QString &status)
 {
     const bool portrait = Config.responsiveUiEnabled() && height() > width();
@@ -798,13 +899,17 @@ void MainWindow::showLocalLoadingPage(const QString &status)
 		displayStatus = tr("Preparing initial room...");
 	if (localLoadingStatus)
 		localLoadingStatus->setText(displayStatus);
-	if (localLoadingProgress)
+	if (localLoadingProgress) {
+		// The phone party preparation makes the bar determinate; every other caller wants it busy.
+		localLoadingProgress->setRange(0, 0);
 		localLoadingProgress->show();
+	}
 	menuBar()->hide();
 	pageStack->setCurrentWidget(localLoadingPage);
 	// Paint the transition before synchronous client/scene setup can block the GUI.
 	localLoadingPage->repaint();
 #if QSAN_ENABLE_QML
+	updateAuthorContentSession();
 	if (m_pointerOverlay)
 		m_pointerOverlay->setPageEnabled(false);
 #endif
@@ -894,6 +999,10 @@ void MainWindow::updateHomeSceneLoadState(HomeSceneLoadState state)
 
 void MainWindow::showHomePage()
 {
+    if (AuthorSession::isActive()) {
+        close();
+        return;
+    }
 #if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
 	if (m_scenarioWork) {
 		leaveScenarioWork();
@@ -927,6 +1036,9 @@ void MainWindow::showHomePage()
 	delete systray;
 	systray = nullptr;
 
+#if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
+	stopPartyHost();
+#endif
 	if (server) {
 		server->deleteLater();
 		server = nullptr;
@@ -984,6 +1096,8 @@ void MainWindow::showHomePage()
 #if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
     if (auto *works = findChild<QAction *>(QStringLiteral("actionScenarioWorks")))
         startScene->addButton(works);
+	if (auto *growth = findChild<QAction *>(QStringLiteral("actionCharacterGrowth")))
+		startScene->addButton(growth);
 #endif
 	startScene->addButton(ui->actionReplay);
 	startScene->addButton(ui->actionConfigure);
@@ -1005,6 +1119,9 @@ void MainWindow::showHomePage()
 		delete ClientInstance;
 		ClientInstance = nullptr;
 	}
+#if QSAN_ENABLE_QML
+	updateAuthorContentSession();
+#endif
 	if (Config.FrontBGMVolume > 0 && QFile::exists("audio/system/BGM/front-bgm.ogg")) {
 #ifdef AUDIO_SUPPORT
 		Audio::playBGM("audio/system/BGM/front-bgm.ogg");
@@ -1026,6 +1143,7 @@ void MainWindow::showGamePage(QGraphicsScene *newScene)
 
 	pageStack->setCurrentWidget(gameView);
 #if QSAN_ENABLE_QML
+	updateAuthorContentSession();
 	if (m_pointerOverlay)
 		m_pointerOverlay->setPageEnabled(true);
 #endif
@@ -1447,6 +1565,9 @@ void MainWindow::closeEvent(QCloseEvent *event)
 		return;
 	}
 #endif
+#if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
+	stopPartyHost();
+#endif
 	// This process owns the server, and Room shutdown is asynchronous. Keep the event loop running until beginShutdown() completes.
 	// Quitting immediately would destroy Room while its game thread may still read it.
 	// RoomThread can also block on a BlockingQueuedConnection back to main.
@@ -1475,11 +1596,11 @@ void MainWindow::closeEvent(QCloseEvent *event)
 	CrashHandler::beginShutdown();
 
 	// A forced TV fullscreen session must not overwrite desktop geometry/state.
-	if (!qsanBigPictureModeActive())
-		saveWindowPlacement();
+    if (!AuthorSession::isActive() && !qsanBigPictureModeActive())
+        saveWindowPlacement();
 
 	QMainWindow::closeEvent(event);
-	qApp->quit();
+    qApp->exit(m_authorExitCode);
 }
 
 // Record the main window geometry and screen for crash reports.
@@ -1532,6 +1653,9 @@ void MainWindow::moveEvent(QMoveEvent *event)
 
 MainWindow::~MainWindow()
 {
+#if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
+	stopPartyHost();
+#endif
 	shutdownUi();
 	delete ui;
 	QSanSkinFactory::destroyInstance();
@@ -1607,6 +1731,8 @@ void MainWindow::on_actionExit_triggered()
 
 void MainWindow::on_actionStart_Server_triggered()
 {
+    if (AuthorSession::isActive())
+        return;
 #if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
     if (m_scenarioWork) return;
 #endif
@@ -1620,7 +1746,8 @@ void MainWindow::on_actionStart_Server_triggered()
 	launchServer(accept_type);
 }
 
-// accept_type follows ServerDialog::config(): -1 starts a console game, 1 hosts a server.
+// accept_type follows ServerDialog::config(): -1 starts a console game, 1 hosts a server,
+// 2 hosts a phone party through the dedicated server.
 void MainWindow::launchServer(int accept_type)
 {
 #ifdef QSAN_XP_LEGACY
@@ -1630,6 +1757,14 @@ void MainWindow::launchServer(int accept_type)
 	if (seed.isValid()) session.seed = seed.toULongLong();
 	localServer->start(LocalServerController::Ownership::OwnedHost, accept_type == 1, session);
 #else
+#ifndef Q_OS_ANDROID
+	// Starting any other kind of server ends a running phone party.
+	stopPartyHost();
+	if (accept_type == 2) {
+		startPartyHost();
+		return;
+	}
+#endif
 	if (accept_type != 1) {
 		// Hosting and joining uses the same deferred room preparation as solo play.
 		startLocalConsoleGame();
@@ -1661,6 +1796,564 @@ void MainWindow::launchServer(int accept_type)
 	}
 #endif
 }
+
+#if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
+namespace {
+namespace party {
+
+// Windows compares paths without regard to case.
+QString pathKey(const QString &path)
+{
+#ifdef Q_OS_WIN
+	return path.toCaseFolded();
+#else
+	return path;
+#endif
+}
+
+bool isLink(const QFileInfo &info)
+{
+	return info.isSymLink() || info.isJunction();
+}
+
+// Removes a link, never its target. Windows needs rmdir for a directory link.
+bool removeLink(const QString &path)
+{
+	return QFile::remove(path) || QDir().rmdir(path);
+}
+
+bool isSafeRelativePath(const QString &path)
+{
+	if (path.isEmpty() || path.startsWith(QLatin1Char('/')) || path.contains(QLatin1Char('\\'))
+		|| path.contains(QLatin1Char(':')))
+		return false;
+	const QStringList parts = path.split(QLatin1Char('/'));
+	for (const QString &part : parts) {
+		if (part.isEmpty() || part == QLatin1String(".") || part == QLatin1String(".."))
+			return false;
+	}
+	return true;
+}
+
+// Directories below lua/ai that the AI writes at run time.
+bool isAiRuntimeDirectory(const QString &name)
+{
+	static const QStringList names = {QStringLiteral("logs"), QStringLiteral("data"),
+		QStringLiteral("temp"), QStringLiteral("runtime"), QStringLiteral("backup"),
+		QStringLiteral("backups")};
+	return names.contains(name, Qt::CaseInsensitive);
+}
+
+// True for anything at or below such a directory inside lua/ai.
+bool isAiRuntimeData(const QString &relative, bool isDirectory)
+{
+	const QStringList parts = relative.split(QLatin1Char('/'));
+	if (parts.size() < 3 || parts.at(0).compare(QLatin1String("lua"), Qt::CaseInsensitive) != 0
+		|| parts.at(1).compare(QLatin1String("ai"), Qt::CaseInsensitive) != 0)
+		return false;
+	const int end = isDirectory ? parts.size() : parts.size() - 1;
+	for (int i = 2; i < end; ++i) {
+		if (isAiRuntimeDirectory(parts.at(i)))
+			return true;
+	}
+	return false;
+}
+
+// Content is copied only from plain files that are reached without crossing a link.
+bool isRegularContentFile(const QString &root, const QString &relative)
+{
+	if (!isSafeRelativePath(relative))
+		return false;
+	QString current = root;
+	const QStringList parts = relative.split(QLatin1Char('/'));
+	for (const QString &part : parts) {
+		current = QDir(current).filePath(part);
+		if (isLink(QFileInfo(current)))
+			return false;
+	}
+	return QFileInfo(current).isFile();
+}
+
+// Same selection as _collect_ai in tools/package-web-solo.py: every *.lua below lua/ai except
+// .git and the directories the AI writes at run time.
+bool collectAiFiles(const QString &directory, const QString &relative, QStringList *files,
+	QString *invalidPath)
+{
+	const QFileInfoList entries = QDir(directory).entryInfoList(
+		QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+	for (const QFileInfo &entry : entries) {
+		const QString name = entry.fileName();
+		const QString childRelative = relative + QLatin1Char('/') + name;
+		const bool skipped = name.compare(QLatin1String(".git"), Qt::CaseInsensitive) == 0
+			|| isAiRuntimeDirectory(name);
+		if (isLink(entry)) {
+			if (skipped)
+				continue;
+			*invalidPath = childRelative;
+			return false;
+		}
+		if (entry.isDir()) {
+			if (!skipped && !collectAiFiles(entry.filePath(), childRelative, files, invalidPath))
+				return false;
+		} else if (entry.isFile() && name.endsWith(QLatin1String(".lua"), Qt::CaseInsensitive)) {
+			files->append(childRelative);
+		}
+	}
+	return true;
+}
+
+// The files the dedicated server needs, relative to the asset root. It matches
+// _declared_closure plus _collect_ai in tools/package-web-solo.py, read from the loaded engine.
+bool collectContent(QStringList *files, QString *invalidPath)
+{
+	const QString assetRoot = QSanRuntimePaths::assetRoot();
+	QSet<QString> seen;
+	const auto add = [&](const QString &relative) {
+		if (!isRegularContentFile(assetRoot, relative)) {
+			*invalidPath = relative;
+			return false;
+		}
+		if (!seen.contains(pathKey(relative))) {
+			seen.insert(pathKey(relative));
+			files->append(relative);
+		}
+		return true;
+	};
+
+	const QStringList core = {QStringLiteral("lua/config.lua"), QStringLiteral("lua/sanguosha.lua"),
+		QStringLiteral("lua/utilities.lua"), QStringLiteral("lua/sgs_ex.lua"),
+		QStringLiteral("lua/lib/json.lua")};
+	for (const QString &path : core) {
+		if (!add(path))
+			return false;
+	}
+	const QStringList delivered = QSanRules::manifestDeliveredFiles(Sanguosha->rulesContentManifest());
+	for (const QString &path : delivered) {
+		if (!add(path))
+			return false;
+	}
+	const QSanPackages::Catalog catalog = QSanPackages::activeCatalog();
+	for (const QSanPackages::Package &package : catalog.packages) {
+		const QString prefix = QStringLiteral("packages/") + package.id + QLatin1Char('/');
+		if (!add(prefix + QStringLiteral("manifest.json")))
+			return false;
+		const QJsonArray listed = package.manifest.value(QStringLiteral("files")).toArray();
+		for (const QJsonValue &entry : listed) {
+			if (!add(prefix + entry.toObject().value(QStringLiteral("path")).toString()))
+				return false;
+		}
+	}
+	// The engine reads runtime-content.json, or else runtime-content-base.json, when one exists.
+	for (const QString &descriptor : {QStringLiteral("runtime-content.json"),
+			QStringLiteral("runtime-content-base.json")}) {
+		if (QFileInfo::exists(QSanRuntimePaths::assetPath(descriptor))) {
+			if (!add(descriptor))
+				return false;
+			break;
+		}
+	}
+
+	const QFileInfo aiRoot(QSanRuntimePaths::assetPath(QStringLiteral("lua/ai")));
+	QStringList ai;
+	if (!aiRoot.isDir() || isLink(aiRoot)) {
+		*invalidPath = QStringLiteral("lua/ai");
+		return false;
+	}
+	if (!collectAiFiles(aiRoot.filePath(), QStringLiteral("lua/ai"), &ai, invalidPath))
+		return false;
+	if (ai.isEmpty()) {
+		*invalidPath = QStringLiteral("lua/ai");
+		return false;
+	}
+	ai.append(QStringLiteral("lua/lib/middleclass.lua"));
+	for (const QString &path : ai) {
+		if (!add(path))
+			return false;
+	}
+	return true;
+}
+
+// A file or link below user-data/etc would stop the server from sealing its rules identity.
+bool hasFileBelow(const QString &directory)
+{
+	if (isLink(QFileInfo(directory)))
+		return true;
+	QDirIterator iterator(directory,
+		QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot,
+		QDirIterator::Subdirectories);
+	while (iterator.hasNext()) {
+		iterator.next();
+		if (isLink(iterator.fileInfo()) || iterator.fileInfo().isFile())
+			return true;
+	}
+	return false;
+}
+
+// Removes everything below directory that is neither wanted content nor data the game writes
+// at run time, then the directories left empty. A link is removed as a link and never followed.
+bool pruneRuntime(const QString &directory, const QString &relative, const QSet<QString> &wanted,
+	QString *failedPath)
+{
+	const QFileInfoList entries = QDir(directory).entryInfoList(
+		QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+	for (const QFileInfo &entry : entries) {
+		const QString childRelative = relative.isEmpty() ? entry.fileName()
+			: relative + QLatin1Char('/') + entry.fileName();
+		const QString path = entry.filePath();
+		bool removed = true;
+		if (isLink(entry)) {
+			removed = removeLink(path);
+		} else if (entry.isDir()) {
+			if (isAiRuntimeData(childRelative, true))
+				continue;
+			if (!pruneRuntime(path, childRelative, wanted, failedPath))
+				return false;
+			if (QDir(path).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot))
+				removed = QDir().rmdir(path);
+		} else if (!wanted.contains(pathKey(childRelative)) && !isAiRuntimeData(childRelative, false)
+			&& childRelative.compare(QLatin1String("config.ini"), Qt::CaseInsensitive) != 0) {
+			removed = QFile::remove(path);
+		}
+		if (!removed) {
+			*failedPath = path;
+			return false;
+		}
+	}
+	return true;
+}
+
+// Writes through a temporary file, so an interrupted copy never leaves a partial script behind.
+bool copyFile(const QString &source, const QString &destination, const QDateTime &modified)
+{
+	QFile input(source);
+	QSaveFile output(destination);
+	if (!input.open(QIODevice::ReadOnly) || !output.open(QIODevice::WriteOnly))
+		return false;
+	for (;;) {
+		const QByteArray chunk = input.read(1 << 20);
+		if (chunk.isEmpty())
+			break;
+		if (output.write(chunk) != chunk.size())
+			return false;
+	}
+	if (input.error() != QFileDevice::NoError || !output.commit())
+		return false;
+	// Equal size and modification time let the next start skip this file.
+	QFile stamp(destination);
+	if (stamp.open(QIODevice::ReadWrite))
+		stamp.setFileTime(modified, QFileDevice::FileModificationTime);
+	return true;
+}
+
+// The part of preparing the runtime folder that needs the engine and Config, so it stays on
+// the GUI thread: checks the folders, lists the content and saves the settings. On failure
+// problem holds the message for the user.
+bool inspectRuntime(const QString &partyRoot, const QString &runtimeRoot,
+	const QString &userDataRoot, QStringList *files, QString *settingsPath, QString *problem)
+{
+	const auto folderProblem = [problem](const QString &path) {
+		*problem = MainWindow::tr("Cannot prepare the phone party folder: %1")
+			.arg(QDir::toNativeSeparators(path));
+		return false;
+	};
+	if (!QDir().mkpath(runtimeRoot) || !QDir().mkpath(userDataRoot))
+		return folderProblem(partyRoot);
+	// runtime/ is rewritten and pruned, so it has to resolve inside the party folder.
+	if (pathKey(QFileInfo(runtimeRoot).canonicalFilePath())
+		!= pathKey(QFileInfo(partyRoot).canonicalFilePath() + QStringLiteral("/runtime")))
+		return folderProblem(runtimeRoot);
+	const QString scenarioRoot = userDataRoot + QStringLiteral("/etc");
+	if (hasFileBelow(scenarioRoot)) {
+		*problem = MainWindow::tr("The phone party data folder holds scenario files that stop "
+			"the server from sealing its rules, so it was left untouched. Remove them and try again: %1")
+			.arg(QDir::toNativeSeparators(scenarioRoot));
+		return false;
+	}
+	QString invalidPath;
+	if (!collectContent(files, &invalidPath)) {
+		*problem = MainWindow::tr("The phone party cannot use this game content because the file "
+			"is missing, unsafe, or reached through a link: %1").arg(QDir::toNativeSeparators(invalidPath));
+		return false;
+	}
+	Config.sync();
+	*settingsPath = QFileInfo(Config.fileName()).absoluteFilePath();
+	return true;
+}
+
+// The slow part of preparing the runtime folder. It runs on a worker thread and touches only
+// the file system: it brings runtimeRoot in line with files and copies the settings next to
+// it. progress(done) is called after each file, copied or already current. Returns the path
+// that failed, or an empty string when everything is done or the thread was interrupted; an
+// interrupted run has already been discarded by its owner.
+QString syncRuntime(const QString &assetRoot, const QString &runtimeRoot, const QStringList &files,
+	const QString &settingsPath, const std::function<void(int)> &progress)
+{
+	QSet<QString> wanted;
+	for (const QString &relative : files)
+		wanted.insert(pathKey(relative));
+	QString failedPath;
+	if (!pruneRuntime(runtimeRoot, QString(), wanted, &failedPath))
+		return failedPath;
+
+	const QThread *worker = QThread::currentThread();
+	for (int i = 0; i < files.size(); ++i) {
+		if (worker->isInterruptionRequested())
+			return QString();
+		const QString &relative = files.at(i);
+		const QFileInfo source(QDir(assetRoot).filePath(relative));
+		const QString destination = QDir(runtimeRoot).filePath(relative);
+		const QFileInfo existing(destination);
+		if (!(existing.isFile() && !isLink(existing) && existing.size() == source.size()
+				&& existing.lastModified() == source.lastModified())) {
+			if (!QDir().mkpath(existing.absolutePath())
+				|| !copyFile(source.filePath(), destination, source.lastModified()))
+				return destination;
+		}
+		progress(i + 1);
+	}
+
+	if (worker->isInterruptionRequested())
+		return QString();
+	if (!copyFile(settingsPath, runtimeRoot + QStringLiteral("/config.ini"),
+			QFileInfo(settingsPath).lastModified()))
+		return settingsPath;
+	return QString();
+}
+
+}
+}
+
+void MainWindow::startPartyHost()
+{
+#ifdef Q_OS_WIN
+	const QString serverName = QStringLiteral("qsanguosha_server.exe");
+#else
+	const QString serverName = QStringLiteral("qsanguosha_server");
+#endif
+	const QString serverPath = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(serverName);
+	if (!QFileInfo(serverPath).isFile()) {
+		QMessageBox::warning(this, tr("Warning"),
+			tr("The phone party server program was not found: %1").arg(QDir::toNativeSeparators(serverPath)));
+		return;
+	}
+	const QString webRoot = QSanRuntimePaths::assetPath(QStringLiteral("web/dist"));
+	if (!QFileInfo(QDir(webRoot).filePath(QStringLiteral("index.html"))).isFile()
+		|| !QFileInfo(QDir(webRoot).filePath(QStringLiteral("rules/qsanguosha_client_wasm.bundle.json"))).isFile()) {
+		QMessageBox::warning(this, tr("Warning"),
+			tr("The phone party web client is missing or incomplete (index.html and "
+				"rules/qsanguosha_client_wasm.bundle.json are required): %1")
+				.arg(QDir::toNativeSeparators(webRoot)));
+		return;
+	}
+
+	// The server seals its rules identity only from a root that holds nothing but declared
+	// content, so it runs from a prepared copy kept in the per-user data location.
+	QString dataRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+	if (dataRoot.isEmpty())
+		dataRoot = QDir::homePath() + QStringLiteral("/.local/share");
+	const QString partyRoot = QDir::cleanPath(dataRoot + QStringLiteral("/QSanguosha/party-host"));
+	const QString runtimeRoot = partyRoot + QStringLiteral("/runtime");
+	const QString userDataRoot = partyRoot + QStringLiteral("/user-data");
+	showLocalLoadingPage(tr("Preparing phone party files..."));
+	QStringList files;
+	QString settingsPath;
+	QString problem;
+	if (!party::inspectRuntime(partyRoot, runtimeRoot, userDataRoot, &files, &settingsPath, &problem)) {
+		showHomePage();
+		QMessageBox::warning(this, tr("Warning"), problem);
+		return;
+	}
+
+	// Copying the content is the slow part, so a worker thread does it while the loading page
+	// shows the progress. It only posts queued calls back; they are ignored once the run is stopped.
+	const int total = files.size();
+	localLoadingProgress->setRange(0, total);
+	localLoadingProgress->setValue(0);
+	localLoadingStatus->setText(tr("Preparing phone party files... %1/%2").arg(0).arg(total));
+	const quint64 run = ++m_partyRun;
+	const QString assetRoot = QSanRuntimePaths::assetRoot();
+	m_partyWorker = QThread::create([this, run, total, assetRoot, runtimeRoot, files, settingsPath,
+			serverPath, webRoot, userDataRoot]() {
+		QElapsedTimer sinceReport;
+		sinceReport.start();
+		const QString failedPath = party::syncRuntime(assetRoot, runtimeRoot, files, settingsPath,
+			[this, run, total, &sinceReport](int done) {
+				if (sinceReport.elapsed() < 50)
+					return;
+				sinceReport.restart();
+				QMetaObject::invokeMethod(this, [this, run, done, total]() {
+					if (run != m_partyRun)
+						return;
+					localLoadingProgress->setValue(done);
+					localLoadingStatus->setText(
+						tr("Preparing phone party files... %1/%2").arg(done).arg(total));
+				}, Qt::QueuedConnection);
+			});
+		QMetaObject::invokeMethod(this, [this, run, failedPath, serverPath, webRoot, runtimeRoot,
+				userDataRoot]() {
+			if (run != m_partyRun)
+				return;
+			m_partyWorker->wait();
+			delete m_partyWorker;
+			m_partyWorker = nullptr;
+			if (!failedPath.isEmpty()) {
+				showHomePage();
+				QMessageBox::warning(this, tr("Warning"), tr("Cannot prepare the phone party folder: %1")
+					.arg(QDir::toNativeSeparators(failedPath)));
+				return;
+			}
+			startPartyServer(serverPath, webRoot, runtimeRoot, userDataRoot);
+		}, Qt::QueuedConnection);
+	});
+	m_partyWorker->start();
+}
+
+void MainWindow::startPartyServer(const QString &serverPath, const QString &webRoot,
+	const QString &runtimeRoot, const QString &userDataRoot)
+{
+	// Lua search paths would stop the server from sealing its rules identity, and an asset root
+	// override would point it away from the prepared copy.
+	QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+	for (const char *name : {"LUA_PATH", "LUA_CPATH", "LUA_INIT", "LUA_PATH_5_4", "LUA_CPATH_5_4",
+			"LUA_INIT_5_4", "QSAN_ASSET_ROOT"})
+		environment.remove(QString::fromLatin1(name));
+	environment.insert(QStringLiteral("QSAN_SESSION_SETTINGS"), runtimeRoot + QStringLiteral("/config.ini"));
+	environment.insert(QStringLiteral("QSAN_USER_DATA_ROOT"), userDataRoot);
+	// The server quits when this pipe closes, so it cannot outlive the game.
+	environment.insert(QStringLiteral("QSAN_MANAGED_CONSOLE"), QStringLiteral("1"));
+
+	// The log scene collects the server's output from its first line. It replaces the loading
+	// page once the host page is known, or when the server fails.
+	StartScene *partyScene = new StartScene;
+	partyScene->switchToPartyHost();
+	m_partyScene = partyScene;
+	m_partyPageShown = false;
+	const QString starting = tr("Starting the phone party server...");
+	appendPartyLog(starting);
+	localLoadingProgress->setRange(0, 0);
+	localLoadingStatus->setText(starting);
+
+	const auto fail = [this](const QString &message) {
+		appendPartyLog(message);
+		showPartyPage();
+		QMessageBox *box = new QMessageBox(QMessageBox::Warning, tr("Warning"), message,
+			QMessageBox::Ok, this);
+		box->setAttribute(Qt::WA_DeleteOnClose);
+		box->open();
+	};
+	QProcess *process = new QProcess(this);
+	m_partyProcess = process;
+	m_partyOutput.clear();
+	m_partyHostPageSeen = false;
+	process->setProgram(serverPath);
+	process->setArguments({QStringLiteral("--asset-root"), runtimeRoot,
+		QStringLiteral("--web-root"), webRoot,
+		QStringLiteral("--web-media-root"), QSanRuntimePaths::assetRoot(),
+		QStringLiteral("--bind-address"), QStringLiteral("any-ipv4"),
+		QStringLiteral("--port"), QStringLiteral("0"),
+		QStringLiteral("--websocket-port"), QStringLiteral("0"),
+		QStringLiteral("--web-port"), QStringLiteral("0")});
+	process->setWorkingDirectory(runtimeRoot);
+	process->setProcessEnvironment(environment);
+	process->setProcessChannelMode(QProcess::MergedChannels);
+	connect(process, &QProcess::readyReadStandardOutput, this, &MainWindow::readPartyOutput);
+	connect(process, &QProcess::errorOccurred, this, [this, process, fail](QProcess::ProcessError error) {
+		if (error == QProcess::FailedToStart)
+			fail(tr("The phone party server could not be started: %1").arg(process->errorString()));
+	});
+	connect(process, &QProcess::finished, this, [this, fail](int exitCode, QProcess::ExitStatus) {
+		readPartyOutput();
+		if (!m_partyOutput.isEmpty()) {
+			m_partyOutput += '\n';
+			readPartyOutput();
+		}
+		const QString stopped = tr("The phone party server stopped (exit code %1).").arg(exitCode);
+		if (m_partyHostPageSeen)
+			appendPartyLog(stopped);
+		else
+			fail(stopped);
+	});
+	process->start();
+}
+
+// Ends a preparation in progress and a running server. Afterwards no worker thread is left, and
+// calls the worker queued earlier are ignored because they carry an older run number.
+void MainWindow::stopPartyHost()
+{
+	++m_partyRun;
+	if (m_partyWorker) {
+		m_partyWorker->requestInterruption();
+		m_partyWorker->wait();
+		delete m_partyWorker;
+		m_partyWorker = nullptr;
+	}
+	if (m_partyProcess) {
+		QProcess *process = m_partyProcess;
+		m_partyProcess = nullptr;
+		// Nothing the server still prints may reach a scene that is being replaced.
+		process->disconnect(this);
+		if (process->state() != QProcess::NotRunning) {
+			// A server that is still starting does not read its console yet, so asking it to
+			// shut down would only freeze the window for the whole wait.
+			if (m_partyHostPageSeen) {
+				process->write("shutdown\n");
+				process->closeWriteChannel();
+			}
+			if (!m_partyHostPageSeen || !process->waitForFinished(3000)) {
+				process->kill();
+				process->waitForFinished(2000);
+			}
+		}
+		delete process;
+	}
+	// A shown scene belongs to the page stack; one that never replaced the loading page does not.
+	if (!m_partyPageShown)
+		delete m_partyScene.data();
+	m_partyScene.clear();
+	m_partyPageShown = false;
+	m_partyOutput.clear();
+	m_partyHostPageSeen = false;
+}
+
+void MainWindow::readPartyOutput()
+{
+	static const QRegularExpression hostPage(
+		QStringLiteral("Party host page: (http://127\\.0\\.0\\.1:\\d+/host)"));
+	m_partyOutput += m_partyProcess->readAllStandardOutput();
+	for (qsizetype newline = m_partyOutput.indexOf('\n'); newline >= 0;
+			newline = m_partyOutput.indexOf('\n')) {
+		QByteArray raw = m_partyOutput.left(newline);
+		m_partyOutput.remove(0, newline + 1);
+		if (raw.endsWith('\r'))
+			raw.chop(1);
+		const QString line = QString::fromUtf8(raw);
+		appendPartyLog(line);
+		const QRegularExpressionMatch match = hostPage.match(line);
+		if (m_partyHostPageSeen || !match.hasMatch())
+			continue;
+		m_partyHostPageSeen = true;
+		showPartyPage();
+		QDesktopServices::openUrl(QUrl(match.captured(1)));
+		appendPartyLog(tr("Party host page opened in your browser: %1").arg(match.captured(1)));
+	}
+}
+
+void MainWindow::appendPartyLog(const QString &line)
+{
+	if (m_partyScene)
+		m_partyScene->appendServerLog(line);
+}
+
+void MainWindow::showPartyPage()
+{
+	if (!m_partyScene || m_partyPageShown)
+		return;
+	m_partyPageShown = true;
+	showGamePage(m_partyScene.data());
+	// The log page has no other way back to the home page.
+	ui->actionReturn_to_Main_Menu->setEnabled(true);
+}
+#endif
 
 #ifdef QSAN_XP_LEGACY
 void MainWindow::setupLocalServerController()
@@ -1702,8 +2395,25 @@ void MainWindow::setupLocalServerController()
 }
 #endif
 
+void MainWindow::startAuthorStandaloneGame()
+{
+    if (!AuthorSession::isActive() || m_authorStarted)
+        return;
+    m_authorStarted = true;
+    Config.GameMode = Sanguosha->getGameMode(QStringLiteral("03_1v2"));
+    Config.EnableAI = true;
+    Config.EnableHegemony = false;
+    Config.Enable2ndGeneral = false;
+    Config.EnableCheat = false;
+    Config.AutoAddRobots = false;
+    menuBar()->setEnabled(false);
+    startLocalConsoleGame();
+}
+
 void MainWindow::startLocalConsoleGame()
 {
+    if (AuthorSession::isActive() && (!m_authorStarted || server))
+        return;
 #if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
     if (m_scenarioWork) return;
 #endif
@@ -1728,8 +2438,9 @@ void MainWindow::startLocalConsoleGame()
 	}
 
 	showLocalLoadingPage(tr("Initializing local rules and AI..."));
-	Server *pendingServer = new Server(this, GameSessionConfig(),
-		Server::InitialRoomPolicy::Deferred);
+    GameSessionConfig config;
+    config.authorStandalone = AuthorSession::isActive();
+    Server *pendingServer = new Server(this, config, Server::InitialRoomPolicy::Deferred);
 	server = pendingServer;
 	connect(pendingServer, &Server::initialRoomReady, this,
 		[this, pendingServer]() {
@@ -1742,6 +2453,13 @@ void MainWindow::startLocalConsoleGame()
 				failLocalRoomStart(error);
 		});
 
+    if (config.authorStandalone) {
+        connect(pendingServer, &Server::authorStandaloneFailed, this, &MainWindow::failLocalRoomStart);
+        if (!pendingServer->listenOnPrivateLoopback()) {
+            failLocalRoomStart(QStringLiteral("Cannot bind the author session to IPv4 loopback"));
+            return;
+        }
+    }
 	QString error;
 	if (!pendingServer->prepareInitialRoomAsync(&error))
 		failLocalRoomStart(error);
@@ -1778,10 +2496,13 @@ void MainWindow::completeLocalRoomStart()
 	#endif
 	showLocalLoadingPage(tr("Starting local server..."));
 	#ifdef Q_OS_ANDROID
-	if (!m_androidLocalServerListening && !server->listen()) {
+	const bool listening = m_androidLocalServerListening || server->listen();
 	#else
-	if (!server->listen()) {
+	const bool privateBattle = AuthorSession::isActive() || (m_scenarioWork && m_scenarioWork->privateBattle);
+	const quint16 privatePort = privateBattle ? server->listenOnPrivateLoopback() : 0;
+	const bool listening = privateBattle ? privatePort != 0 : server->listen();
 	#endif
+	if (!listening) {
 		failLocalRoomStart(tr("Can not start server!"));
 		return;
 	}
@@ -1790,9 +2511,13 @@ void MainWindow::completeLocalRoomStart()
 	#endif
 
 	#ifndef Q_OS_ANDROID
-	if (!m_scenarioWork) server->checkUpnpAndListServer();
+	if (!m_scenarioWork && !AuthorSession::isActive()) server->checkUpnpAndListServer();
 	#endif
 	Config.HostAddress = QStringLiteral("127.0.0.1");
+	#ifndef Q_OS_ANDROID
+	if (privateBattle)
+		Config.HostAddress += QStringLiteral(":%1").arg(privatePort);
+	#endif
 	showLocalLoadingPage(tr("Connecting to local room..."));
 	QTimer::singleShot(0, this, [this]() {
 		#ifdef Q_OS_ANDROID
@@ -1809,8 +2534,23 @@ void MainWindow::completeLocalRoomStart()
 
 void MainWindow::failLocalRoomStart(const QString &error)
 {
+    if (AuthorSession::isActive()) {
+        qCritical().noquote() << error;
+        m_authorExitCode = 6;
+        QTimer::singleShot(0, this, [this] { close(); });
+        return;
+    }
 #if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
 	if (m_scenarioWork) {
+#if QSAN_ENABLE_QML
+		if (m_scenarioWork->privateBattle) {
+			m_scenarioWork->privateBattleExitError = error.isEmpty()
+				? (m_scenarioWork->career ? tr("Unable to prepare the career battle.") : tr("Unable to prepare the expedition battle."))
+				: error;
+			leaveScenarioWork();
+			return;
+		}
+#endif
 		leaveScenarioWork([this, error]() { QMessageBox::warning(this, tr("Cannot play work"), error); });
 		return;
 	}
@@ -1856,6 +2596,8 @@ bool MainWindow::stopReplayForTakeover(Replayer *replayer, QString *error) const
 
 void MainWindow::startTakeoverGame(const QString &snapshotPath, const QString &seatName)
 {
+    if (AuthorSession::isActive())
+        return;
 #ifdef QSAN_XP_LEGACY
 	if (localServer->active()) return;
 #endif
@@ -2148,6 +2890,8 @@ void MainWindow::checkVersion(const QString &server_version, const QString &serv
 
 void MainWindow::startConnection()
 {
+    if (AuthorSession::isActive())
+        return;
 #if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
     if (m_scenarioWork) return;
 #endif
@@ -2196,6 +2940,16 @@ void MainWindow::startConnectionWithReconnect(bool reconnectRequested)
 
 	connect(client, SIGNAL(version_checked(QString, QString, int)), SLOT(checkVersion(QString, QString, int)));
 	connect(client, SIGNAL(error_message(QString)), SLOT(networkError(QString)));
+    if (AuthorSession::isActive()) {
+        const auto finish = [this] { close(); };
+        connect(client, &Client::game_over, this, finish, Qt::QueuedConnection);
+        connect(client, &Client::standoff, this, finish, Qt::QueuedConnection);
+    }
+#if QSAN_ENABLE_QML
+	connect(client, &Client::socket_connected, this, &MainWindow::updateAuthorContentSession);
+	connect(client, &Client::socket_disconnected, this, &MainWindow::updateAuthorContentSession);
+	updateAuthorContentSession();
+#endif
 }
 
 void MainWindow::on_actionReplay_triggered()
@@ -2233,9 +2987,28 @@ void MainWindow::playReplayFile(const QString &filename)
 
 void MainWindow::networkError(const QString &error_msg)
 {
+    if (AuthorSession::isActive()) {
+        failLocalRoomStart(error_msg);
+        return;
+    }
 #if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
 	if (m_scenarioWork) {
 		if (m_scenarioWork->stopping || m_scenarioWork->resultReady) return;
+#if QSAN_ENABLE_QML
+		if (m_scenarioWork->privateBattle) {
+			static const QRegularExpression htmlBreak(QStringLiteral(R"(<br\s*/?>)"),
+				QRegularExpression::CaseInsensitiveOption);
+			m_scenarioWork->privateBattleExitError = htmlBreak.match(error_msg).hasMatch()
+				? QTextDocumentFragment::fromHtml(error_msg).toPlainText()
+				: error_msg;
+			const QString runId = m_scenarioWork->launch.runId;
+			QTimer::singleShot(0, this, [this, runId]() {
+				if (m_scenarioWork && m_scenarioWork->launch.runId == runId && !m_scenarioWork->resultReady)
+					leaveScenarioWork();
+			});
+			return;
+		}
+#endif
 		QTimer::singleShot(0, this, [this, error_msg]() {
 			leaveScenarioWork([this, error_msg]() {
 				QMessageBox::warning(this, tr("Network error"), error_msg);
@@ -2307,6 +3080,8 @@ void MainWindow::enterRoom()
 	m_localClientPending = false;
 	// A private ephemeral endpoint is session state, not a saved address.
 	if (!localServer->active())
+#elif !defined(Q_OS_ANDROID)
+	if (!AuthorSession::isActive() && (!m_scenarioWork || !m_scenarioWork->privateBattle))
 #endif
 	if (!Config.HistoryIPs.contains(Config.HostAddress)) {
 		Config.HistoryIPs << Config.HostAddress;
@@ -2322,7 +3097,12 @@ void MainWindow::enterRoom()
 
 	RoomScene *room_scene = new RoomScene(this);
 #if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
+    if (!AuthorSession::isActive())
+        connect(room_scene, &RoomScene::characterGrowthResultDialogCreated,
+            this, &MainWindow::decorateCharacterGrowthResult);
 	if (m_scenarioWork) {
+		if (m_scenarioWork->privateBattle)
+			ui->actionReturn_to_Main_Menu->setEnabled(true);
 		room_scene->setProperty("scenarioWork", true);
 		connect(room_scene, &RoomScene::scenarioWorkResultDialogCreated,
 			this, &MainWindow::decorateScenarioWorkResult);
@@ -2439,6 +3219,12 @@ void MainWindow::gotoStartScene()
 
 void MainWindow::enableDialogButtons()
 {
+    if (AuthorSession::isActive())
+        return;
+#if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
+	if (m_scenarioWork && m_scenarioWork->privateBattle)
+		return;
+#endif
 	ui->actionRestart_Game->setEnabled(true);
 	ui->actionReturn_to_Main_Menu->setEnabled(true);
 }
@@ -2651,8 +3437,197 @@ void MainWindow::on_actionScenario_Overview_triggered()
 }
 
 #if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
+#if QSAN_ENABLE_QML
+void MainWindow::openRoguelike()
+{
+    if (m_scenarioWork || server || qobject_cast<RoomScene *>(scene))
+        return;
+    m_roguelikeRun->reload();
+    homeController->openRoguelikePage();
+}
+
+void MainWindow::openCareer()
+{
+    if (m_scenarioWork || server || qobject_cast<RoomScene *>(scene))
+        return;
+    m_careerRun->reload();
+    homeController->openCareerPage();
+}
+#endif
+
+void MainWindow::openCharacterGrowth(QWidget *parent)
+{
+    if (AuthorSession::isActive())
+        return;
+    QDialog dialog(parent ? parent : this);
+    dialog.setObjectName(QStringLiteral("characterGrowthDialog"));
+    dialog.setWindowTitle(tr("Character Growth"));
+    dialog.resize(600, 560);
+
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *scroll = new QScrollArea(&dialog);
+    scroll->setWidgetResizable(true);
+    layout->addWidget(scroll);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    const auto addText = [](QVBoxLayout *rows, const QString &text) {
+        auto *label = new QLabel(text);
+        label->setTextFormat(Qt::PlainText);
+        label->setWordWrap(true);
+        rows->addWidget(label);
+    };
+
+    std::function<void()> refresh;
+    refresh = [&] {
+        const QVariantMap status = CharacterGrowthProfile::status();
+        auto *content = new QWidget;
+        auto *rows = new QVBoxLayout(content);
+        const QString boundGeneral = status.value(QStringLiteral("boundGeneral")).toString();
+        const QString availableGeneral = status.value(QStringLiteral("availableGeneral")).toString();
+        const QString generalName = status.value(QStringLiteral("availableGeneralName")).toString();
+        const QString error = status.value(QStringLiteral("error")).toString();
+        if (!generalName.isEmpty())
+            addText(rows, tr("Host a local single-general Identity game and choose %1 during general selection.")
+                .arg(generalName));
+        if (!error.isEmpty()) {
+            addText(rows, error);
+        } else if (boundGeneral.isEmpty() && availableGeneral.isEmpty()) {
+            addText(rows, tr("The growth character is unavailable."));
+        } else if (boundGeneral.isEmpty()) {
+            addText(rows, tr("Bind %1 as your growth character. This choice is permanent.")
+                .arg(generalName));
+            auto *bind = new QPushButton(tr("Bind %1").arg(generalName), content);
+            bind->setObjectName(QStringLiteral("bindGrowthCharacter"));
+            connect(bind, &QPushButton::clicked, &dialog, [&, availableGeneral, generalName] {
+                if (QMessageBox::question(&dialog, tr("Character Growth"),
+                        tr("Bind %1 as your only growth character?").arg(generalName),
+                        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+                    return;
+                QString failure;
+                if (!CharacterGrowthProfile::bind(availableGeneral, &failure))
+                    QMessageBox::warning(&dialog, tr("Character Growth"), failure);
+                refresh();
+            });
+            rows->addWidget(bind, 0, Qt::AlignLeft);
+        } else {
+            addText(rows, tr("Bound character: %1").arg(boundGeneral == availableGeneral
+                ? generalName : Sanguosha->translate(boundGeneral)));
+            addText(rows, tr("Finish eligible games with this character to earn progress. Each style unlocks a choice of one move."));
+
+            const QVariantList directions = status.value(QStringLiteral("directions")).toList();
+            for (const QVariant &entry : directions) {
+                const QVariantMap direction = entry.toMap();
+                auto *group = new QGroupBox(direction.value(QStringLiteral("name")).toString(), content);
+                auto *details = new QVBoxLayout(group);
+                const int count = direction.value(QStringLiteral("count")).toInt();
+                const int threshold = direction.value(QStringLiteral("threshold")).toInt();
+                addText(details, tr("Qualifying games: %1 / %2").arg(count).arg(threshold));
+                addText(details, direction.value(QStringLiteral("reason")).toString());
+
+                const QString selected = direction.value(QStringLiteral("selected")).toString();
+                const QVariantList candidates = direction.value(QStringLiteral("candidates")).toList();
+                if (candidates.isEmpty()) {
+                    addText(details, selected.isEmpty() ? tr("Candidate moves appear when you reach the threshold.")
+                        : tr("Chosen move: %1").arg(Sanguosha->translate(selected)));
+                }
+                for (const QVariant &candidateEntry : candidates) {
+                    const QVariantMap candidate = candidateEntry.toMap();
+                    const QString id = candidate.value(QStringLiteral("id")).toString();
+                    const QString name = candidate.value(QStringLiteral("name")).toString();
+                    if (!selected.isEmpty() && selected != id)
+                        continue;
+                    addText(details, selected == id ? tr("Chosen move: %1").arg(name) : name);
+                    addText(details, candidate.value(QStringLiteral("description")).toString());
+                    addText(details, candidate.value(QStringLiteral("reason")).toString());
+                    if (!selected.isEmpty())
+                        continue;
+                    auto *choose = new QPushButton(tr("Choose %1").arg(name), group);
+                    choose->setObjectName(QStringLiteral("chooseGrowthMove_") + id);
+                    connect(choose, &QPushButton::clicked, &dialog, [&, id, name] {
+                        if (QMessageBox::question(&dialog, tr("Character Growth"),
+                                tr("Choose %1 for this style? This choice is permanent.").arg(name),
+                                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+                            return;
+                        QString failure;
+                        if (!CharacterGrowthProfile::select(id, &failure))
+                            QMessageBox::warning(&dialog, tr("Character Growth"), failure);
+                        refresh();
+                    });
+                    details->addWidget(choose, 0, Qt::AlignLeft);
+                }
+                rows->addWidget(group);
+            }
+        }
+        rows->addStretch();
+        const int previousPosition = scroll->verticalScrollBar()->value();
+        if (auto *previous = scroll->takeWidget())
+            previous->deleteLater();
+        scroll->setWidget(content);
+        scroll->verticalScrollBar()->setValue(previousPosition);
+    };
+
+    refresh();
+    dialog.exec();
+}
+
+void MainWindow::decorateCharacterGrowthResult(QDialog *dialog, const QStringList &directions)
+{
+    if (AuthorSession::isActive())
+        return;
+    auto *layout = qobject_cast<QVBoxLayout *>(dialog->layout());
+    if (!layout)
+        return;
+
+    const auto progressText = [directions] {
+        const QVariantList progress = CharacterGrowthProfile::status().value(QStringLiteral("directions")).toList();
+        QStringList lines;
+        for (const QVariant &entry : progress) {
+            const QVariantMap direction = entry.toMap();
+            if (!directions.contains(direction.value(QStringLiteral("id")).toString()))
+                continue;
+            const QString name = direction.value(QStringLiteral("name")).toString();
+            const int count = direction.value(QStringLiteral("count")).toInt();
+            const int threshold = direction.value(QStringLiteral("threshold")).toInt();
+            lines.append(tr("%1: %2 / %3 qualifying games").arg(name).arg(count).arg(threshold));
+            if (!direction.value(QStringLiteral("selected")).toString().isEmpty())
+                continue;
+            QStringList moves;
+            const QVariantList candidates = direction.value(QStringLiteral("candidates")).toList();
+            for (const QVariant &candidate : candidates)
+                moves.append(candidate.toMap().value(QStringLiteral("name")).toString());
+            if (!moves.isEmpty())
+                lines.append(tr("Moves available to choose: %1").arg(moves.join(tr(", "))));
+        }
+        return lines.join(QLatin1Char('\n'));
+    };
+    const QString text = progressText();
+    if (text.isEmpty())
+        return;
+
+    auto *group = new QGroupBox(tr("Character Growth"), dialog);
+    group->setObjectName(QStringLiteral("characterGrowthResult"));
+    auto *summary = new QLabel(text, group);
+    summary->setTextFormat(Qt::PlainText);
+    summary->setWordWrap(true);
+    auto *open = new QPushButton(tr("Open Character Growth"), group);
+    open->setObjectName(QStringLiteral("openCharacterGrowthFromResult"));
+    open->setAutoDefault(false);
+    auto *rows = new QVBoxLayout(group);
+    rows->addWidget(summary);
+    rows->addWidget(open, 0, Qt::AlignLeft);
+    connect(open, &QPushButton::clicked, dialog, [this, dialog, summary, progressText] {
+        openCharacterGrowth(dialog);
+        summary->setText(progressText());
+    });
+    layout->insertWidget(1, group);
+}
+
 void MainWindow::openScenarioWorks()
 {
+    if (AuthorSession::isActive())
+        return;
     if (m_scenarioWork || server || qobject_cast<RoomScene *>(scene)) {
         QMessageBox::information(this, tr("Scenario Works"),
             tr("Return to the home page before opening the work library."));
@@ -2674,24 +3649,43 @@ void MainWindow::openScenarioWorks()
 #endif
 }
 
-void MainWindow::startScenarioWork(const ScenarioWork::WorkLaunch &requested)
+void MainWindow::startScenarioWork(const ScenarioWork::WorkLaunch &requested,
+    std::optional<quint64> privateSeed, bool career)
 {
-    if (m_scenarioWork || server) return;
+    auto reportFailure = [this, privateSeed, career](const QString &error) {
+#if QSAN_ENABLE_QML
+        if (privateSeed) {
+            if (career)
+                m_careerRun->battleClosed(error);
+            else
+                m_roguelikeRun->battleClosed(error);
+            return;
+        }
+#endif
+        QMessageBox::warning(this, tr("Cannot play work"), error);
+    };
+    if (m_scenarioWork || server || (privateSeed && qobject_cast<RoomScene *>(scene))) {
+        if (privateSeed)
+            reportFailure(career ? tr("Return to the home page before starting a career battle.")
+                : tr("Return to the home page before starting an expedition battle."));
+        return;
+    }
     ScenarioWork::WorkLaunch launch = requested;
-    launch.runId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (!privateSeed)
+        launch.runId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     QString error;
     if (!QSanWorks::validateWorkForRuntime(launch.work, &error)) {
-        QMessageBox::warning(this, tr("Cannot play work"), error);
+        reportFailure(error);
         return;
     }
     const auto *definition = scenarioWorkScene(launch);
     ScenarioWork::LegacySceneDocument document;
     if (!definition || !ScenarioWork::parseLegacyScene(definition->setup, &document, &error)) {
-        QMessageBox::warning(this, tr("Cannot play work"),
-            definition ? error : tr("The selected stage entry is missing."));
+        reportFailure(definition ? error : tr("The selected stage entry is missing."));
         return;
     }
-    if (!launch.trial) {
+    // Seeded local battles keep progress in their own saves and share the work room.
+    if (!launch.trial && !privateSeed) {
         ScenarioWork::WorkProgress progress;
         if (!ScenarioWork::loadProgress(scenarioWorkLibraryRoot(), launch.work, &progress, &error)
             || !ScenarioWork::canPlayEntry(launch.work, progress, launch.entryId)) {
@@ -2717,10 +3711,12 @@ void MainWindow::startScenarioWork(const ScenarioWork::WorkLaunch &requested)
     }
     auto state = std::make_unique<ScenarioWorkSessionState>();
     state->launch = launch;
+    state->privateBattle = privateSeed.has_value();
+    state->career = career;
     const QString identity = QStringLiteral("%1p").arg(document.players.size(), 2, 10, QLatin1Char('0'));
     const auto mode = Sanguosha->getGameMode(identity);
     if (!mode.isValid()) {
-        QMessageBox::warning(this, tr("Cannot play work"), tr("The required identity mode is unavailable."));
+        reportFailure(tr("The required identity mode is unavailable."));
         return;
     }
     state->overrideValue(Config.GameMode, mode);
@@ -2750,7 +3746,8 @@ void MainWindow::startScenarioWork(const ScenarioWork::WorkLaunch &requested)
     ui->actionStart_Server->setEnabled(false);
     ui->actionReplay->setEnabled(false);
 
-    GameSessionConfig session;
+    GameSessionConfig session = privateSeed ? GameSessionConfig(*privateSeed) : GameSessionConfig();
+    session.expeditionTactics = privateSeed.has_value() && !career && m_roguelikeRun->usesExpeditionBattleSkills();
     session.workLaunch = QSharedPointer<const ScenarioWork::WorkLaunch>(new ScenarioWork::WorkLaunch(launch));
     showLocalLoadingPage(tr("Initializing local rules and AI..."));
     Server *pendingServer = new Server(this, session, Server::InitialRoomPolicy::Deferred);
@@ -2762,19 +3759,28 @@ void MainWindow::startScenarioWork(const ScenarioWork::WorkLaunch &requested)
         if (server == pendingServer) failLocalRoomStart(reason);
     });
     connect(pendingServer, &Server::workFinished, this, &MainWindow::receiveScenarioWorkResult,
-        Qt::QueuedConnection);
+        privateSeed ? Qt::AutoConnection : Qt::QueuedConnection);
     if (!pendingServer->prepareInitialRoomAsync(&error)) failLocalRoomStart(error);
 }
 
 void MainWindow::receiveScenarioWorkResult(const ScenarioWork::StageRunResult &result)
 {
-    if (!m_scenarioWork || m_scenarioWork->stopping || m_scenarioWork->resultReady
+    if (!m_scenarioWork || (m_scenarioWork->stopping && !m_scenarioWork->privateBattle) || m_scenarioWork->resultReady
         || result.runId != m_scenarioWork->launch.runId
         || result.workId != m_scenarioWork->launch.work.id
         || result.revision != m_scenarioWork->launch.work.revision
         || result.entryId != m_scenarioWork->launch.entryId) return;
     m_scenarioWork->result = result;
     m_scenarioWork->resultReady = true;
+#if QSAN_ENABLE_QML
+    if (m_scenarioWork->privateBattle) {
+        m_scenarioWork->privateBattleExitError.clear();
+        m_scenarioWork->progressSaved = m_scenarioWork->career
+            ? m_careerRun->recordBattleResult(result) : m_roguelikeRun->recordBattleResult(result);
+        emit scenarioWorkResultAvailable();
+        return;
+    }
+#endif
     m_scenarioWork->progressSaved = m_scenarioWork->launch.trial
         || ScenarioWork::recordResult(scenarioWorkLibraryRoot(), m_scenarioWork->launch.work,
             result, nullptr, &m_scenarioWork->progressError);
@@ -2784,6 +3790,12 @@ void MainWindow::receiveScenarioWorkResult(const ScenarioWork::StageRunResult &r
 void MainWindow::decorateScenarioWorkResult(QDialog *dialog)
 {
     if (!m_scenarioWork || !dialog) return;
+#if QSAN_ENABLE_QML
+    if (m_scenarioWork->privateBattle) {
+        decoratePrivateBattleResult(dialog);
+        return;
+    }
+#endif
     auto *layout = qobject_cast<QVBoxLayout *>(dialog->layout());
     if (!layout) return;
     auto *summary = new QLabel(dialog);
@@ -2854,6 +3866,73 @@ void MainWindow::decorateScenarioWorkResult(QDialog *dialog)
     update();
 }
 
+#if QSAN_ENABLE_QML
+void MainWindow::decoratePrivateBattleResult(QDialog *dialog)
+{
+    auto *layout = qobject_cast<QVBoxLayout *>(dialog->layout());
+    if (!layout) return;
+    const bool career = m_scenarioWork->career;
+    QLabel *banner = nullptr;
+    QLabel *summary = nullptr;
+    if (career) {
+        if (auto *winners = dialog->findChild<QWidget *>(QStringLiteral("winner_box")))
+            winners->hide();
+        if (auto *losers = dialog->findChild<QWidget *>(QStringLiteral("loser_table"))) {
+            if (auto *group = losers->parentWidget())
+                group->hide();
+        }
+        banner = dialog->findChild<QLabel *>(QStringLiteral("result_banner"));
+        summary = new QLabel(dialog);
+        summary->setObjectName(QStringLiteral("career_result_summary"));
+        summary->setWordWrap(true);
+        summary->setTextFormat(Qt::PlainText);
+        layout->addWidget(summary);
+        layout->setAlignment(Qt::AlignTop);
+        dialog->resize(560, 250);
+    }
+    auto *error = new QLabel(dialog);
+    error->setWordWrap(true);
+    error->setTextFormat(Qt::PlainText);
+    layout->addWidget(error);
+    auto *buttons = new QDialogButtonBox(dialog);
+    auto *retry = buttons->addButton(tr("Retry saving progress"), QDialogButtonBox::ActionRole);
+    auto *back = buttons->addButton(career ? tr("Return to strategic map") : tr("Return to expedition"),
+        QDialogButtonBox::AcceptRole);
+    layout->addWidget(buttons);
+    const auto refresh = [this, dialog, banner, summary, error, retry, back, career]() {
+        if (!m_scenarioWork) return;
+        const bool ready = m_scenarioWork->resultReady;
+        const bool failed = ready && !m_scenarioWork->progressSaved;
+        if (career) {
+            const auto &result = m_scenarioWork->result;
+            const QString title = !ready ? tr("Battle result")
+                : result.aborted ? tr("Battle interrupted")
+                : result.success ? tr("Mission completed") : tr("Mission failed");
+            dialog->setWindowTitle(title);
+            if (banner)
+                banner->setText(title);
+            summary->setText(ready ? m_careerRun->battleSummary(result) : QString());
+        }
+        const QVariantMap state = career ? m_careerRun->state() : m_roguelikeRun->state();
+        error->setText(failed ? state.value(QStringLiteral("error")).toString()
+            : ready ? QString() : tr("Waiting for the battle result..."));
+        retry->setVisible(failed && (career ? m_careerRun->canRetryBattleResult() : m_roguelikeRun->canRetryBattleResult()));
+        back->setEnabled(ready);
+    };
+    connect(this, &MainWindow::scenarioWorkResultAvailable, dialog, refresh);
+    connect(retry, &QPushButton::clicked, dialog, [this, refresh, career]() {
+        if (!m_scenarioWork) return;
+        m_scenarioWork->progressSaved = career ? m_careerRun->retryBattleResult() : m_roguelikeRun->retryBattleResult();
+        refresh();
+    });
+    connect(back, &QPushButton::clicked, dialog, &QDialog::accept);
+    connect(dialog, &QDialog::finished, this, [this]() {
+        QTimer::singleShot(0, this, [this]() { leaveScenarioWork(); });
+    });
+    refresh();
+}
+#endif
+
 void MainWindow::leaveScenarioWork(const std::function<void()> &after)
 {
     if (!m_scenarioWork) { if (after) after(); return; }
@@ -2872,7 +3951,9 @@ void MainWindow::leaveScenarioWork(const std::function<void()> &after)
             poll->stop();
             poll->deleteLater();
             m_scenarioWork->stopping = false;
-            QMessageBox::warning(this, tr("Scenario Works"),
+            const QString title = m_scenarioWork->career ? tr("Career in Xuzhou")
+                : m_scenarioWork->privateBattle ? tr("Roguelike Expedition") : tr("Scenario Works");
+            QMessageBox::warning(this, title,
                 tr("The previous room has not finished stopping. No new stage was started."));
             return;
         }
@@ -2884,9 +3965,23 @@ void MainWindow::leaveScenarioWork(const std::function<void()> &after)
         if (m_scenarioWork->client) delete m_scenarioWork->client.data();
         if (stoppingServer) delete stoppingServer.data();
         server = nullptr;
+        const bool privateBattle = m_scenarioWork->privateBattle;
+#if QSAN_ENABLE_QML
+        const bool career = m_scenarioWork->career;
+        const QString privateBattleExitError = m_scenarioWork->privateBattleExitError;
+#endif
         m_scenarioWork.reset();
-        // The stage may have recorded progress; refresh lock and continuation state.
-        m_scenarioWorkLibrary->reload();
+#if QSAN_ENABLE_QML
+        if (career) {
+            m_careerRun->battleClosed(privateBattleExitError);
+            homeController->openCareerPage();
+        } else if (privateBattle) {
+            m_roguelikeRun->battleClosed(privateBattleExitError);
+            homeController->openRoguelikePage();
+        }
+#endif
+        if (!privateBattle)
+            m_scenarioWorkLibrary->reload();
         showHomePage();
         if (after) QTimer::singleShot(0, this, after);
     });

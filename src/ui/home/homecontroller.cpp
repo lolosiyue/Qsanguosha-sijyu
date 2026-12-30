@@ -1,4 +1,5 @@
 #include "homecontroller.h"
+#include "authorcontentlibrary.h"
 #include "boot-splash.h"
 #include "card.h"
 #include "engine.h"
@@ -867,6 +868,17 @@ void HomeController::openContentManager()
     if (contentManagerAvailable()) emit contentManagerRequested();
 }
 
+bool HomeController::authorContentAvailable() const
+{
+    return AuthorContentLibrary::isSupported();
+}
+
+void HomeController::openAuthorContent()
+{
+    if (authorContentAvailable())
+        setCurrentPage(QStringLiteral("author"));
+}
+
 bool HomeController::scenarioWorksAvailable() const
 {
 #if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
@@ -884,6 +896,36 @@ void HomeController::openScenarioWorks()
 void HomeController::openScenarioWorksPage()
 {
     setCurrentPage(QStringLiteral("works"));
+}
+
+bool HomeController::roguelikeAvailable() const
+{
+    return scenarioWorksAvailable();
+}
+
+void HomeController::openRoguelike()
+{
+    if (roguelikeAvailable()) emit roguelikeRequested();
+}
+
+void HomeController::openRoguelikePage()
+{
+    setCurrentPage(QStringLiteral("roguelike"));
+}
+
+void HomeController::openCareer()
+{
+    if (scenarioWorksAvailable()) emit careerRequested();
+}
+
+void HomeController::openCharacterGrowth()
+{
+    if (scenarioWorksAvailable()) emit characterGrowthRequested();
+}
+
+void HomeController::openCareerPage()
+{
+    setCurrentPage(QStringLiteral("career"));
 }
 
 void HomeController::switchQmlScene(const QUrl &source)
@@ -1331,6 +1373,15 @@ QUrl HomeController::navButtonImage(const QString &name) const
         return {};
     return firstExistingImage({
         QStringLiteral("qml/home/nav/%1").arg(name)
+    });
+}
+
+QUrl HomeController::homeArtImage(const QString &name) const
+{
+    if (name.isEmpty())
+        return {};
+    return firstExistingImage({
+        QStringLiteral("qml/home/art/%1").arg(name)
     });
 }
 

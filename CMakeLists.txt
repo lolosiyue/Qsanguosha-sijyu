@@ -340,6 +340,8 @@ set_source_files_properties(src/server/server.cpp PROPERTIES
 )
 
 add_library(qsanguosha_engine STATIC
+    src/client/character-growth-profile.cpp
+    src/client/character-growth-profile.h
     src/server/managed-rewind-lab.cpp
     src/server/managed-rewind-lab.h
     src/core/replay-takeover-validation.cpp
@@ -350,6 +352,9 @@ add_library(qsanguosha_engine STATIC
     src/core/card-lifetime-manager.cpp
     src/core/card-lifetime-manager.h
     src/core/card.h
+    src/core/character-growth-definition.cpp
+    src/core/character-growth-definition.h
+    src/core/character_growth.qrc
     src/core/skill-set-generation.h
     src/core/ai-probe.cpp
     src/core/ai-probe.h
@@ -1134,6 +1139,31 @@ set_target_properties(qsanguosha_skill_scenario PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${CMAKE_CURRENT_SOURCE_DIR}/relwithdebinfo")
 
 if(QSAN_BUILD_SERVER)
+    # Static HTTP host for the browser client (party mode). Only this executable links it:
+    # the XP and Excel servers compile the same entry sources without QSAN_ENABLE_WEBHOST.
+    add_library(qsanguosha_webhost STATIC
+        src/webhost/web-host.cpp
+        src/webhost/web-host.h
+        src/webhost/web-host-connection.cpp
+        src/webhost/web-host-connection.h
+        src/webhost/web-host-feature.h
+        src/webhost/web-host-http.h
+        src/webhost/web-host-path.cpp
+        src/webhost/web-host-path.h
+        src/webhost/web-host-server.cpp
+        src/webhost/web-host-server.h
+    )
+    set_target_properties(qsanguosha_webhost PROPERTIES
+        AUTOMOC ON
+        POSITION_INDEPENDENT_CODE ON
+        FOLDER "Libraries"
+    )
+    target_link_libraries(qsanguosha_webhost PUBLIC Qt6::Core Qt6::Network)
+    if(MSVC)
+        target_compile_definitions(qsanguosha_webhost PRIVATE WIN64 _CRT_SECURE_NO_WARNINGS)
+        target_compile_options(qsanguosha_webhost PRIVATE /utf-8 /bigobj /MP8)
+    endif()
+
     add_executable(qsanguosha_server ${QSAN_DEDICATED_ENTRY_SOURCES})
     set_target_properties(qsanguosha_server PROPERTIES FOLDER "Servers")
     target_include_directories(qsanguosha_server PRIVATE
@@ -1148,6 +1178,7 @@ if(QSAN_BUILD_SERVER)
     target_compile_definitions(qsanguosha_server PRIVATE
         QSAN_ENGINE_BUILD
         QSAN_SERVER_CORE_ONLY
+        QSAN_ENABLE_WEBHOST=1
     )
     if(MSVC)
         target_compile_definitions(qsanguosha_server PRIVATE WIN64 _CRT_SECURE_NO_WARNINGS)
@@ -1155,6 +1186,7 @@ if(QSAN_BUILD_SERVER)
     target_link_libraries(qsanguosha_server PRIVATE
         "$<LINK_LIBRARY:WHOLE_ARCHIVE,qsanguosha_engine>"
         ${QSAN_ENGINE_QT_LIBS}
+        qsanguosha_webhost
     )
     qsan_link_websocket_gateway(qsanguosha_server)
     if(WIN32)
@@ -1530,6 +1562,10 @@ if(QSAN_BUILD_GUI)
     endif()
     if(NOT ANDROID AND NOT QSAN_BUILD_XP_LEGACY)
         target_sources(${QSAN_GUI_TARGET} PRIVATE
+            src/dialog/career-run.cpp src/dialog/career-run.h
+            src/dialog/career-world.cpp src/dialog/career-world.h
+            src/dialog/roguelike-run.cpp src/dialog/roguelike-run.h
+            src/dialog/roguelike-upgrades.cpp src/dialog/roguelike-upgrades.h
             src/dialog/package-manager-dialog.cpp src/dialog/package-manager-dialog.h
             src/dialog/update-dialog.cpp src/dialog/update-dialog.h
             src/core/update-catalog.cpp src/core/update-catalog.h
@@ -1957,6 +1993,10 @@ if(QSAN_BUILD_GUI)
                 src/core/player.cpp
                 src/core/scenario-work.cpp
                 src/scenario/work-scenario.cpp
+                src/dialog/career-run.cpp
+                src/dialog/career-world.cpp
+                src/dialog/roguelike-run.cpp
+                src/dialog/roguelike-upgrades.cpp
                 # Android-only; listed so desktop lupdate keeps their strings.
                 src/core/android-content-store.cpp
                 src/dialog/android-content-dialog.cpp
@@ -1981,6 +2021,14 @@ if(QSAN_BUILD_GUI)
                 qml/home/SettingsScene.qml
                 qml/home/RecordScene.qml
                 qml/home/ScenarioWorksScene.qml
+                qml/home/AuthorContentScene.qml
+                qml/home/AuthorEntryDelegate.qml
+                qml/home/AuthorReviewDialog.qml
+                qml/home/AuthorFaultPanel.qml
+                qml/home/AuthorNoticeBanner.qml
+                qml/home/CareerScene.qml
+                qml/home/RoguelikeScene.qml
+                qml/home/ExpeditionOrders.qml
                 qml/home/ServerScene.qml
                 qml/home/HomeTheme.qml
                 ui-script/game/chongxu/chongxu.qml

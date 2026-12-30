@@ -270,6 +270,24 @@ Item {
     readonly property int cardSkeletonTitleHeight: 26
     readonly property int cardSkeletonSubtitleHeight: 13
 
+    // Author content page.
+    // Badge fills under cardBadgeText (white); cardWarning/cardDanger are text colours, too light to fill.
+    readonly property color authorBadgeWarning: isDark ? "#A8701C" : "#8A5A00"
+    readonly property color authorBadgeDanger: isDark ? "#B23A48" : "#A52535"
+    readonly property color authorBannerInfoFill: isDark ? "#333AA8D4" : "#264EB8EA"
+    readonly property color authorBannerWarningFill: isDark ? "#3DF2BE66" : "#33F4C932"
+    readonly property color authorBannerDangerFill: isDark ? "#40F0808D" : "#26A52535"
+    // Fingerprint and traceback blocks.
+    readonly property color authorCodeFill: isDark ? "#CC07121F" : "#F2EEF4F9"
+    readonly property color authorCodeText: isDark ? "#E2ECF4" : "#1B2E3C"
+    readonly property real authorListShare: 0.36
+    readonly property int authorBannerPadding: 12
+    readonly property int authorBannerAccentWidth: 4
+    readonly property int authorDialogWidth: 640
+    readonly property int authorDialogMaxHeight: 760
+    readonly property int authorTracebackMaxHeight: 240
+    readonly property int authorCodeFontSize: tvMode ? Math.round(13 * tvFontScale) : 13
+
     // Settings page layout.
     readonly property int settingsNavWidth: 220
     readonly property int settingsLabelWidth: 300

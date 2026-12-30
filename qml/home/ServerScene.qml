@@ -1008,8 +1008,14 @@ Item {
                             SettingCheck {
                                 key: "JevHybrid50P"
                                 enabled: root.values.EnableAI === true && root.modeName === "50p"
-                                text: qsTranslate("ServerDialog", "JEV hybrid for 50-player AI seats (paid, max $0.10 per game)")
-                                hint: qsTranslate("ServerDialog", "Uses JEV only for supported robot decisions. SmartAI handles all other decisions and any provider or budget failure.")
+                                text: qsTranslate("ServerDialog", "50-player AI playbooks (optional JEV, max $0.10 per game)")
+                                hint: qsTranslate("ServerDialog", "Runs character playbooks locally. With an API key and HTTPS proxy configured, JEV can assist supported decisions within the per-game budget.")
+                            }
+                            SettingCheck {
+                                key: "JevPersonaAI"
+                                enabled: root.values.EnableAI === true
+                                text: qsTranslate("ServerDialog", "JEV personality for AI seats (max $0.10 per game)")
+                                hint: qsTranslate("ServerDialog", "Lets JEV choose supported robot actions using character and situation. Requires an API key for paid choices. Takes priority over 50-player AI playbooks when both are enabled.")
                             }
                             SettingRow {
                                 enabled: root.values.EnableAI === true
@@ -1046,7 +1052,7 @@ Item {
             }
         }
 
-        // Portrait keeps all three actions on one row as icon-over-text tiles, like the home actions.
+        // Portrait keeps every action on one row as icon-over-text tiles, like the home actions.
         RowLayout {
             Layout.fillWidth: true
             spacing: root.compact ? HomeTheme.compactGap : HomeTheme.cardPanelGap
@@ -1073,6 +1079,18 @@ Item {
                 text: qsTranslate("ServerDialog", "PC Console Start")
                 iconSource: "qrc:/QSanguosha/Home/icons/quick-join.svg"
                 onClicked: root.start(-1)
+            }
+
+            HomeMainButton {
+                visible: serverSetup.partyHostAvailable
+                Layout.fillWidth: root.compact
+                Layout.preferredWidth: root.compact ? 1 : HomeTheme.settingsFooterButtonWidth
+                implicitHeight: root.compact ? HomeTheme.compactActionTileHeight : HomeTheme.settingsFooterButtonHeight
+                compact: true
+                tile: root.compact
+                text: qsTr("Phone Party")
+                iconSource: "qrc:/QSanguosha/Home/icons/join-game.svg"
+                onClicked: root.start(2)
             }
 
             HomeMainButton {
