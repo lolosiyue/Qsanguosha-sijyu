@@ -5347,18 +5347,16 @@ public:
             // Later picks must observe the preceding movement and its nested hooks.
             const int id = i == 0 ? ctx.extra_data.toMap().value("card_id", -1).toInt()
                 : room->askForCardChosen(ctx.owner, target, "e", objectName(), false, Card::MethodDiscard);
-            if (id < 0 || Sanguosha->getCard(id)->hasFlag("using")) continue;
-            if (room->getCardOwner(id) != target || room->getCardPlace(id) != Player::PlaceEquip
-                || !ctx.owner->canDiscard(target, id)) continue;
+            if (id < 0) continue;
+            const Card *card = Sanguosha->getCard(id);
+            if (card->hasFlag("using") || room->getCardOwner(id) != target
+                || room->getCardPlace(id) != Player::PlaceEquip || !ctx.owner->canDiscard(target, id)) continue;
             room->broadcastSkillInvoke(objectName());
-            if (Sanguosha->getCard(id)->isKindOf("Horse")) {
-                room->obtainCard(ctx.owner, Sanguosha->getCard(id), CardMoveReason(CardMoveReason::S_REASON_EXTRACTION,
-                    ctx.owner->objectName(), target->objectName(), objectName(), QString()));
-            } else {
-                CardMoveReason reason(CardMoveReason::S_REASON_DISMANTLE, ctx.owner->objectName(), target->objectName(),
-                    objectName(), QString());
-                room->throwCard(Sanguosha->getCard(id), reason, target, ctx.owner);
-            }
+            // Leaving the equipment area can reset the card, and discard effects can move it again.
+            const bool horse = card->isKindOf("Horse");
+            room->throwCard(id, objectName(), target, ctx.owner);
+            if (horse && ctx.owner->isAlive() && room->getCardPlace(id) == Player::DiscardPile)
+                room->obtainCard(ctx.owner, id, objectName());
         }
         return false;
     }
