@@ -18,6 +18,7 @@
 #include <QEvent>
 #include <QRegularExpression>
 #include <cstring>
+#include <utility>
 
 const int Card::S_UNKNOWN_CARD_ID = -1;
 
@@ -490,7 +491,7 @@ QString Card::getSkillName(bool removePrefix) const
 				? className.mid(1, className.size() - 5).toLower() + "_p" : show_skill;
 		}
 	}
-	if (removePrefix && skillName.startsWith("_"))
+	if (removePrefix && skillName.startsWith(QLatin1Char('_')))
 		return skillName.mid(1);
 	return skillName;
 }
@@ -1278,6 +1279,14 @@ QStringList Card::getSkillNames(bool removePrefix) const
 		names << c->getSkillName(removePrefix);
 	names << getSkillName(removePrefix);
 	return names;
+}
+
+bool Card::hasSkillName(const QString &name) const
+{
+    // Same direct change chain and prefix handling as getSkillNames().
+    for (const Card *card : std::as_const(change_cards))
+        if (card->getSkillName() == name) return true;
+    return getSkillName() == name;
 }
 
 void Card::setFlags(const QString &flag) const

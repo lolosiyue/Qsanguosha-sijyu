@@ -98,6 +98,19 @@ Room 持有一份 server authoritative 的 `ResolutionHistoryService`。它只�
 
 ## 範圍、分頁與一致性
 
+原生程式只需取得目前事件或其最近同類祖先的編號時，可用
+`ResolutionHistoryService::currentEventIdOfKind(kind)`。它沿用 `findParent`
+的查找順序，包含目前事件，找不到時回傳 0。
+
+`kind = move` 的 fact 可按 `from` 或 `to` 縮小候選清單，仍依原序檢查完整條件、
+分頁游標及水位。若有移牌紀錄明示歸因不完整，或端點欄位含非字串值，
+查詢改用原有索引，以免漏掉會影響 `attribution_complete` 或型別比較的紀錄。
+還原歷史時從同一份紀錄重建索引。
+
+逐座派發的 `target_confirmed` 仍各自寫入 fact。若目標清單共用同一份資料、
+長度相同且角色未改名，觀察與歷史可共用依序取得的名字。重複目標原樣保留，
+空指標略過。若先前的回呼改了目標，下一次讀取就使用新清單。
+
 ### 原生 C++ 技能查詢
 
 `Room::queryCardHistory(player, scope, className, responses, playOnly)` 是同一 journal 的唯讀投影。

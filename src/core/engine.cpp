@@ -1,4 +1,6 @@
+#include "author-lua-sandbox.h"
 #include "engine.h"
+#include "physical-deck.h"
 #include "correction-trace.h"
 #include "invalidity-gate.h"
 #include "distance-skill-cache.h"
@@ -25,6 +27,8 @@
 #include "banpair.h"
 #include "general-version.h"
 #include <QMutexLocker>
+#include <mutex>
+#include <QPointer>
 #include <QVarLengthArray>
 #include <QFileInfo>
 #include <QDir>
@@ -45,7 +49,9 @@
 
 #include "ai-probe.h"
 #include "skill-set-generation.h"
+#include "skill-owner-index.h"
 #include <QElapsedTimer>
+#include <type_traits>
 #include "guandu-scenario.h"
 #include "couple-scenario.h"
 #include "boss-mode-scenario.h"
@@ -65,7 +71,7 @@ TargetModMemoScope::TargetModMemoScope(std::function<quint64()> revision, Carry 
     : m_revision(std::move(revision)), m_carry(m_revision ? carry : nullptr), m_previous(s_current)
 {
     if (m_revision) m_seenRevision = m_revision();
-    if (m_carry && m_carry->revision == m_seenRevision) m_values = m_carry->values;
+    if (m_carry && m_carry->revision == m_seenRevision) m_seats = m_carry->values;
     s_current = this;
 }
 
@@ -73,14 +79,11 @@ TargetModMemoScope::~TargetModMemoScope()
 {
     s_current = m_previous;
     if (!m_carry) return;
-    // A revision change inside this scope already cleared m_values for the new revision.
-    m_carry->values.clear();
+    // Only the seat table survives the request. Never walk the card table
+    // to extract distance and range entries from it.
     m_carry->revision = m_revision();
-    if (m_carry->revision != m_seenRevision) return;
-    for (auto it = m_values.cbegin(); it != m_values.cend(); ++it) {
-        if (it.key().startsWith(QLatin1String("distance|")) || it.key().startsWith(QLatin1String("range|")))
-            m_carry->values.insert(it.key(), it.value());
-    }
+    if (m_carry->revision == m_seenRevision) m_carry->values.swap(m_seats);
+    else m_carry->values.clear();
 }
 
 TargetModMemoScope *TargetModMemoScope::active()
@@ -89,7 +92,8 @@ TargetModMemoScope *TargetModMemoScope::active()
     if (s_current->m_revision) {
         const quint64 revision = s_current->m_revision();
         if (revision != s_current->m_seenRevision) {
-            s_current->m_values.clear();
+            s_current->m_seats.clear();
+            s_current->m_targets.clear();
             s_current->m_seenRevision = revision;
         }
     }
@@ -184,6 +188,7 @@ void markPackageSkillContracts(Package *package)
         || package->objectName() == QLatin1String("heg_standard")
         || package->objectName() == QLatin1String("heg_formation")
         || package->objectName() == QLatin1String("heg_momentum");
+    if (!donor) return;
     // Preserve callback contracts independently of package mode.
     for (const Skill *skill : package->getSkills() + package->findChildren<const Skill *>()) {
         if (!skill) continue;
@@ -191,7 +196,7 @@ void markPackageSkillContracts(Package *package)
         // Donor prohibitions support source-less Imperial Order. Legacy
         // identity callbacks have a non-null source contract unless opted in.
         // V2 definitions explicitly choose their source-less contract.
-        if (donor && skill->inherits("ProhibitSkill")
+        if (skill->inherits("ProhibitSkill")
             && !dynamic_cast<const ProhibitSkillV2 *>(skill))
             definition->setProperty("supportsSourceLessProhibition", true);
     }
@@ -785,6 +790,13 @@ Engine::Engine(bool isManualMode)
         QStringLiteral("Z") + QString(23, QLatin1Char('C'))
             + QString(25, QLatin1Char('F')) + QStringLiteral("N")));
 
+    for (int seats : {100, 1000}) {
+        const QString id = QString::number(seats) + QStringLiteral("p");
+        const QString roles = QStringLiteral("Z") + QString(seats / 2 - 2, QLatin1Char('C'))
+            + QString(seats / 2, QLatin1Char('F')) + QStringLiteral("N");
+        modes.insert(id, GameModeStruct(id, tr("%1 players (experimental identity)").arg(seats), seats, roles));
+    }
+
     auto applyModePolicies = [this](const QString &id, const QString &reward, const QString &win) {
         modes[id].reward_policy = reward;
         modes[id].win_policy = win;
@@ -802,7 +814,7 @@ Engine::Engine(bool isManualMode)
                  << "02p" << "03p" << "04p" << "05p"
                  << "06p" << "06pd" << "07p"
                  << "08p" << "08pd" << "08pz"
-                 << "09p" << "10p" << "10pd" << "10pz" << "20p" << "50p");
+                 << "09p" << "10p" << "10pd" << "10pz" << "20p" << "50p" << "100p" << "1000p");
 
     connect(qApp, SIGNAL(aboutToQuit()), this, SLOT(deleteLater()));
 
@@ -813,14 +825,45 @@ Engine::Engine(bool isManualMode)
     const bool loadedLuaDefinitions = DoLuaScript(bootstrapLua, "lua/sanguosha.lua");
     if (loadPulse)
         lua_sethook(bootstrapLua, nullptr, 0, 0);
-    m_loadingLuaDefinitions = false;
-    if (!loadedLuaDefinitions) {
+    if (!loadedLuaDefinitions)
         exit(1);
-    }
+    QString authorError;
+    if (!AuthorLuaSandbox::loadEnabledAuthorExtensions(bootstrapLua, false, &authorError))
+        qCritical().noquote() << authorError;
+    m_loadingLuaDefinitions = false;
     startupPhase.next("engine.package_complete");
     if (!QSanPackages::completeBoot(&packageError)) {
         qCritical().noquote() << "Unable to complete package boot:" << packageError;
         exit(1);
+    }
+
+    // Append after all content packages so existing physical IDs stay stable. Keep
+    // these immutable copies outside the engine's package/skill discovery tree.
+    m_originalCardCount = cards.size();
+    m_repeatedCardPackages = std::make_unique<QObject>();
+    QList<const Card *> repeatable;
+    QHash<QString, QObject *> owners;
+    for (const QString &name : {QStringLiteral("standard_cards"), QStringLiteral("maneuvering")}) {
+        QObject *owner = new QObject(m_repeatedCardPackages.get());
+        owner->setObjectName(name);
+        owners.insert(name, owner);
+        for (int id : m_packageCardIds.value(name)) {
+            const Card *source = cards.at(id);
+            if (!source->objectName().startsWith(QLatin1Char('_')) && !source->property("DerivativeCard").toBool())
+                repeatable.append(source);
+        }
+    }
+    m_repeatedSetSize = repeatable.size();
+    for (int set = 0; set < QSanCards::extraIdentityDeckSets(QStringLiteral("1000p")); ++set) {
+        for (const Card *source : std::as_const(repeatable)) {
+            Card *copy = Card::Clone(source);
+            if (!copy) qFatal("Cannot duplicate physical card %s", qPrintable(source->objectName()));
+            copy->setParent(owners.value(source->getPackage()));
+            for (const QByteArray &key : source->dynamicPropertyNames())
+                copy->setProperty(key.constData(), source->property(key.constData()));
+            copy->setId(cards.size());
+            cards.append(copy);
+        }
     }
 
     startupPhase.next("engine.resource_aliases");
@@ -968,6 +1011,8 @@ void Engine::finishLuaDefinitions()
 
 void Engine::addTranslationEntry(const QString &key, const QString &value)
 {
+    if (AuthorLuaSandbox::stageTranslation(key, value))
+        return;
     RoomRuntime *runtime = currentRoomRuntime();
     if (runtime) {
         runtime->addTranslationEntry(key, value);
@@ -1067,6 +1112,8 @@ const Scenario*Engine::getScenario(const QString &name) const
 
 void Engine::addSkills(QList<const Skill*> all_skills)
 {
+    if (AuthorLuaSandbox::stageSkills(all_skills))
+        return;
     RoomRuntime *runtime = currentRoomRuntime();
     if (runtime) {
         runtime->addSkills(all_skills);
@@ -1193,6 +1240,8 @@ static void addCardNameMetaObject(QHash<QString, const QMetaObject *> &metaobjec
 
 void Engine::addPackage(Package*package)
 {
+    if (AuthorLuaSandbox::stagePackage(package))
+        return;
     markPackageSkillContracts(package);
     RoomRuntime *runtime = currentRoomRuntime();
     if (runtime) {
@@ -1210,9 +1259,9 @@ void Engine::addPackage(Package*package)
     const auto &packagePatterns = package->getPatterns();
     for (auto it = packagePatterns.cbegin(); it != packagePatterns.cend(); ++it)
         patterns.insert(it.key(), it.value());
-    related_skills.unite(package->getRelatedSkills());
     {
         const QMultiMap<QString, QString> packageRelations = package->getRelatedSkills();
+        qsanPrependMultiMap(related_skills, packageRelations);
         for (auto it = packageRelations.cbegin(); it != packageRelations.cend(); ++it)
             indexRelatedSkill(it.key(), it.value());
     }
@@ -1374,9 +1423,9 @@ void Engine::setPackage(Package*package)
     }
     //package->setParent(this);
     //patterns.unite(package->getPatterns());
-    related_skills.unite(package->getRelatedSkills());
     {
         const QMultiMap<QString, QString> packageRelations = package->getRelatedSkills();
+        qsanPrependMultiMap(related_skills, packageRelations);
         for (auto it = packageRelations.cbegin(); it != packageRelations.cend(); ++it)
             indexRelatedSkill(it.key(), it.value());
     }
@@ -2438,8 +2487,30 @@ QString Engine::getRoleByAbbreviation(const QString& targetValue, const QString&
 
 int Engine::getCardCount() const
 {
+    EngineRuntimeContext *context = const_cast<Engine *>(this)->currentRoomContext();
+    const Room *room = context && context->roomRuntime() ? qobject_cast<Room *>(context->runtimeObject()) : nullptr;
+    const int count = cards.size() > firstInactivePhysicalCard(QStringLiteral("1000p"))
+        ? int(cards.size()) : firstInactivePhysicalCard(room ? room->getMode() : ServerInfo.GameMode);
+    return context && context->roomRuntime() ? context->roomRuntime()->cardCount(count) : count;
+}
+
+int Engine::firstInactivePhysicalCard(const QString &mode) const
+{
+    return m_originalCardCount < 0 ? int(cards.size())
+        : m_originalCardCount + QSanCards::extraIdentityDeckSets(mode) * m_repeatedSetSize;
+}
+
+int Engine::physicalCatalogSize() const
+{
+    return cards.size();
+}
+
+int Engine::getCardCountForMode(const QString &mode) const
+{
+    const int count = cards.size() > firstInactivePhysicalCard(QStringLiteral("1000p"))
+        ? int(cards.size()) : firstInactivePhysicalCard(mode);
     RoomRuntime *runtime = currentRoomRuntime();
-    return runtime ? runtime->cardCount(cards.length()) : cards.length();
+    return runtime ? runtime->cardCount(count) : count;
 }
 
 QStringList Engine::getLords(bool contain_banned) const
@@ -2517,7 +2588,8 @@ QStringList Engine::getLimitedGeneralNames(const QString &kingdom, bool availabl
 {
 	RoomRuntime *runtime = currentRoomRuntime();
 	const bool hegemony = HegemonyMode::enabledForCatalog(runtime != nullptr);
-	const QString mode = runtime ? Config.GameMode.mode_id : ServerInfo.GameMode;
+	const Room *room = runtime ? const_cast<Engine *>(this)->currentRoom() : nullptr;
+	const QString mode = room ? room->getMode() : ServerInfo.GameMode;
 	QStringList admittedNames;
 	QStringList general_names, ban = ServerInfo.BanPackages;
 	if (ServerInfo.GameMode == "03_1v2")
@@ -2579,7 +2651,7 @@ QStringList Engine::getLimitedGeneralNames(const QString &kingdom, bool availabl
             return !modeNames.contains(name);
         });
     }
-    if (Config.GeneralVersionDedup) {
+    if (Config.GeneralVersionDedup && !QSanCards::extraIdentityDeckSets(mode)) {
         general_names = dedupByVersion(
             general_names,
             [](const QString &first, const QString &second) {
@@ -2664,6 +2736,12 @@ QStringList Engine::getRandomGenerals(int count, const QSet<QString> &ban_set, c
     godLottery(all_generals);
     qsanShuffle(all_generals);
 
+    const Room *room = const_cast<Engine *>(this)->currentRoom();
+    if (room && QSanCards::extraIdentityDeckSets(room->getMode())) {
+        all_generals.removeDuplicates();
+        qsanRemoveIf(all_generals, [&ban_set](const QString &name) { return ban_set.contains(name); });
+        return all_generals.mid(0, qMax(0, count));
+    }
 	foreach (QString general_name, all_generals) {
 		// Exclusions belong to this candidate, not the preceding duplicate.
 		bool ban = false;
@@ -2686,19 +2764,34 @@ QStringList Engine::getRandomGenerals(int count, const QSet<QString> &ban_set, c
 
 QList<int> Engine::getRandomCards(bool derivative) const
 {
-	const bool hegemony = HegemonyMode::enabledForCatalog(currentRoomRuntime() != nullptr);
-    bool exclude_disaster = !hegemony && Config.GameMode.mode_id == "04_1v3", using_2012_3v3 = false,
-		using_2013_3v3 = false, challengedeveloper = !hegemony && Config.GameMode.mode_id == "challengedeveloper";
-    if (!hegemony && Config.GameMode.mode_id == "06_3v3") {
+    const bool hegemony = HegemonyMode::enabledForCatalog(currentRoomRuntime() != nullptr);
+    const Room *room = const_cast<Engine *>(this)->currentRoom();
+    const QString mode = room ? room->getMode()
+        : (ServerInfo.GameMode.isEmpty() ? Config.GameMode.mode_id : ServerInfo.GameMode);
+    auto cards = QSanCards::eligiblePhysicalCards(*this, mode, hegemony,
+        ServerInfo.BanPackages, derivative);
+    qsanShuffle(cards);
+    return cards;
+}
+
+QList<int> QSanCards::eligiblePhysicalCards(const Engine &engine, const QString &mode, bool hegemony,
+    const QStringList &bannedPackages, bool derivative)
+{
+    bool exclude_disaster = !hegemony && mode == "04_1v3", using_2012_3v3 = false,
+        using_2013_3v3 = false, challengedeveloper = !hegemony && mode == "challengedeveloper";
+    if (!hegemony && mode == "06_3v3") {
         using_2012_3v3 = Config.value("3v3/OfficialRule").toString() == "2012";
         using_2013_3v3 = Config.value("3v3/OfficialRule", "2013").toString() == "2013";
         exclude_disaster = !Config.value("3v3/UsingExtension").toBool() || Config.value("3v3/ExcludeDisasters", true).toBool();
     }
     QList<int> list;
     // The deck definition is stable during enumeration; resolve its bound once.
-    const int cardCount = getCardCount();
+    const int cardCount = engine.getCardCountForMode(mode);
+    const int activeEnd = engine.firstInactivePhysicalCard(mode);
+    const int catalogEnd = engine.firstInactivePhysicalCard(QStringLiteral("1000p"));
 	for (int cardId = 0; cardId < cardCount; ++cardId) {
-		const Card *card = getEngineCard(cardId);
+        if (cardId >= activeEnd && cardId < catalogEnd) continue;
+		const Card *card = engine.getEngineCard(cardId);
 		if (!card) continue;
 		const QString pn = card->getPackage();
 		// Shared skill definitions do not merge the two physical mode decks.
@@ -2709,7 +2802,7 @@ QList<int> Engine::getRandomCards(bool derivative) const
 		else if (exclude_disaster && card->isKindOf("Disaster")) continue;
         bool removed = false;
         foreach (QString banned_pattern, Config.value("Banlist/Cards").toStringList()) {
-            removed = matchExpPattern(banned_pattern, nullptr, card);
+            removed = engine.matchExpPattern(banned_pattern, nullptr, card);
 			if (removed) break;
         }
         if (removed) continue;
@@ -2721,13 +2814,13 @@ QList<int> Engine::getRandomCards(bool derivative) const
 			if(using_2013_3v3)
 				list << card->getId();
 		}else if(pn == "New1v1Card"){
-			if(Config.GameMode.mode_id == "02_1v1")
+			if(mode == "02_1v1")
                 list << card->getId();
 		}else{
-			if(ServerInfo.BanPackages.contains(pn)) continue;
-			if(Config.GameMode.mode_id == "06_3v3"){
+			if(bannedPackages.contains(pn)) continue;
+			if(mode == "06_3v3"){
 				if(!Config.value("3v3/UsingExtension").toBool() && !pn.startsWith("standard_")) continue;
-			}else if(Config.GameMode.mode_id == "02_1v1"){
+			}else if(mode == "02_1v1"){
 				if(!Config.value("1v1/UsingCardExtension").toBool()) continue;
 			}
 			list << card->getId();
@@ -2739,7 +2832,6 @@ QList<int> Engine::getRandomCards(bool derivative) const
         list.removeOne(98);
     }else if(using_2012_3v3)
         list.removeOne(98);
-    qsanShuffle(list);
     return list;
 }
 
@@ -2859,6 +2951,36 @@ using CorrectSkillHolderList = QVarLengthArray<const Player *, 2>;
 CorrectSkillHolderList correctSkillHolders(const Player *primary, const Player *secondary,
                                            CorrectSkillHolderSelector selector);
 
+template<typename Visit>
+bool visitCorrectSkillHolders(const Skill *skill, const Player *primary, const Player *secondary,
+                              CorrectSkillHolderSelector selector, CorrectionTrace *trace, Visit visit)
+{
+    const Player *anchor = primary ? primary : secondary;
+    // Keep the full diagnostic walk (including absent holders) and the
+    // original instance-qualified lookup. Ordinary all-seat queries need only
+    // the actual owners, still in the original living sibling order.
+    if (selector == CorrectSkill_AllHolders && anchor && !(trace && *trace)) {
+        const QString name = skill->objectName();
+        if (name.indexOf(QLatin1Char('#'), 1) < 0) {
+            const auto players = anchor->getAliveSiblings(true);
+            const auto index = SkillOwnerIndex::forPlayers<SkillOwnerIndex::Roster::Living>(anchor->parent(), players);
+            return index.visitOwners(players, skill, name,
+                [&](const Player *holder, const QList<int> &ids, bool) { return visit(holder, ids); });
+        }
+    }
+    const auto holders = correctSkillHolders(primary, secondary, selector);
+    if (trace && *trace && holders.isEmpty()) trace->skipped(skill, CorrectionTrace::tr("holder selector produced no living candidates"));
+    for (const Player *holder : holders) {
+        const auto ids = holder->getSkillInstanceIds(skill->objectName());
+        if (trace && *trace && ids.isEmpty()) trace->skipped(skill, CorrectionTrace::tr("no owned instances on selected holder"), holder);
+        if (!ids.isEmpty() && visit(holder, ids)) return true;
+    }
+    return false;
+}
+
+// Changes even if a nested query visits another room with the same generation.
+thread_local quint64 roomOwnedNamesRevision = 0;
+
 // Names of the skills held by any seat in player's room, dead seats included.
 // This set changes only a few times per turn but is queried thousands of times
 // per AI decision; cache it by skill-set generation and rebuild only on change.
@@ -2882,6 +3004,7 @@ const QSet<QString> &roomOwnedSkillNames(const Player *player)
         }
         s_ownedGen = gen;
         s_ownedRoom = room;
+        ++roomOwnedNamesRevision;
     }
     return s_ownedNames;
 }
@@ -2898,58 +3021,157 @@ bool heldByNoSeat(const T *v2, const Player *anchor)
         && !roomOwnedSkillNames(anchor).contains(v2->objectName());
 }
 
-// all without the skills heldByNoSeat drops. Rule queries scan hundreds of such
-// skills each, so keep the filtered list until the skill set, the room or the
-// definition list changes. Callers iterate their own implicitly shared copy, so
-// a rebuild by a nested query cannot invalidate an outer loop.
 template <typename T, typename V2>
-QList<const T *> skillsHeldInRoom(const QList<const T *> &all, const Player *anchor)
-{
-    if (!anchor || !anchor->parent()) return all;
-    static thread_local quint64 s_gen = 0;
-    static thread_local const QObject *s_room = nullptr;
-    static thread_local QList<const T *> s_all; // Holds the source buffer, so its address stays unique.
-    static thread_local QList<const T *> s_held;
+struct RuleSkill {
+    const T *skill;
+    const V2 *v2;
+};
 
-    const quint64 gen = SkillSet::generation();
-    if (gen != s_gen || anchor->parent() != s_room || !all.isSharedWith(s_all)
-        || all.size() != s_all.size()) {
-        s_held.clear();
-        for (const T *skill : all)
-            if (!heldByNoSeat(dynamic_cast<const V2 *>(skill), anchor)) s_held << skill;
-        s_gen = gen;
-        s_room = anchor->parent();
-        s_all = all;
+// Preserve definition order, duplicates and the full trace walk. Resolve the
+// type once while filtering, not once per target, card and correction. The
+// caller holds its own snapshot in case a nested rule refreshes this list.
+template <typename V2, typename T>
+QList<RuleSkill<T, V2>> roomRuleSkills(const QList<const T *> &all, const Player *anchor,
+                                       const CorrectionTrace &trace)
+{
+    static thread_local QPointer<const QObject> room;
+    static thread_local quint64 generation = 0, definitions = 0;
+    static thread_local QList<const T *> source;
+    static thread_local QList<RuleSkill<T, V2>> entries;
+    const QObject *owner = anchor && !trace ? anchor->parent() : nullptr;
+    const quint64 gen = owner ? SkillSet::generation() : 0;
+    const quint64 serial = Skill::definitionMutationSerial();
+    if (owner != room || gen != generation || serial != definitions
+        || !source.isSharedWith(all) || source.size() != all.size()) {
+        QList<RuleSkill<T, V2>> selected;
+        selected.reserve(all.size());
+        for (const T *skill : all) {
+            const auto *v2 = dynamic_cast<const V2 *>(skill);
+            if (owner && heldByNoSeat(v2, anchor)) continue;
+            selected.append({skill, v2});
+        }
+        room = owner;
+        generation = gen;
+        definitions = serial;
+        source = all;
+        entries.swap(selected);
     }
-    return s_held;
+    return entries;
+}
+
+// AI target probes and room-wide hand limit/distance refreshes revisit the
+// same sources. Keep only positions, never an author's answer, a target's
+// eligibility or a card match.
+struct SourceRuleScan {
+    const Player *source = nullptr;
+    quint64 skills = 0, marks = 0, flags = 0, definitions = 0;
+    QList<qsizetype> positions;
+    qsizetype cursor = 0;
+
+    bool current() const
+    {
+        return marks == source->markGeneration() && flags == Player::flagGeneration()
+            && skills == SkillSet::generation() && definitions == Skill::definitionMutationSerial();
+    }
+
+    qsizetype next(qsizetype start)
+    {
+        if (!source) return start;
+        const qsizetype index = positions.at(cursor++);
+        // Check immediately before each jump, including a skipped tail. A
+        // nested callback may have enabled a previously absent rule.
+        if (index == start || current()) return index;
+        source = nullptr;
+        return start;
+    }
+};
+
+template <typename T, typename V2>
+SourceRuleScan sourceRuleScan(const QList<RuleSkill<T, V2>> &rules, const Player *from,
+                              const CorrectionTrace &trace, bool projecting = true)
+{
+    if (!projecting || trace || !from || rules.isEmpty()
+        || TargetModSkillQueryScope::isActive() || from->isClientPlayer())
+        return {};
+    // A per-seat entry survives the next lap around the room. A replacement
+    // at the same address cannot inherit the departed player's positions.
+    struct Entry {
+        QPointer<const Player> player;
+        SourceRuleScan scan;
+    };
+    static thread_local QList<RuleSkill<T, V2>> original;
+    static thread_local QHash<const Player *, Entry> entries;
+    if (!original.isSharedWith(rules) || original.size() != rules.size()) {
+        original = rules;
+        entries.clear();
+    }
+    const auto cached = entries.constFind(from);
+    if (cached != entries.cend() && cached->player == from && cached->scan.current())
+        return cached->scan;
+
+    SourceRuleScan scan;
+    scan.source = from;
+    scan.skills = SkillSet::generation();
+    scan.marks = from->markGeneration();
+    scan.flags = Player::flagGeneration();
+    scan.definitions = Skill::definitionMutationSerial();
+    scan.positions.reserve(rules.size() + 1);
+    for (qsizetype i = 0; i < rules.size(); ++i) {
+        const auto *v2 = rules.at(i).v2;
+        if (v2) {
+            constexpr bool single = std::is_same_v<V2, MaxCardsSkillV2> || std::is_same_v<V2, AttackRangeSkillV2>;
+            const auto selector = v2->getHolderSelector();
+            bool excluded = single && selector == CorrectSkill_Secondary;
+            if (selector == CorrectSkill_Primary || (single && selector == CorrectSkill_Participants)) {
+                const auto name = v2->objectName();
+                excluded = !name.isEmpty() && !from->ownsSkill(name);
+            } else if (selector == CorrectSkill_System) {
+                const auto &gate = v2->getGate();
+                excluded = gate.dependsOnlyOnSource() && !gate.mayApply(from, nullptr, nullptr);
+            }
+            if (excluded) {
+                if constexpr (!std::is_same_v<V2, TargetModSkillV2>) {
+                    continue;
+                } else if (typeid(*v2) == typeid(LuaTargetModSkillV2)) {
+                    // Keep custom patterns and availability ('$') queries in
+                    // their original order. These common literals are pure.
+                    const auto pattern = v2->getPattern();
+                    if (pattern == QLatin1String(".") || pattern == QLatin1String("Slash")
+                        || pattern == QLatin1String("Card") || pattern == QLatin1String("^SkillCard"))
+                        continue;
+                }
+            }
+        }
+        scan.positions.append(i);
+    }
+    scan.positions.append(rules.size());
+    entries.insert(from, Entry{from, scan});
+    return scan;
 }
 
 bool evaluateProhibitSkill(const ProhibitSkillV2 *skill, const Player *from, const Player *to,
                           const Card *card, const QList<const Player *> &others,
                           CorrectionTrace *trace = nullptr)
 {
+    const CorrectSkillHolderSelector selector = skill->getHolderSelector();
+    if (selector == CorrectSkill_System && !skill->getGate().mayApply(from, to, card)) {
+        if (trace && *trace) trace->skipped(skill, CorrectionTrace::tr("system gate rejected"));
+        return false;
+    }
     ProhibitSkillContext context;
     context.from = from;
     context.to = to;
     context.card = card;
     context.otherTargets = others;
-    const CorrectSkillHolderSelector selector = skill->getHolderSelector();
     if (selector == CorrectSkill_System) {
-        if (!skill->getGate().mayApply(from, to, card)) {
-            if (trace && *trace) trace->skipped(skill, CorrectionTrace::tr("system gate rejected"));
-            return false;
-        }
         const bool prohibited = skill->isProhibited(context);
         if (trace && *trace) trace->v2Prohibit(skill, nullptr, -1, prohibited);
         return prohibited;
     }
 
     // Only effective instances enter Lua; absent holders never run the callback.
-    const CorrectSkillHolderList holders = correctSkillHolders(from, to, selector);
-    if (trace && *trace && holders.isEmpty()) trace->skipped(skill, CorrectionTrace::tr("holder selector produced no living candidates"));
-    for (const Player *holder : holders) {
-        const QList<int> instanceIds = holder->getSkillInstanceIds(skill->objectName());
-        if (trace && *trace && instanceIds.isEmpty()) trace->skipped(skill, CorrectionTrace::tr("no owned instances on selected holder"), holder);
+    return visitCorrectSkillHolders(skill, from, to, selector, trace,
+            [&](const Player *holder, const QList<int> &instanceIds) {
         for (int instanceId : instanceIds) {
             if (!holder->isSkillInstanceEffectAvailable(skill->objectName(), instanceId)) {
                 if (trace && *trace) trace->skipped(skill, CorrectionTrace::tr("isSkillInstanceEffectAvailable=false"), holder, instanceId);
@@ -2962,8 +3184,8 @@ bool evaluateProhibitSkill(const ProhibitSkillV2 *skill, const Player *from, con
             if (trace && *trace) trace->v2Prohibit(skill, holder, instanceId, prohibited);
             if (prohibited) return true;
         }
-    }
-    return false;
+        return false;
+    });
 }
 
 }
@@ -2992,14 +3214,14 @@ const ProhibitSkill*Engine::isProhibited(const Player*from, const Player*to, con
 
     const ProhibitSkill *ret = nullptr;
     const Player *anchor = from ? from : to;
-    const QList<const ProhibitSkill *> prohibitSkills = trace ? getProhibitSkills()
-        : skillsHeldInRoom<ProhibitSkill, ProhibitSkillV2>(getProhibitSkills(), anchor);
-    foreach (const ProhibitSkill*skill, prohibitSkills) {
+    const auto prohibitSkills = roomRuleSkills<ProhibitSkillV2>(getProhibitSkills(), anchor, trace);
+    auto scan = sourceRuleScan(prohibitSkills, from, trace, TargetModMemoScope::s_current != nullptr);
+    for (qsizetype i = scan.next(0); i < prohibitSkills.size(); i = scan.next(i + 1)) {
+        const auto &[skill, v2] = prohibitSkills.at(i);
         if (!from && !skill->property("supportsSourceLessProhibition").toBool()) {
             if (trace) trace.skipped(skill, CorrectionTrace::tr("source-less prohibition unsupported"));
             continue;
         }
-        const auto *v2 = dynamic_cast<const ProhibitSkillV2 *>(skill);
         if (trace && heldByNoSeat(v2, anchor)) {
             trace.skipped(skill, CorrectionTrace::tr("no seat holds this skill"));
             continue;
@@ -3043,101 +3265,109 @@ const ProhibitPindianSkill*Engine::isPindianProhibited(const Player*from, const 
     return ret;
 }
 
+namespace {
+bool verifyCardLimitOwnership()
+{
+    static const bool verify = !qgetenv("QSAN_LIMIT_FILTER_VERIFY").isEmpty()
+        && qgetenv("QSAN_LIMIT_FILTER_VERIFY") != "0";
+    return verify;
+}
+
+// Keep original positions, including duplicates. A callback that refreshes
+// ownership can then resume the full live scan after the current skill.
+QList<qsizetype> cardLimitCandidates(const QList<const CardLimitSkill *> &skills,
+                                    const QSet<QString> &ownedNames)
+{
+    static thread_local QList<const CardLimitSkill *> source;
+    static thread_local QList<qsizetype> positions;
+    static thread_local quint64 owners = 0, definitions = 0;
+    const quint64 serial = Skill::definitionMutationSerial();
+    if (owners != roomOwnedNamesRevision || definitions != serial
+        || !source.isSharedWith(skills) || source.size() != skills.size()) {
+        AiProbe::ScopedProbe probe(AiProbe::Slot_limitOwnerFilter);
+        positions.clear();
+        for (qsizetype i = 0; i < skills.size(); ++i)
+            if (ownedNames.contains(skills.at(i)->objectName())) positions.append(i);
+        owners = roomOwnedNamesRevision;
+        definitions = serial;
+        source = skills;
+    }
+    return positions;
+}
+}
+
+bool Engine::hasApplicableCardLimitSkills(const Player *player) const
+{
+    std::lock_guard<SafeLuaMutex> locker(lua_mutex);
+    if (verifyCardLimitOwnership()) return true;
+    const auto skills = getCardLimitSkills();
+    if (!player || !player->parent()) return !skills.isEmpty();
+    return !cardLimitCandidates(skills, roomOwnedSkillNames(player)).isEmpty();
+}
+
 const CardLimitSkill*Engine::isCardLimited(const Player*player, const Card*card, Card::HandlingMethod method, bool isHandcard) const
 {
-    static QMap<Card::HandlingMethod, QString> method_map;
-    if (method_map.isEmpty()) {
-        method_map.insert(Card::MethodUse, "use");
-        method_map.insert(Card::MethodResponse, "response");
-        method_map.insert(Card::MethodDiscard, "discard");
-        method_map.insert(Card::MethodRecast, "recast");
-        method_map.insert(Card::MethodPindian, "pindian");
-        method_map.insert(Card::MethodIgnore, "ignore");
-        method_map.insert(Card::MethodEffect, "effect");
-        method_map.insert(Card::MethodMove, "move");
-        method_map.insert(Card::MethodGet, "get");
-    }
-    QString method_name = method_map.value(method, "");
-	if(method_name=="") return nullptr;
+    static const QMap<Card::HandlingMethod, QString> methodNames{
+        {Card::MethodUse, QStringLiteral("use")}, {Card::MethodResponse, QStringLiteral("response")},
+        {Card::MethodDiscard, QStringLiteral("discard")}, {Card::MethodRecast, QStringLiteral("recast")},
+        {Card::MethodPindian, QStringLiteral("pindian")}, {Card::MethodIgnore, QStringLiteral("ignore")},
+        {Card::MethodEffect, QStringLiteral("effect")}, {Card::MethodMove, QStringLiteral("move")},
+        {Card::MethodGet, QStringLiteral("get")}
+    };
+    const QString methodName = methodNames.value(method);
+    if (methodName.isEmpty()) return nullptr;
     if (AiProbe::enabled()) AiProbe::bump(AiProbe::Slot_isCardLimited);
 
-    bool locked = lua_mutex.tryLock();
-    if (!locked) {
+    if (!lua_mutex.tryLock()) {
         if (player && player->inherits("ClientPlayer")) return nullptr;
         lua_mutex.lock();
-        locked = true;
     }
+    std::lock_guard<SafeLuaMutex> locker(lua_mutex, std::adopt_lock);
 
-    const CardLimitSkill *ret = nullptr;
+    // A mark can outlive its enabling player. Keep the original ownership
+    // domain including dead seats and evaluate each limit callback live.
+    const auto &ownedNames = roomOwnedSkillNames(player);
+    const bool verify = verifyCardLimitOwnership();
+    const auto skills = getCardLimitSkills();
+    const auto candidates = verify ? QList<qsizetype>() : cardLimitCandidates(skills, ownedNames);
+    if (!verify && candidates.isEmpty()) return nullptr;
+    const quint64 owners = roomOwnedNamesRevision;
+    const quint64 definitions = Skill::definitionMutationSerial();
+    const quint64 generation = SkillSet::generation();
 
-    // Filter card-limit skills by ownership. limitList() returns a constant
-    // string; limitPattern() contains the real gate, so every skill was
-    // evaluated even when no player owned it. In a 20-player game, one AI
-    // decision spent 33.8 seconds on #OLJieQianxiLimit although nobody had it.
-    // Every such skill is attached to a general, including # helpers through
-    // SourceHelper. Use getSiblings(true): dead players may retain enabling marks.
-    const QSet<QString> &ownedNames = roomOwnedSkillNames(player);
-    auto ownedByAnyone = [&ownedNames](const QString &skillName) {
-        AiProbe::ScopedProbe probe(AiProbe::Slot_limitOwnerFilter);
-        return ownedNames.contains(skillName);
-    };
-    // With QSAN_LIMIT_FILTER_VERIFY=1, evaluate every skill as before and log
-    // any skill that the filter would skip but that actually matches.
-    // This verifies the filter without changing behavior.
-    static const bool s_filterVerify = !qgetenv("QSAN_LIMIT_FILTER_VERIFY").isEmpty()
-                                       && qgetenv("QSAN_LIMIT_FILTER_VERIFY") != "0";
-
-    if (card->inherits("SkillCard") && method == card->getHandlingMethod()) {
-        const QList<const CardLimitSkill*> limitSkills = getCardLimitSkills();
-        foreach (int id, card->getSubcards()) {
-            const Card*c = Sanguosha->getCard(id);
-            foreach (const CardLimitSkill*skill, limitSkills) {
-                const bool ownedHere = ownedByAnyone(skill->objectName());
-                if (!ownedHere && !s_filterVerify) continue;
-                if (skill->limitList(player,c).contains(method_name)){
-					QElapsedTimer probeTimer;
-					if (AiProbe::enabled()) probeTimer.start();
-					QString pattern = skill->limitPattern(player,c);
-					if (AiProbe::enabled())
-						AiProbe::recordLimitPattern(skill->objectName(), c->objectName(), probeTimer.nsecsElapsed());
-					if(pattern.isEmpty()) continue;
-					if(isHandcard) pattern.replace("hand", ".");
-                    if(matchExpPattern(pattern,player,c)) {
-                        if (!ownedHere)
-                            qWarning().noquote() << "[LIMIT_FILTER_MISS]" << skill->objectName()
-                                                 << "card=" << c->objectName();
-                        ret = skill;
-                        goto end_check;
-                    }
-				}
+    const auto check = [&](const Card *subject) -> const CardLimitSkill * {
+        qsizetype next = 0;
+        for (qsizetype i = 0; i < skills.size(); ++i) {
+            const bool indexed = !verify && owners == roomOwnedNamesRevision
+                && generation == SkillSet::generation() && definitions == Skill::definitionMutationSerial();
+            if (indexed) {
+                if (next == candidates.size()) break;
+                i = candidates.at(next++);
             }
+            const CardLimitSkill *skill = skills.at(i);
+            const bool owned = indexed || ownedNames.contains(skill->objectName());
+            if (!owned && !verify) continue;
+            if (!skill->limitList(player, subject).contains(methodName)) continue;
+            QElapsedTimer timer;
+            if (AiProbe::enabled()) timer.start();
+            QString pattern = skill->limitPattern(player, subject);
+            if (AiProbe::enabled())
+                AiProbe::recordLimitPattern(skill->objectName(), subject->objectName(), timer.nsecsElapsed());
+            if (pattern.isEmpty()) continue;
+            if (isHandcard) pattern.replace("hand", ".");
+            if (!matchExpPattern(pattern, player, subject)) continue;
+            if (!owned)
+                qWarning().noquote() << "[LIMIT_FILTER_MISS]" << skill->objectName()
+                                     << "card=" << subject->objectName();
+            return skill;
         }
-    } else {
-        foreach (const CardLimitSkill*skill, getCardLimitSkills()) {
-            const bool ownedHere = ownedByAnyone(skill->objectName());
-            if (!ownedHere && !s_filterVerify) continue;
-            if (skill->limitList(player,card).contains(method_name)){
-				QElapsedTimer probeTimer;
-				if (AiProbe::enabled()) probeTimer.start();
-				QString pattern = skill->limitPattern(player,card);
-				if (AiProbe::enabled())
-					AiProbe::recordLimitPattern(skill->objectName(), card->objectName(), probeTimer.nsecsElapsed());
-				if(pattern.isEmpty()) continue;
-				if(isHandcard) pattern.replace("hand", ".");
-                if(matchExpPattern(pattern,player,card)) {
-                    if (!ownedHere)
-                        qWarning().noquote() << "[LIMIT_FILTER_MISS]" << skill->objectName()
-                                             << "card=" << card->objectName();
-                    ret = skill;
-                    goto end_check;
-                }
-			}
-        }
-    }
+        return nullptr;
+    };
 
-end_check:
-    if (locked) lua_mutex.unlock();
-    return ret;
+    if (!card->inherits("SkillCard") || method != card->getHandlingMethod()) return check(card);
+    for (int id : card->getSubcards())
+        if (const auto *limit = check(Sanguosha->getCard(id))) return limit;
+    return nullptr;
 }
 
 namespace {
@@ -3165,20 +3395,24 @@ CorrectSkillHolderList correctSkillHolders(const Player *primary, const Player *
     return result;
 }
 
+// Most rules return zero or one result. Multiple instances still grow
+// dynamically, in the same order and without a cap on contributions.
+using CorrectSkillResults = QVarLengthArray<CorrectSkillResult, 2>;
+
 template <typename T>
-QList<CorrectSkillResult> evaluateCorrectSkill(const T *skill,
-                                               CorrectSkillHolderSelector selector,
-                                               const Player *primary,
-                                               const Player *secondary,
-                                               const Card *card,
-                                               int modType,
-                                               bool includeWeapon,
-                                               bool fixed,
-                                               bool targetModPreview = false,
-                                               MaxCardsType::MaxCardsCount maxCardsType = MaxCardsType::Max,
-                                               CorrectionTrace *trace = nullptr)
+CorrectSkillResults evaluateCorrectSkill(const T *skill,
+                                         CorrectSkillHolderSelector selector,
+                                         const Player *primary,
+                                         const Player *secondary,
+                                         const Card *card,
+                                         int modType,
+                                         bool includeWeapon,
+                                         bool fixed,
+                                         bool targetModPreview = false,
+                                         MaxCardsType::MaxCardsCount maxCardsType = MaxCardsType::Max,
+                                         CorrectionTrace *trace = nullptr)
 {
-    QList<CorrectSkillResult> results;
+    CorrectSkillResults results;
     if (!skill) return results;
 
     if (selector == CorrectSkill_System) {
@@ -3200,12 +3434,9 @@ QList<CorrectSkillResult> evaluateCorrectSkill(const T *skill,
         return results;
     }
 
-    const CorrectSkillHolderList holders = correctSkillHolders(primary, secondary, selector);
-    if (trace && *trace && holders.isEmpty()) trace->skipped(skill, CorrectionTrace::tr("holder selector produced no living candidates"));
-    foreach (const Player *holder, holders) {
-        const QList<int> instanceIds = holder->getSkillInstanceIds(skill->objectName());
-        if (trace && *trace && instanceIds.isEmpty()) trace->skipped(skill, CorrectionTrace::tr("no owned instances on selected holder"), holder);
-        foreach (int instanceId, instanceIds) {
+    visitCorrectSkillHolders(skill, primary, secondary, selector, trace,
+            [&](const Player *holder, const QList<int> &instanceIds) {
+        for (int instanceId : instanceIds) {
             const SkillInstance *instance = holder->findSkillInstance(skill->objectName(), instanceId);
             if (!instance) {
                 if (trace && *trace) trace->skipped(skill, CorrectionTrace::tr("instance lookup missing"), holder, instanceId);
@@ -3236,14 +3467,15 @@ QList<CorrectSkillResult> evaluateCorrectSkill(const T *skill,
             if (trace && *trace) trace->v2(skill, holder, instanceId, context.currentAmount, result, fixed);
             if (targetModPreview) TargetModSkillQueryScope::record(primary, ref, result);
         }
-    }
+        return false;
+    });
     return results;
 }
 
-int sumApplicableResults(const QList<CorrectSkillResult> &results, bool residue)
+int sumApplicableResults(const CorrectSkillResults &results, bool residue)
 {
     int total = 0;
-    foreach (const CorrectSkillResult &result, results) {
+    for (const CorrectSkillResult &result : results) {
         if (!result.applies) continue;
         if (residue && result.unlimited)
             return 1000;
@@ -3252,12 +3484,25 @@ int sumApplicableResults(const QList<CorrectSkillResult> &results, bool residue)
     return total;
 }
 
-int maximumApplicableResult(const QList<CorrectSkillResult> &results, int current)
+int maximumApplicableResult(const CorrectSkillResults &results, int current)
 {
-    foreach (const CorrectSkillResult &result, results) {
+    for (const CorrectSkillResult &result : results) {
         if (result.applies && result.value > current) current = result.value;
     }
     return current;
+}
+
+QStringList consumedEquipNames(const Player *from, const Card *card)
+{
+    QStringList names;
+    if (!card->isVirtualCard()) return names;
+    const auto subcards = card->getSubcards();
+    if (!subcards.isEmpty()) {
+        const auto equips = from->getEquips();
+        for (const Card *equip : equips)
+            if (subcards.contains(equip->getId())) names << equip->objectName();
+    }
+    return names;
 }
 
 struct CorrectSkillEvalItem {
@@ -3293,9 +3538,9 @@ QList<CorrectSkillEvalItem> evaluateCorrectSkillDetailed(const T *skill,
         return items;
     }
 
-    foreach (const Player *holder, correctSkillHolders(primary, secondary, selector)) {
-        const QList<int> instanceIds = holder->getSkillInstanceIds(skill->objectName());
-        foreach (int instanceId, instanceIds) {
+    visitCorrectSkillHolders(skill, primary, secondary, selector, nullptr,
+            [&](const Player *holder, const QList<int> &instanceIds) {
+        for (int instanceId : instanceIds) {
             const SkillInstance *instance = holder->findSkillInstance(skill->objectName(), instanceId);
             if (!instance || !holder->isSkillInstanceEffectAvailable(skill->objectName(), instanceId)) continue;
 
@@ -3316,7 +3561,8 @@ QList<CorrectSkillEvalItem> evaluateCorrectSkillDetailed(const T *skill,
             item.result = fixed ? skill->getFixedValue(context) : skill->getCorrection(context);
             items << item;
         }
-    }
+        return false;
+    });
     return items;
 }
 
@@ -3339,11 +3585,10 @@ int Engine::correctDistance(const Player*from, const Player*to, bool fixed) cons
     AiProbe::ScopedProbe probe(AiProbe::Slot_correctDistance);
     // Distance ignores cards; hand refreshes recalculate each Slash against every player.
     TargetModMemoScope *memo = TargetModMemoScope::active();
-    const QString memoKey = memo ? QStringLiteral("distance|%1|%2|%3").arg(quintptr(from))
-        .arg(quintptr(to)).arg(int(fixed)) : QString();
+    const TargetModMemoScope::SeatKey memoKey{TargetModMemoScope::SeatKey::Distance, from, to, fixed, false};
     if (memo) {
-        const auto cached = memo->m_values.constFind(memoKey);
-        if (cached != memo->m_values.constEnd()) return trace.finish(cached.value(), (trace ? CorrectionTrace::tr("memo hit; callbacks not run") : QString()));
+        const auto cached = memo->m_seats.constFind(memoKey);
+        if (cached != memo->m_seats.constEnd()) return trace.finish(cached.value(), (trace ? CorrectionTrace::tr("memo hit; callbacks not run") : QString()));
     }
     bool locked = lua_mutex.tryLock();
     if (!locked) {
@@ -3355,11 +3600,11 @@ int Engine::correctDistance(const Player*from, const Player*to, bool fixed) cons
     int correct = 0;
     if (trace) trace.note(QStringLiteral("aggregate base"), 0);
     // Same holder filter as isProhibited: a seat with no instance adds nothing.
-    const QList<const DistanceSkill *> distanceSkills = trace ? getDistanceSkills()
-        : skillsHeldInRoom<DistanceSkill, DistanceSkillV2>(getDistanceSkills(), from ? from : to);
-    foreach (const DistanceSkill *skill, distanceSkills) {
+    const auto distanceSkills = roomRuleSkills<DistanceSkillV2>(getDistanceSkills(), from ? from : to, trace);
+    auto scan = sourceRuleScan(distanceSkills, from, trace);
+    for (qsizetype i = scan.next(0); i < distanceSkills.size(); i = scan.next(i + 1)) {
+        const auto &[skill, v2] = distanceSkills.at(i);
         AiProbe::ScopedProbe iterProbe(AiProbe::Slot_distIter);
-        const DistanceSkillV2 *v2 = dynamic_cast<const DistanceSkillV2 *>(skill);
         if (!v2) {
             AiProbe::ScopedProbe legacyProbe(AiProbe::Slot_distLegacy);
             if (fixed) {
@@ -3375,13 +3620,13 @@ int Engine::correctDistance(const Player*from, const Player*to, bool fixed) cons
         }
 
         AiProbe::ScopedProbe v2Probe(AiProbe::Slot_distV2);
-        const QList<CorrectSkillResult> results = evaluateCorrectSkill(
+        const auto results = evaluateCorrectSkill(
             v2, v2->getHolderSelector(), from, to, nullptr, -1, true, fixed, false, MaxCardsType::Max, &trace);
         correct = fixed ? maximumApplicableResult(results, correct)
                         : correct + sumApplicableResults(results, false);
     }
     if (locked) lua_mutex.unlock();
-    if (memo) memo->m_values.insert(memoKey, correct);
+    if (memo) memo->m_seats.insert(memoKey, correct);
 	return trace.finish(correct);
 }
 
@@ -3399,10 +3644,10 @@ int Engine::correctMaxCards(const Player*target, bool fixed, MaxCardsType::MaxCa
 
     int ex = fixed ? -1 : 0;
     if (trace) trace.note(QStringLiteral("aggregate base"), fixed ? -1 : 0);
-    const QList<const MaxCardsSkill *> maxCardsSkills = trace ? getMaxCardsSkills()
-        : skillsHeldInRoom<MaxCardsSkill, MaxCardsSkillV2>(getMaxCardsSkills(), target);
-    foreach (const MaxCardsSkill *skill, maxCardsSkills) {
-        const MaxCardsSkillV2 *v2 = dynamic_cast<const MaxCardsSkillV2 *>(skill);
+    const auto maxCardsSkills = roomRuleSkills<MaxCardsSkillV2>(getMaxCardsSkills(), target, trace);
+    auto scan = sourceRuleScan(maxCardsSkills, target, trace);
+    for (qsizetype i = scan.next(0); i < maxCardsSkills.size(); i = scan.next(i + 1)) {
+        const auto &[skill, v2] = maxCardsSkills.at(i);
         if (!v2) {
             if (fixed) {
                 const int value = skill->getFixed(target);
@@ -3417,7 +3662,7 @@ int Engine::correctMaxCards(const Player*target, bool fixed, MaxCardsType::MaxCa
         }
 
         // Keep Hongfa's live count query distinct from maximum/minimum previews.
-        const QList<CorrectSkillResult> results = evaluateCorrectSkill(
+        const auto results = evaluateCorrectSkill(
             v2, v2->getHolderSelector(), target, nullptr, nullptr, -1, true, fixed, false, type, &trace);
         ex = fixed ? maximumApplicableResult(results, ex)
                    : ex + sumApplicableResults(results, false);
@@ -3442,7 +3687,7 @@ int Engine::contributionOfDistanceSkill(const DistanceSkill *skill, const Player
     if (!v2) {
         correct = fixed ? skill->getFixed(from, to) : skill->getCorrect(from, to);
     } else {
-        const QList<CorrectSkillResult> results = evaluateCorrectSkill(
+        const auto results = evaluateCorrectSkill(
             v2, v2->getHolderSelector(), from, to, nullptr, -1, true, fixed);
         correct = fixed ? maximumApplicableResult(results, 0)
                         : sumApplicableResults(results, false);
@@ -3477,6 +3722,15 @@ QList<SkillUIContribution> Engine::listMaxCardsSkillContributions(const MaxCards
                 out << SkillUIContribution(holder, extra, false);
         }
     } else {
+        // This projection has no secondary participant. An absent local
+        // holder cannot contribute either a fixed or an additive result.
+        const auto selector = v2->getHolderSelector();
+        if (selector == CorrectSkill_Secondary
+            || ((selector == CorrectSkill_Primary || selector == CorrectSkill_Participants)
+                && (!target->isAlive() || target->getSkillInstanceIds(skill->objectName()).isEmpty()))) {
+            if (locked) lua_mutex.unlock();
+            return out;
+        }
         QMap<QString, int> fixedByHolder;
         QMap<QString, int> extraByHolder;
         bool hasFixed = false;
@@ -3520,11 +3774,10 @@ int Engine::correctCardTarget(const TargetModSkill::ModType type, const Player*f
     if (trace) trace.context(CorrectionTrace::tr("modType=%1 (0=residue, 1=distance limit, 2=extra target)").arg(int(type)));
 
     TargetModMemoScope *memo = TargetModMemoScope::active();
-    const QString memoKey = memo ? QStringLiteral("%1|%2|%3|%4|%5").arg(int(type))
-        .arg(quintptr(from)).arg(quintptr(to)).arg(quintptr(card)).arg(card->toString()) : QString();
+    const TargetModMemoScope::TargetKey memoKey{type, from, to, card, memo ? card->toString() : QString()};
     if (memo) {
-        const auto cached = memo->m_values.constFind(memoKey);
-        if (cached != memo->m_values.constEnd()) return trace.finish(cached.value(), (trace ? CorrectionTrace::tr("memo hit; callbacks not run") : QString()));
+        const auto cached = memo->m_targets.constFind(memoKey);
+        if (cached != memo->m_targets.constEnd()) return trace.finish(cached.value(), (trace ? CorrectionTrace::tr("memo hit; callbacks not run") : QString()));
     }
 
     bool locked = lua_mutex.tryLock();
@@ -3534,102 +3787,49 @@ int Engine::correctCardTarget(const TargetModSkill::ModType type, const Player*f
         locked = true;
     }
 
-    const QList<const TargetModSkill *> targetModSkills = trace ? getTargetModSkills()
-        : skillsHeldInRoom<TargetModSkill, TargetModSkillV2>(getTargetModSkills(), from);
+    const auto targetModSkills = roomRuleSkills<TargetModSkillV2>(getTargetModSkills(), from, trace);
     int x = 0;
     if (trace) trace.note(QStringLiteral("aggregate base"), 0);
-	QStringList subcardNames;
-	const QList<int> subcards = card->isVirtualCard() ? card->getSubcards() : QList<int>();
-	if (!subcards.isEmpty()){
-        foreach (const Card*e, from->getEquips()){
-            if (subcards.contains(e->getId()))
-				subcardNames << e->objectName();
-		}
-	}
-    if (type == TargetModSkill::Residue) {
-        foreach (const TargetModSkill*skill, targetModSkills) {
-            if (trace && heldByNoSeat(dynamic_cast<const TargetModSkillV2 *>(skill), from)) {
+    const auto subcardNames = consumedEquipNames(from, card);
+    const bool residue = type == TargetModSkill::Residue;
+    if (residue || type == TargetModSkill::DistanceLimit || type == TargetModSkill::ExtraTarget) {
+        auto scan = sourceRuleScan(targetModSkills, from, trace, memo != nullptr);
+        for (qsizetype i = scan.next(0); i < targetModSkills.size(); i = scan.next(i + 1)) {
+            const auto &[skill, v2] = targetModSkills.at(i);
+            if (trace && heldByNoSeat(v2, from)) {
                 trace.skipped(skill, CorrectionTrace::tr("no seat holds this skill"));
                 continue;
             }
-			if (!subcardNames.isEmpty() && subcardNames.contains(skill->objectName())) {
+            if (!subcardNames.isEmpty() && subcardNames.contains(skill->objectName())) {
                 if (trace) trace.skipped(skill, CorrectionTrace::tr("equipment consumed as subcard"));
                 continue;
             }
-            if (matchExpPattern(skill->getPattern(),from, card)) {
-                const TargetModSkillV2 *v2 = dynamic_cast<const TargetModSkillV2 *>(skill);
-                if (v2) {
-                    const QList<CorrectSkillResult> results = evaluateCorrectSkill(
-                        v2, v2->getHolderSelector(), from, to, card, type, true, false, true, MaxCardsType::Max, &trace);
-                    x += sumApplicableResults(results, true);
-                } else {
-                    int value = skill->getResidueNum(from, card, to);
-                    if (trace) trace.legacy(skill, value, QStringLiteral("add; V1 -1 maps to 1000"));
-                    x += value == -1 ? 1000 : value;
-                }
-                if (x > 500) {
-                    if (trace) trace.note(QStringLiteral("short circuit"), x, CorrectionTrace::tr("aggregate > 500; later skills not evaluated"));
-                    break;
-                }
-            } else if (trace) trace.skipped(skill, CorrectionTrace::tr("card pattern mismatch"));
-        }
-    } else if (type == TargetModSkill::DistanceLimit) {
-        foreach (const TargetModSkill*skill, targetModSkills) {
-            if (trace && heldByNoSeat(dynamic_cast<const TargetModSkillV2 *>(skill), from)) {
-                trace.skipped(skill, CorrectionTrace::tr("no seat holds this skill"));
+            if (!matchExpPattern(skill->getPattern(), from, card)) {
+                if (trace) trace.skipped(skill, CorrectionTrace::tr("card pattern mismatch"));
                 continue;
             }
-			if (!subcardNames.isEmpty() && subcardNames.contains(skill->objectName())) {
-                if (trace) trace.skipped(skill, CorrectionTrace::tr("equipment consumed as subcard"));
-                continue;
+            if (v2) {
+                const auto results = evaluateCorrectSkill(
+                    v2, v2->getHolderSelector(), from, to, card, type, true, false, true, MaxCardsType::Max, &trace);
+                x += sumApplicableResults(results, residue);
+            } else if (residue) {
+                const int value = skill->getResidueNum(from, card, to);
+                if (trace) trace.legacy(skill, value, QStringLiteral("add; V1 -1 maps to 1000"));
+                x += value == -1 ? 1000 : value;
+            } else {
+                const int value = type == TargetModSkill::DistanceLimit
+                    ? skill->getDistanceLimit(from, card, to) : skill->getExtraTargetNum(from, card);
+                if (trace) trace.legacy(skill, value, QStringLiteral("add"));
+                x += value;
             }
-            if (matchExpPattern(skill->getPattern(),from, card)) {
-                const TargetModSkillV2 *v2 = dynamic_cast<const TargetModSkillV2 *>(skill);
-                if (v2) {
-                    const QList<CorrectSkillResult> results = evaluateCorrectSkill(
-                        v2, v2->getHolderSelector(), from, to, card, type, true, false, true, MaxCardsType::Max, &trace);
-                    x += sumApplicableResults(results, false);
-                } else {
-                    const int value = skill->getDistanceLimit(from, card, to);
-                    if (trace) trace.legacy(skill, value, QStringLiteral("add"));
-                    x += value;
-                }
-                if (x > 500) {
-                    if (trace) trace.note(QStringLiteral("short circuit"), x, CorrectionTrace::tr("aggregate > 500; later skills not evaluated"));
-                    break;
-                }
-            } else if (trace) trace.skipped(skill, CorrectionTrace::tr("card pattern mismatch"));
-        }
-    } else if (type == TargetModSkill::ExtraTarget) {
-        foreach (const TargetModSkill*skill, targetModSkills) {
-            if (trace && heldByNoSeat(dynamic_cast<const TargetModSkillV2 *>(skill), from)) {
-                trace.skipped(skill, CorrectionTrace::tr("no seat holds this skill"));
-                continue;
+            if (x > 500) {
+                if (trace) trace.note(QStringLiteral("short circuit"), x, CorrectionTrace::tr("aggregate > 500; later skills not evaluated"));
+                break;
             }
-			if (!subcardNames.isEmpty() && subcardNames.contains(skill->objectName())) {
-                if (trace) trace.skipped(skill, CorrectionTrace::tr("equipment consumed as subcard"));
-                continue;
-            }
-            if (matchExpPattern(skill->getPattern(),from, card)){
-                const TargetModSkillV2 *v2 = dynamic_cast<const TargetModSkillV2 *>(skill);
-                if (v2) {
-                    const QList<CorrectSkillResult> results = evaluateCorrectSkill(
-                        v2, v2->getHolderSelector(), from, to, card, type, true, false, true, MaxCardsType::Max, &trace);
-                    x += sumApplicableResults(results, false);
-                } else {
-                    const int value = skill->getExtraTargetNum(from, card);
-                    if (trace) trace.legacy(skill, value, QStringLiteral("add"));
-                    x += value;
-                }
-                if (x > 500) {
-                    if (trace) trace.note(QStringLiteral("short circuit"), x, CorrectionTrace::tr("aggregate > 500; later skills not evaluated"));
-                    break;
-                }
-			} else if (trace) trace.skipped(skill, CorrectionTrace::tr("card pattern mismatch"));
         }
     }
     if (locked) lua_mutex.unlock();
-    if (memo) memo->m_values.insert(memoKey, x);
+    if (memo) memo->m_targets.insert(memoKey, x);
     return trace.finish(x, (trace ? CorrectionTrace::tr("modifier subtotal; not total allowance") : QString()));
 }
 
@@ -3645,18 +3845,12 @@ bool Engine::hasResidueUnlimited(const Player *from, const Card *card, const Pla
         locked = true;
     }
 
-    const QList<const TargetModSkill *> targetModSkills = trace ? getTargetModSkills()
-        : skillsHeldInRoom<TargetModSkill, TargetModSkillV2>(getTargetModSkills(), from);
-    QStringList subcardNames;
-    const QList<int> subcards = card->isVirtualCard() ? card->getSubcards() : QList<int>();
-    if (!subcards.isEmpty()){
-        foreach (const Card*e, from->getEquips()){
-            if (subcards.contains(e->getId()))
-                subcardNames << e->objectName();
-        }
-    }
-    foreach (const TargetModSkill*skill, targetModSkills) {
-        if (trace && heldByNoSeat(dynamic_cast<const TargetModSkillV2 *>(skill), from)) {
+    const auto targetModSkills = roomRuleSkills<TargetModSkillV2>(getTargetModSkills(), from, trace);
+    const auto subcardNames = consumedEquipNames(from, card);
+    auto scan = sourceRuleScan(targetModSkills, from, trace, TargetModMemoScope::s_current != nullptr);
+    for (qsizetype i = scan.next(0); i < targetModSkills.size(); i = scan.next(i + 1)) {
+        const auto &[skill, v2] = targetModSkills.at(i);
+        if (trace && heldByNoSeat(v2, from)) {
             trace.skipped(skill, CorrectionTrace::tr("no seat holds this skill"));
             continue;
         }
@@ -3665,7 +3859,6 @@ bool Engine::hasResidueUnlimited(const Player *from, const Card *card, const Pla
             continue;
         }
         if (matchExpPattern(skill->getPattern(), from, card)) {
-            const TargetModSkillV2 *v2 = dynamic_cast<const TargetModSkillV2 *>(skill);
             if (!v2) {
                 const int value = skill->getResidueNum(from, card, to);
                 if (trace) trace.legacy(skill, value, QStringLiteral("V1 -1 unlimited check"));
@@ -3675,10 +3868,10 @@ bool Engine::hasResidueUnlimited(const Player *from, const Card *card, const Pla
                 }
                 continue;
             }
-            const QList<CorrectSkillResult> results = evaluateCorrectSkill(
+            const auto results = evaluateCorrectSkill(
                 v2, v2->getHolderSelector(), from, to, card,
                 TargetModSkill::Residue, true, false, false, MaxCardsType::Max, &trace);
-            foreach (const CorrectSkillResult &result, results) {
+            for (const CorrectSkillResult &result : results) {
                 if (result.applies && result.unlimited) {
                     if (locked) lua_mutex.unlock();
                     return trace.finish(true, (trace ? CorrectionTrace::tr("unlimited; later skills not evaluated") : QString()));
@@ -3722,11 +3915,11 @@ int Engine::correctAttackRange(const Player*target, bool include_weapon, bool fi
     if (trace) trace.context(CorrectionTrace::tr("includeWeapon=%1").arg(include_weapon));
     // Attack range depends only on the source; target selection asks again for each candidate.
     TargetModMemoScope *memo = TargetModMemoScope::active();
-    const QString memoKey = memo ? QStringLiteral("range|%1|%2|%3").arg(quintptr(target))
-        .arg(int(include_weapon)).arg(int(fixed)) : QString();
+    const TargetModMemoScope::SeatKey memoKey{
+        TargetModMemoScope::SeatKey::AttackRange, target, nullptr, fixed, include_weapon};
     if (memo) {
-        const auto cached = memo->m_values.constFind(memoKey);
-        if (cached != memo->m_values.constEnd()) return trace.finish(cached.value(), (trace ? CorrectionTrace::tr("memo hit; callbacks not run") : QString()));
+        const auto cached = memo->m_seats.constFind(memoKey);
+        if (cached != memo->m_seats.constEnd()) return trace.finish(cached.value(), (trace ? CorrectionTrace::tr("memo hit; callbacks not run") : QString()));
     }
 
     bool locked = lua_mutex.tryLock();
@@ -3739,10 +3932,10 @@ int Engine::correctAttackRange(const Player*target, bool include_weapon, bool fi
 
     int extra = fixed ? -1 : 0;
     if (trace) trace.note(QStringLiteral("aggregate base"), fixed ? -1 : 0);
-    const QList<const AttackRangeSkill *> attackRangeSkills = trace ? getAttackRangeSkills()
-        : skillsHeldInRoom<AttackRangeSkill, AttackRangeSkillV2>(getAttackRangeSkills(), target);
-    foreach (const AttackRangeSkill *skill, attackRangeSkills) {
-        const AttackRangeSkillV2 *v2 = dynamic_cast<const AttackRangeSkillV2 *>(skill);
+    const auto attackRangeSkills = roomRuleSkills<AttackRangeSkillV2>(getAttackRangeSkills(), target, trace);
+    auto scan = sourceRuleScan(attackRangeSkills, target, trace);
+    for (qsizetype i = scan.next(0); i < attackRangeSkills.size(); i = scan.next(i + 1)) {
+        const auto &[skill, v2] = attackRangeSkills.at(i);
         if (!v2) {
             if (fixed) {
                 const int value = skill->getFixed(target, include_weapon);
@@ -3756,14 +3949,14 @@ int Engine::correctAttackRange(const Player*target, bool include_weapon, bool fi
             continue;
         }
 
-        const QList<CorrectSkillResult> results = evaluateCorrectSkill(
+        const auto results = evaluateCorrectSkill(
             v2, v2->getHolderSelector(), target, nullptr, nullptr, -1,
             include_weapon, fixed, false, MaxCardsType::Max, &trace);
         extra = fixed ? maximumApplicableResult(results, extra)
                       : extra + sumApplicableResults(results, false);
     }
     if (locked) lua_mutex.unlock();
-    if (memo) memo->m_values.insert(memoKey, extra);
+    if (memo) memo->m_seats.insert(memoKey, extra);
 	return trace.finish(extra);
 }
 

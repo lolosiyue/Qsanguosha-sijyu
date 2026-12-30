@@ -85,8 +85,23 @@ void CardUseStruct::OwnedCardPtr::reset(Card *card)
     m_ptr = QSharedPointer<Card>(card, &releaseOwnedCard);
 }
 
-CardMoveReason::CardMoveReason(const CardMoveReason &other) { *this = other; }
-CardMoveReason::CardMoveReason(CardMoveReason &&other) noexcept { *this = other; }
+// A freshly constructed reason has no previous event lease to release.
+// Preserve assignment's validation of extra data, including its empty
+// fallback. The move overload has always kept its source readable.
+CardMoveReason::CardMoveReason(const CardMoveReason &other)
+    : m_reason(other.m_reason), m_playerId(other.m_playerId), m_targetId(other.m_targetId),
+      m_skillName(other.m_skillName), m_eventName(other.m_eventName),
+      m_extraData(other.m_extraData), m_useStruct(other.m_useStruct)
+{
+    if (m_extraData.isValid()) {
+        QByteArray error;
+        if (!globalCardLifetimeManager().retainVariantPayload(this, m_extraData, &error))
+            m_extraData.clear();
+    }
+}
+CardMoveReason::CardMoveReason(CardMoveReason &&other) noexcept
+    : CardMoveReason(static_cast<const CardMoveReason &>(other)) {}
+
 CardMoveReason &CardMoveReason::operator=(const CardMoveReason &other)
 {
     if (this == &other) return *this;
@@ -95,6 +110,9 @@ CardMoveReason &CardMoveReason::operator=(const CardMoveReason &other)
     m_reason=other.m_reason; m_playerId=other.m_playerId; m_targetId=other.m_targetId;
     m_skillName=other.m_skillName; m_eventName=other.m_eventName; m_extraData=other.m_extraData;
     m_useStruct=other.m_useStruct;
+    // Assignment already released this reason's old payload. A plain
+    // draw has no extra variant to inspect or retain.
+    if (!m_extraData.isValid()) return *this;
     QByteArray error;
     if (!globalCardLifetimeManager().retainVariantPayload(this, m_extraData, &error)) {
         m_extraData = previousExtraData;
@@ -105,15 +123,10 @@ CardMoveReason &CardMoveReason::operator=(const CardMoveReason &other)
 CardMoveReason &CardMoveReason::operator=(CardMoveReason &&other) noexcept { return operator=(static_cast<const CardMoveReason &>(other)); }
 CardMoveReason::~CardMoveReason() { globalCardLifetimeManager().releaseEventPayload(this); }
 
-CardsMoveOneTimeStruct::CardsMoveOneTimeStruct(const CardsMoveOneTimeStruct &other)
-{
-    *this = other;
-}
+CardsMoveOneTimeStruct::CardsMoveOneTimeStruct(const CardsMoveOneTimeStruct &other) = default;
 
 CardsMoveOneTimeStruct::CardsMoveOneTimeStruct(CardsMoveOneTimeStruct &&other) noexcept
-{
-    *this = other;
-}
+    : CardsMoveOneTimeStruct(static_cast<const CardsMoveOneTimeStruct &>(other)) {}
 
 CardsMoveOneTimeStruct &CardsMoveOneTimeStruct::operator=(const CardsMoveOneTimeStruct &other)
 {
@@ -150,15 +163,10 @@ CardsMoveOneTimeStruct::~CardsMoveOneTimeStruct()
     globalCardLifetimeManager().releaseEventPayload(this);
 }
 
-CardsMoveStruct::CardsMoveStruct(const CardsMoveStruct &other)
-{
-    *this = other;
-}
+CardsMoveStruct::CardsMoveStruct(const CardsMoveStruct &other) = default;
 
 CardsMoveStruct::CardsMoveStruct(CardsMoveStruct &&other) noexcept
-{
-    *this = other;
-}
+    : CardsMoveStruct(static_cast<const CardsMoveStruct &>(other)) {}
 
 CardsMoveStruct &CardsMoveStruct::operator=(const CardsMoveStruct &other)
 {
@@ -624,6 +632,7 @@ DamageStruct &DamageStruct::operator=(const DamageStruct &other)
 	if (this == &other) return *this;
 	globalCardLifetimeManager().releaseEventPayload(this);
 	from=other.from; to=other.to; card=other.card; damage=other.damage; nature=other.nature;
+	actualDamage = other.actualDamage;
 	chain=other.chain; transfer=other.transfer; by_user=other.by_user; reason=other.reason;
 	transfer_reason=other.transfer_reason; prevented=other.prevented; tips=other.tips; ignore_hujia=other.ignore_hujia;
 	globalCardLifetimeManager().retainEventPayload(this, {card});
@@ -716,6 +725,7 @@ RecoverStruct &RecoverStruct::operator=(const RecoverStruct &other)
 	if (this == &other) return *this;
 	globalCardLifetimeManager().releaseEventPayload(this);
 	recover=other.recover; who=other.who; card=other.card; reason=other.reason;
+	actualRecover = other.actualRecover;
 	globalCardLifetimeManager().retainEventPayload(this, {card});
 	return *this;
 }
@@ -837,7 +847,8 @@ CardUseStruct &CardUseStruct::operator=(const CardUseStruct &other)
     physicalEquipSource=other.physicalEquipSource;
 	skillExecutionID=other.skillExecutionID; m_ownedCard=other.m_ownedCard;
 	targetModReveal=other.targetModReveal;
-	globalCardLifetimeManager().retainEventPayload(this, {card, whocard, m_ownedCard.data()});
+	if (card || whocard || m_ownedCard.data())
+		globalCardLifetimeManager().retainEventPayload(this, {card, whocard, m_ownedCard.data()});
 	return *this;
 }
 CardUseStruct &CardUseStruct::operator=(CardUseStruct &&other) noexcept
@@ -853,7 +864,8 @@ CardUseStruct &CardUseStruct::operator=(CardUseStruct &&other) noexcept
     physicalEquipSource=other.physicalEquipSource;
 	skillExecutionID=other.skillExecutionID; m_ownedCard=std::move(other.m_ownedCard);
 	targetModReveal=std::move(other.targetModReveal);
-	globalCardLifetimeManager().retainEventPayload(this, {card, whocard, m_ownedCard.data()});
+	if (card || whocard || m_ownedCard.data())
+		globalCardLifetimeManager().retainEventPayload(this, {card, whocard, m_ownedCard.data()});
 	globalCardLifetimeManager().releaseEventPayload(&other);
 	other.card = nullptr;
 	other.whocard = nullptr;

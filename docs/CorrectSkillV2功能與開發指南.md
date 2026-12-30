@@ -65,7 +65,7 @@
 
 ### 4.1 System 門檻（gate）
 
-`System` 技能每次查詢都會呼叫 Lua callback。`gate` 宣告 callback 產生效果的必要條件：至少一項成立時引擎才呼叫 callback，全部不成立時本技能不貢獻。只列必要條件：全部不成立時 callback 必然回傳 `nil`、`false`、0 或 fixed 的不生效值。
+未設 `gate` 時，符合查詢條件的 `System` 技能會執行回呼。設了 `gate` 時，至少一項成立才會執行。請先確認全部不成立時，回呼沒有副作用，且只會回傳 `nil`、`false`、0 或 fixed 的不生效值。
 
 | 條件 | 成立於 |
 |---|---|
@@ -75,8 +75,13 @@
 | `skill:<名稱>` | primary 擁有該技能實例（不檢查失效，`hasSkill()` 為真時必成立） |
 | `card_skill:<名稱>` | 查詢卡牌的 `getSkillNames()` 含該名稱（僅 TargetMod 有卡牌） |
 | `card_flag:<名稱>` | 查詢卡牌有該旗標 |
+| `mark_prefix:<前綴>`、`mark_suffix:<後綴>` | 有名稱符合的非零標記 |
+| `any.skill:<名稱>` | 房內至少一席擁有該技能。帶實例編號時核對指定實例 |
+| `any.tag:<名稱>` | 房內至少一席的同名標籤為有效的 `QVariant`，值為 `false` 或 0 仍算存在 |
 
 前四種加 `secondary.` 前綴改查 secondary，例：`gate = { "mark:&Godying", "secondary.mark:@jinjie" }`。只有 `holder_selector = sgs.CorrectSkill_System` 可宣告 `gate`；條件格式錯誤時建立技能即報錯。實作見 `CorrectSkillGate`（[`src/core/skill.h`](../src/core/skill.h)）。
+
+`any.` 包含死亡座位。檢查技能存在與固定名稱的標籤時，引擎共用查詢資料。改變技能持有、增刪標籤或還原房間狀態後，下次查詢會重新確認。條件通過後，由技能回呼自行判斷存活、有效性與實際數值。
 
 ## 5. CorrectSkillContext
 

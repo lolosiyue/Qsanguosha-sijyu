@@ -4,6 +4,16 @@
 #include "player.h"
 #include "skill.h"
 
+// Most seats have no mark in the rule's range. Check the ordered keys
+// before constructing a different name for every skill. Return the exact
+// value: some rules check for positive marks, others for nonzero marks.
+inline int skillInvalidityMark(const Player *player, const Skill *skill,
+                               const QString &prefix, const QString &suffix = {})
+{
+    if (!player->hasMarkWithPrefix(prefix)) return 0;
+    return player->getMark(prefix + skill->objectName() + suffix);
+}
+
 // Opt-in necessary conditions for a pure invalidity callback. Read live state
 // on every query: marks, flags, death and skill attachment can change inside a
 // single trigger dispatch. A possible invalidation still runs the Lua callback.
@@ -17,18 +27,15 @@ inline bool invalidityCallbackMayReject(const InvaliditySkill *rule,
 
     const QString &prefix = rule->gateMarkPrefix();
     if (!prefix.isEmpty()
-        && (!player || !skill || player->getMark(prefix + skill->objectName()) < 1))
+        && (!player || !skill || skillInvalidityMark(player, skill, prefix) < 1))
         return false;
 
     const QString &currentSkill = rule->gateCurrentSiblingSkill();
     if (!currentSkill.isEmpty() && player) {
         // Match getAliveSiblings() order and its exclusion of self, including
         // the first-flag-wins behavior if several players have CurrentPlayer.
-        for (const Player *sibling : player->getAliveSiblings()) {
-            if (sibling->hasFlag("CurrentPlayer"))
-                return sibling->hasSkill(currentSkill, true);
-        }
-        return false;
+        const Player *sibling = player->firstCurrentSibling();
+        return sibling && sibling->hasSkill(currentSkill, true);
     }
     return true;
 }

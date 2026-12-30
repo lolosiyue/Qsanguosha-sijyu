@@ -391,7 +391,7 @@ bool ExcelBridge::connectionOptions(const QJsonObject &args, ClientLiveSessionOp
         || options->screenName.size() > 64 || options->avatar.size() > 128)
         return reject(error, QStringLiteral("invalid_connection_options"));
     options->maxPlayerCount = m_options.legacy ? 10 : 0;
-    options->expectedCardCount = Sanguosha->getCardCount();
+    options->expectedCardCount = Sanguosha->physicalCatalogSize();
     options->expectedGameVersion = Sanguosha->getVersionNumber();
     options->expectedModName = Sanguosha->getMODName();
     options->expectedRulesBundle = Sanguosha->rulesBundleIdentity();

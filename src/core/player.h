@@ -13,6 +13,7 @@ class Weapon;
 class Horse;
 class DelayedTrick;
 class WrappedCard;
+class ViewAsEquipSkill;
 class Player;
 
 struct EffectiveEquip
@@ -143,6 +144,7 @@ public:
     void setActualGeneral2Name(const QString &name);
 
     void setState(const QString &state);
+    static quint64 controlStateGeneration();
     QString getState() const;
 
     int getSeat() const;
@@ -166,6 +168,14 @@ public:
 
     QString getFlags() const;
     QStringList getFlagList() const;
+    bool matchesFlagList(const QStringList &expected) const;
+    static quint64 flagGeneration();
+    static quint64 positiveMarkGeneration();
+    static quint64 markPresenceVersion(const QString &mark);
+    static quint64 lifeGeneration();
+    static quint64 seatGeneration();
+    static quint64 objectNameGeneration();
+    static quint64 dynamicPropertyGeneration();
     virtual void setFlags(const QString &flag);
     bool hasFlag(const QString &flag) const;
     bool hasFlagContaining(const QString &part) const;
@@ -215,6 +225,7 @@ public:
     bool hasSkills(const QString &skill_name, bool include_lose = false) const;
     bool hasSkillFamily(const QString &family, bool include_lose = false) const;
     bool ownsSkill(const QString &skill_name) const;
+    bool ownsAnySkillNamed(const QSet<QString> &baseNames) const;
     bool hasInnateSkill(const QString &skill_name) const;
     bool hasInnateSkill(const Skill *skill) const;
     bool ownSkill(const QString &skill_name) const;
@@ -237,6 +248,11 @@ public:
                                         const Player *targetModPreviewOwner = nullptr) const;
     QList<SkillInstanceKey> getChildSkillInstanceKeys(const SkillInstanceKey &parent) const;
     QList<SkillInstance> getSkillInstances() const;
+    struct AttachedSkillLink {
+        SkillInstanceKey key;
+        SkillInstanceRef parentRef;
+    };
+    QList<AttachedSkillLink> attachedSkillLinks(const QString &childName = QString()) const;
     void clearSkillInstances();
     void upsertSkillInstance(const SkillInstance &instance);
     // Restore retired provenance IDs without manufacturing live instances.
@@ -331,6 +347,9 @@ public:
     const EquipCard *getEquip(int index) const;
 
     bool viewAsEquip(const QString &equip_name) const;
+    // The suffix beginning at the first owned definition. Callers must check
+    // live ownership and availability in order, including after callbacks.
+    QList<const ViewAsEquipSkill *> viewAsEquipCandidates() const;
     // An invalid ref denotes a property grant; an empty list means no grant.
     QList<SkillInstanceRef> viewAsEquipSources(const QString &equip_name) const;
     bool hasWeapon(const QString &weapon_name, const Player *sourcePlayer = nullptr, bool need_area = true) const;
@@ -354,6 +373,11 @@ public:
     int getMark(const QString &mark) const;
     int getHujia() const;
     QStringList getMarkNames() const;
+    QStringList getMarkNamesContaining(const QString &part) const;
+    QMap<QString, int> markSnapshot() const { return marks; }
+    bool hasMarkWithPrefix(const QString &prefix) const;
+    bool hasMarkWithSuffix(const QString &suffix) const;
+    quint64 markGeneration() const { return m_markGeneration; }
 
     bool hasClub(const QString &club_name) const;
     bool hasClub() const;
@@ -408,6 +432,7 @@ public:
     void setSkillDescriptionState(const QVariantMap &usage, const QVariantMap &validity,
                                   const QVariantList &effects);
     QVariantList getCardLimitationDetails() const;
+    bool hasCardLimitations() const;
 
     // === Per-instance skill amount overrides ===
     // Runtime overrides change a skill instance's contribution (modified_amount).
@@ -446,6 +471,8 @@ public:
     int getChangeSkillState(const QString &skill_name) const;
     bool hasCard(const Card *card) const;
     bool hasCard(int id) const;
+    bool hasHandCardId(int id) const;
+    bool hasEquipId(int id) const;
     QList<int> getdrawPile() const;
     QList<int> getdiscardPile() const;
     QString getDeathReason() const;
@@ -459,6 +486,7 @@ public:
     bool isEquipsNullified(const Card *card, const Player *sourcePlayer = nullptr,
                            const Player *areaOwner = nullptr) const;
     bool hasTurn() const;
+    const Player *firstCurrentSibling(const Skill *requiredSkill = nullptr) const;
 
     QList<int> getShownHandcards() const;
     void setShownHandcards(QList<int> &ids);
@@ -525,6 +553,37 @@ public:
 
     void setTag(const QString &key, const QVariant &value);
     QVariant getTag(const QString &key, const QVariant &defaultValue = QVariant()) const;
+    bool hasTagInRoom(const QString &key) const;
+    static quint64 tagPrefixVersion(QChar initial);
+
+    // Validity only. Pin the exact list: room queries use the living roster,
+    // while sibling checks can also include dead players.
+    template<typename Seat>
+    static bool hasTagInSeats(const QList<Seat *> &seats, const QString &key)
+    {
+        struct Entry { quint64 version; bool present; };
+        static thread_local QList<Seat *> roster;
+        static thread_local QHash<QString, Entry> presence;
+        if (roster.size() != seats.size() || roster.constData() != seats.constData()) {
+            roster = seats;
+            presence.clear();
+        }
+        const auto version = tagPresenceVersion(key);
+        const auto found = presence.constFind(key);
+        if (found != presence.cend() && found->version == version) return found->present;
+        bool present = false;
+        for (const Player *seat : seats) {
+            const auto it = seat->tag.constFind(key);
+            if (it != seat->tag.cend() && it->isValid()) {
+                present = true;
+                break;
+            }
+        }
+        if (presence.size() >= 128) presence.clear();
+        presence.insert(key, Entry{version, present});
+        return present;
+    }
+
     QVariantMap getAllTags() const { return tag; }
     void removeTag(const QString &key);
     void clearTags();
@@ -535,6 +594,7 @@ public:
     // One-way: true once any player in this process has had a Controller_Name
     // tag. Lets AI relationship checks skip the per-call controller chain walk.
     static bool controllerTagEverSet();
+    static quint64 controllerTagGeneration();
     
     bool hasLordSkillKingdom(const QString &kingdom, const Player *player = nullptr) const;
 
@@ -624,6 +684,12 @@ protected:
 private:
     friend class PlayerStateService;
     friend class RoomManagedState;
+    friend class SkillOwnerIndex;
+    bool resolveOwnedSkill(const QString &query, QString &baseName, int &instanceId) const;
+    static void invalidateTagPresence(bool controllersReplaced = true);
+    static quint64 tagPresenceVersion(const QString &key);
+    void invalidatePositiveMarks(const QString *changed = nullptr);
+    quint64 m_markGeneration = 0;
     QList<const Player *> effectiveEquipAreaOwners() const;
     bool hasVirtualEquipEffect(const QString &name, int slot, const Player *sourcePlayer, bool needArea) const;
     // Commit receipts before mark_changed can re-enter game rules.

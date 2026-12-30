@@ -16,17 +16,59 @@
 #include <src/util/ThreadSafeHelper.h>
 #include "ai-probe.h"
 #include "skill-set-generation.h"
+#include "skill-owner-index.h"
 #include <QDynamicPropertyChangeEvent>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QRegularExpression>
+#include <QStringTokenizer>
+#include <QVarLengthArray>
 #include <atomic>
+#include <algorithm>
+#include <iterator>
+#include <utility>
 
 namespace {
 // Bumped whenever a Player is created or destroyed; sibling lists cached per
 // parent are rebuilt when it, or the parent's child count, changes.
 std::atomic<quint64> g_playerGeneration{1};
+std::atomic<quint64> g_controlStateGeneration{1};
+std::atomic<quint64> g_flagGeneration{1};
+std::atomic<quint64> g_positiveMarkGeneration{1};
+std::atomic<quint64> g_tagPresenceGeneration{1};
+// Single-key writes need only invalidate lookups in the same bucket.
+// Collisions cause a fresh scan. Bulk replacements invalidate every bucket.
+struct PresenceBuckets {
+    std::atomic<quint64> versions[128]{};
+    std::atomic<quint64> &operator()(const QString &key)
+    {
+        return versions[qHash(key, 0) % std::size(versions)];
+    }
+};
+PresenceBuckets tagBucket, markBucket;
+
+// A family of per-owner tags shares its first character. Only membership
+// changes matter to an index of seats. Values are always read from the seat.
+std::atomic<quint64> tagInitialVersions[256]{};
+
+std::atomic<quint64> &tagInitialBucket(QChar initial)
+{
+    return tagInitialVersions[initial.unicode() % std::size(tagInitialVersions)];
+}
+
+void invalidateTagKey(const QString &key)
+{
+    tagBucket(key).fetch_add(1, std::memory_order_relaxed);
+    if (!key.isEmpty()) tagInitialBucket(key.front()).fetch_add(1, std::memory_order_relaxed);
+}
+
+std::atomic<quint64> g_markReplacements{0};
+std::atomic<quint64> g_controllerTagGeneration{0};
+std::atomic<quint64> g_lifeGeneration{1};
+std::atomic<quint64> g_seatGeneration{1};
+std::atomic<quint64> g_objectNameGeneration{1};
+std::atomic<quint64> g_dynamicPropertyGeneration{1};
 }
 
 Player::Player(QObject *parent)
@@ -43,6 +85,9 @@ Player::Player(QObject *parent)
 	static QList<const char*> areas;
 	if(areas.isEmpty()) areas << "weapon_area" << "armor_area" << "defensive_horse_area" << "offensive_horse_area" << "treasure_area";
 	foreach(int ea, equip_area) setProperty(areas[ea], true);
+	connect(this, &QObject::objectNameChanged, this, [] {
+		g_objectNameGeneration.fetch_add(1, std::memory_order_relaxed);
+	}, Qt::DirectConnection);
 	g_playerGeneration.fetch_add(1, std::memory_order_acq_rel);
 }
 
@@ -123,14 +168,60 @@ int Player::getLostHp() const
     return max_hp - qMax(hp, 0);
 }
 
+namespace {
+
+// The turn flag can be absent, or present on more than one living sibling.
+// Retain QObject sibling order, independent of the room's current seat.
+QList<qsizetype> currentSeatIndices(const QList<const Player *> &living, quint64 flags, quint64 skills)
+{
+    static thread_local QList<const Player *> roster;
+    static thread_local QList<qsizetype> indices;
+    static thread_local quint64 lastFlags = 0, lastSkills = 0;
+    // Managed restore swaps flags directly and also advances the skill set.
+    if (flags != lastFlags || skills != lastSkills
+        || !roster.isSharedWith(living) || roster.size() != living.size()) {
+        indices.clear();
+        for (qsizetype i = 0; i < living.size(); ++i)
+            if (living.at(i)->hasFlag(QStringLiteral("CurrentPlayer"))) indices.append(i);
+        roster = living;
+        lastFlags = flags;
+        lastSkills = skills;
+    }
+    return indices;
+}
+
+template<typename Accept>
+const Player *findCurrentSeat(const Player *source, bool includeSelf, Accept accept)
+{
+    const auto living = source->getAliveSiblings(true);
+    const bool live = TargetModSkillQueryScope::isActive();
+    const auto flags = Player::flagGeneration();
+    const auto skills = SkillSet::generation();
+    const auto indices = live ? QList<qsizetype>() : currentSeatIndices(living, flags, skills);
+    qsizetype next = 0;
+    for (qsizetype i = 0; i < living.size(); ++i) {
+        // A lord-skill callback can move the flag. Resume with the next
+        // original sibling, reading live flags for the rest of this query.
+        if (!live && flags == Player::flagGeneration() && skills == SkillSet::generation()) {
+            if (next == indices.size()) break;
+            i = indices.at(next++);
+        } else if (!living.at(i)->hasFlag(QStringLiteral("CurrentPlayer"))) {
+            continue;
+        }
+        const Player *player = living.at(i);
+        if ((includeSelf || player != source) && accept(player)) return player;
+    }
+    return nullptr;
+}
+
+} // namespace
+
 bool Player::isWounded() const
 {
     if (hp < 0 || hp < max_hp) return true;
-	foreach(const Player *p, getAliveSiblings()){
-		if (p->hasFlag("CurrentPlayer") && p->hasLordSkill("guiming") && hasLordSkillKingdom("wu", p))
-			return true;
-	}
-    return false;
+    return findCurrentSeat(this, false, [this](const Player *p) {
+        return p->hasLordSkill(QStringLiteral("guiming")) && hasLordSkillKingdom(QStringLiteral("wu"), p);
+    }) != nullptr;
 }
 
 General::Gender Player::getGender() const
@@ -169,6 +260,7 @@ void Player::setSeat(int seat)
 {
     if (this->seat == seat) return;
     this->seat = seat;
+    g_seatGeneration.fetch_add(1, std::memory_order_relaxed);
     emit gameplay_property_changed();
 }
 
@@ -227,6 +319,7 @@ void Player::setAlive(bool alive)
 {
     if (this->alive == alive) return;
     this->alive = alive;
+    g_lifeGeneration.fetch_add(1, std::memory_order_relaxed);
     emit gameplay_property_changed();
 }
 
@@ -248,6 +341,58 @@ QStringList Player::getFlagList() const
     return QStringList(flags.values());
 }
 
+bool Player::matchesFlagList(const QStringList &expected) const
+{
+    // Compare the same iteration order as getFlagList(), without building a list.
+    return flags.size() == expected.size()
+        && std::equal(flags.cbegin(), flags.cend(), expected.cbegin());
+}
+
+quint64 Player::positiveMarkGeneration()
+{
+    return g_positiveMarkGeneration.load(std::memory_order_relaxed);
+}
+
+quint64 Player::markPresenceVersion(const QString &mark)
+{
+    // Both counters only increase. A map replacement invalidates every name
+    // without touching each bucket. A collision only causes another scan.
+    return g_markReplacements.load(std::memory_order_relaxed)
+        + markBucket(mark).load(std::memory_order_relaxed);
+}
+
+void Player::invalidatePositiveMarks(const QString *changed)
+{
+    auto &version = changed ? markBucket(*changed) : g_markReplacements;
+    version.fetch_add(1, std::memory_order_relaxed);
+    g_positiveMarkGeneration.fetch_add(1, std::memory_order_relaxed);
+}
+
+quint64 Player::flagGeneration()
+{
+    return g_flagGeneration.load(std::memory_order_relaxed);
+}
+
+quint64 Player::lifeGeneration()
+{
+    return g_lifeGeneration.load(std::memory_order_relaxed);
+}
+
+quint64 Player::seatGeneration()
+{
+    return g_seatGeneration.load(std::memory_order_relaxed);
+}
+
+quint64 Player::objectNameGeneration()
+{
+    return g_objectNameGeneration.load(std::memory_order_relaxed);
+}
+
+quint64 Player::dynamicPropertyGeneration()
+{
+    return g_dynamicPropertyGeneration.load(std::memory_order_relaxed);
+}
+
 void Player::setFlags(const QString &flag)
 {
     if (flag == ".") {
@@ -262,6 +407,7 @@ void Player::setFlags(const QString &flag)
         flags.remove(name);
     else
         flags.insert(name);
+    g_flagGeneration.fetch_add(1, std::memory_order_relaxed);
     emit gameplay_property_changed();
 }
 
@@ -275,9 +421,42 @@ void Player::clearFlags()
 {
     if (flags.isEmpty()) return;
     flags.clear();
+    g_flagGeneration.fetch_add(1, std::memory_order_relaxed);
     emit gameplay_property_changed();
 }
 
+
+// Both range queries and equipment effects walk the same definitions. Only
+// skip the unowned prefix: the first callback may grant a later skill, so
+// the rest of that particular walk must still use live ownership and order.
+QList<const ViewAsEquipSkill *> Player::viewAsEquipCandidates() const
+{
+    const auto skills = Sanguosha->getViewAsEquipSkills();
+    static thread_local QList<const ViewAsEquipSkill *> source;
+    static thread_local QHash<const Player *, qsizetype> first;
+    static thread_local quint64 generation = 0, definitions = 0, players = 0;
+    const quint64 gen = SkillSet::generation();
+    const quint64 serial = Skill::definitionMutationSerial();
+    const quint64 lifetime = g_playerGeneration.load(std::memory_order_acquire);
+    if (generation != gen || definitions != serial || players != lifetime
+        || !source.isSharedWith(skills) || source.size() != skills.size()) {
+        first.clear();
+        source = skills;
+        generation = gen;
+        definitions = serial;
+        players = lifetime;
+    }
+    const auto found = first.constFind(this);
+    if (found != first.cend()) return skills.mid(found.value());
+    qsizetype i = 0;
+    while (i < skills.size()) {
+        const auto *skill = skills.at(i);
+        if (skill && ownsSkill(skill->objectName())) break;
+        ++i;
+    }
+    first.insert(this, i);
+    return skills.mid(i);
+}
 
 namespace {
 
@@ -286,10 +465,31 @@ bool playerMayHaveVirtualEquip(const Player *player)
     if (!player) return false;
     if (!player->property("View_As_Equips_List").toString().isEmpty())
         return true;
-    foreach (const ViewAsEquipSkill *skill, Sanguosha->getViewAsEquipSkills()) {
+    const auto skills = player->viewAsEquipCandidates();
+    for (const auto *skill : skills) {
         if (skill && player->hasSkill(skill->objectName()))
             return true;
     }
+    return false;
+}
+
+bool inZhaofuRange(const Player *from, const Player *target, const QList<const Player *> &living)
+{
+    const QString name = QStringLiteral("zhaofu");
+    return SkillOwnerIndex::visitLordSkillCandidates(living, name, [&](const Player *holder) {
+        return holder != from && holder->hasLordSkill(name)
+            && from->hasLordSkillKingdom(QStringLiteral("wu"), holder) && holder->distanceTo(target) == 1;
+    });
+}
+
+bool attackRangeBanned(const Player *from, const Player *target)
+{
+    const QString banned = from->property("BanAttackRange").toString();
+    const QString name = target->objectName();
+    // The original split retained empty entries, including an empty list string.
+    if (banned.isEmpty()) return name.isEmpty();
+    for (QStringView entry : QStringView(banned).tokenize(QLatin1Char('+')))
+        if (entry == name) return true;
     return false;
 }
 
@@ -352,15 +552,12 @@ int Player::getAttackRange(bool include_weapon) const
 bool Player::inMyAttackRange(const Player *other, int distance_fix, bool chengwu) const
 {
     if (attack_range_pair.contains(other)) return true;
-    if (this==other||property("BanAttackRange").toString().split("+").contains(other->objectName())) return false;
+    if (this == other || attackRangeBanned(this, other)) return false;
 
 	if (other->property("inMyAttackRangeKingdoms").toString().contains(getKingdom()))
 		return true;
 
-	foreach(const Player *p, getAliveSiblings()){
-		if (p->hasLordSkill("zhaofu") && hasLordSkillKingdom("wu", p) && p->distanceTo(other) == 1)
-			return true;
-	}
+    if (inZhaofuRange(this, other, getAliveSiblings(true))) return true;
 
     if (chengwu && hasLordSkill("jinchengwu")){
         foreach(const Player *p, getAliveSiblings()){
@@ -380,16 +577,14 @@ bool Player::inMyAttackRange(const Player *other, QList<int> card_ids, bool chen
 
     // Preserve the unconditional range rules before simulating equipment loss.
     if (attack_range_pair.contains(other)) return true;
-    if (!other || this == other || property("BanAttackRange").toString().split('+').contains(other->objectName()))
+    if (!other || this == other || attackRangeBanned(this, other))
         return false;
     if (other->property("inMyAttackRangeKingdoms").toString().contains(getKingdom())) return true;
-    const auto siblings = getAliveSiblings();
-    for (const Player *p : siblings)
-        if (p->hasLordSkill("zhaofu") && hasLordSkillKingdom("wu", p) && p->distanceTo(other) == 1)
-            return true;
+    const auto living = getAliveSiblings(true);
+    if (inZhaofuRange(this, other, living)) return true;
     if (chengwu && hasLordSkill("jinchengwu")) {
-        for (const Player *p : siblings)
-            if (p->hasLordSkillKingdom("jin", this) && p->inMyAttackRange(other, card_ids, false))
+        for (const Player *p : living)
+            if (p != this && p->hasLordSkillKingdom("jin", this) && p->inMyAttackRange(other, card_ids, false))
                 return true;
     }
 
@@ -663,10 +858,16 @@ QString Player::getState() const
     return state;
 }
 
+quint64 Player::controlStateGeneration()
+{
+    return g_controlStateGeneration.load(std::memory_order_relaxed);
+}
+
 void Player::setState(const QString &state)
 {
     if (this->state != state){
         this->state = state;
+        g_controlStateGeneration.fetch_add(1, std::memory_order_relaxed);
         emit state_changed();
     }
 }
@@ -675,6 +876,9 @@ void Player::setRole(const QString &role)
 {
     if (this->role != role){
         this->role = role;
+        // Native AI relation queries use the control generation to validate
+        // the room balance. Invalidate before any property or signal callbacks.
+        g_controlStateGeneration.fetch_add(1, std::memory_order_relaxed);
         // Private knowledge belongs to this assignment, including A -> B -> A changes.
         setProperty("_role_visibility", QVariant());
         emit role_changed(role);
@@ -688,14 +892,11 @@ QString Player::getRole() const
 
 Player::Role Player::getRoleEnum() const
 {
-    static QMap<QString, Role> role_map;
-    if (role_map.isEmpty()){
-        role_map.insert("lord", Lord);
-        role_map.insert("loyalist", Loyalist);
-        role_map.insert("rebel", Rebel);
-        role_map.insert("renegade", Renegade);
-    }
-    return role_map.value(role, UnknownRole);
+    if (role == QLatin1String("lord")) return Lord;
+    if (role == QLatin1String("loyalist")) return Loyalist;
+    if (role == QLatin1String("rebel")) return Rebel;
+    if (role == QLatin1String("renegade")) return Renegade;
+    return UnknownRole;
 }
 
 const General *Player::getAvatarGeneral() const
@@ -731,26 +932,31 @@ const Player *Player::getLord(bool include_death) const
     return nullptr;
 }
 
+bool Player::resolveOwnedSkill(const QString &query, QString &baseName, int &instanceId) const
+{
+    if (query.isEmpty() || m_skillInstances.isEmpty()) return false;
+
+    // A leading '#' belongs to a hidden skill. Let the shared parser handle
+    // every suffix, including malformed and nonpositive instance numbers.
+    // Most seat notifications miss a bare name, so look it up by reference.
+    const bool hasSuffix = query.indexOf(QLatin1Char('#'), 1) >= 0;
+    instanceId = hasSuffix ? SkillInstanceUtils::parseName(query, baseName) : 0;
+    if (instanceId > 0) return hasSkillInstance(baseName, instanceId);
+    const auto it = m_skillInstances.constFind(hasSuffix ? baseName : query);
+    if (it == m_skillInstances.cend() || it->isEmpty()) return false;
+    if (!hasSuffix) baseName = query;
+    // A single ordinary instance needs no second map lookup. In Hegemony
+    // leave bare names unresolved until after the reveal restrictions.
+    if (!Config.EnableHegemony && it->size() == 1) instanceId = it->firstKey();
+    return true;
+}
+
 bool Player::hasSkill(const QString &skill_name, bool include_lose) const
 {
     AiProbe::ScopedProbe probe(AiProbe::Slot_hasSkill);
-    if(skill_name.isEmpty()) return false;
-
     QString baseName;
-    int queryInstanceId = SkillInstanceUtils::parseName(skill_name, baseName);
-
-    // Look up ownership in the SSOT m_skillInstances map first.
-    bool ownsViaInstances = false;
-    if (queryInstanceId > 0) {
-        ownsViaInstances = hasSkillInstance(baseName, queryInstanceId);
-    } else {
-        // The old code searched twice. Const QMap::operator[] returns by value,
-        // copying the entire nested QMap<int, SkillInstance>.
-        const auto it = m_skillInstances.constFind(baseName);
-        ownsViaInstances = (it != m_skillInstances.constEnd()) && !it->isEmpty();
-    }
-
-    if (!ownsViaInstances) return false;
+    int queryInstanceId;
+    if (!resolveOwnedSkill(skill_name, baseName, queryInstanceId)) return false;
     if (include_lose) return true;
 
     const Skill *skill = Sanguosha->getSkill(baseName);
@@ -775,10 +981,20 @@ bool Player::hasSkill(const QString &skill_name, bool include_lose) const
     } else if (queryInstanceId > 0) {
         valid = !isSkillInvalid(skill, queryInstanceId);
     } else {
-        foreach (int instanceId, getSkillInstanceIds(baseName)) {
-            if (!isSkillInvalid(skill, instanceId)) {
-                valid = true;
-                break;
+        // The callback may change the map. Capture the single ID by value
+        // or take an ordered snapshot when there are several instances.
+        const auto held = m_skillInstances.constFind(baseName);
+        if (held != m_skillInstances.cend() && held->size() == 1) {
+            valid = !isSkillInvalid(skill, held->firstKey());
+        } else if (held != m_skillInstances.cend()) {
+            QVarLengthArray<int, 4> ids;
+            ids.reserve(held->size());
+            for (auto it = held->cbegin(); it != held->cend(); ++it) ids.append(it.key());
+            for (int instanceId : std::as_const(ids)) {
+                if (!isSkillInvalid(skill, instanceId)) {
+                    valid = true;
+                    break;
+                }
             }
         }
     }
@@ -789,15 +1005,25 @@ bool Player::hasSkill(const QString &skill_name, bool include_lose) const
 
 bool Player::ownsSkill(const QString &skill_name) const
 {
-    if (skill_name.isEmpty()) return false;
-
     QString baseName;
-    int queryInstanceId = SkillInstanceUtils::parseName(skill_name, baseName);
+    int instanceId;
+    return resolveOwnedSkill(skill_name, baseName, instanceId);
+}
 
-    if (queryInstanceId > 0)
-        return hasSkillInstance(baseName, queryInstanceId);
-    const auto it = m_skillInstances.constFind(baseName);
-    return (it != m_skillInstances.constEnd()) && !it->isEmpty();
+bool Player::ownsAnySkillNamed(const QSet<QString> &baseNames) const
+{
+    // Each key is an unqualified skill name. Match any owned instance, including
+    // hidden or invalidated ones, just as ownsSkill does for a base name.
+    if (baseNames.size() <= m_skillInstances.size()) {
+        for (const QString &name : baseNames) {
+            const auto it = m_skillInstances.constFind(name);
+            if (it != m_skillInstances.cend() && !it->isEmpty()) return true;
+        }
+    } else {
+        for (auto it = m_skillInstances.cbegin(); it != m_skillInstances.cend(); ++it)
+            if (!it->isEmpty() && baseNames.contains(it.key())) return true;
+    }
+    return false;
 }
 
 bool Player::hasSkill(const Skill *skill, bool include_lose) const
@@ -809,13 +1035,35 @@ bool Player::hasSkill(const Skill *skill, bool include_lose) const
 
 bool Player::hasSkills(const QString &skill_name, bool include_lose) const
 {
-    foreach(QString skill, skill_name.split("|")){
-        bool checkpoint = true;
-        foreach(QString sk, skill.split("+")){
-			checkpoint = hasSkill(sk, include_lose);
-            if (!checkpoint) break;
+    // Single-name queries are common in AI roster walks. Keep the full
+    // validity check, including callbacks, without building two string lists.
+    if (!skill_name.contains(QLatin1Char('|')) && !skill_name.contains(QLatin1Char('+')))
+        return hasSkill(skill_name, include_lose);
+    // A roster scan often asks every player the same compound expression.
+    // Cache only its syntax. Nested validity callbacks may replace this slot,
+    // so keep a value snapshot and run every leaf in the original order.
+    struct Expression {
+        QString text;
+        QList<QStringList> groups;
+    };
+    static thread_local Expression expressions[32];
+    auto &entry = expressions[qHash(skill_name) % std::size(expressions)];
+    if (entry.text != skill_name) {
+        entry.text = skill_name;
+        entry.groups.clear();
+        for (const QString &alternative : skill_name.split(QLatin1Char('|')))
+            entry.groups.append(alternative.split(QLatin1Char('+')));
+    }
+    const auto groups = entry.groups;
+    for (const auto &group : groups) {
+        bool match = true;
+        for (const QString &name : group) {
+            if (!hasSkill(name, include_lose)) {
+                match = false;
+                break;
+            }
         }
-        if (checkpoint) return true;
+        if (match) return true;
     }
     return false;
 }
@@ -951,30 +1199,39 @@ bool Player::isSkillInvalid(const Skill *skill, int instanceId) const
             return true;
     }
 
-    QStringList records = this->tag["SkillInvalidityRecords"].toStringList();
+    const auto invalidity = tag.constFind(QStringLiteral("SkillInvalidityRecords"));
+    if (invalidity == tag.cend()) return false;
+    const QStringList records = invalidity.value().toStringList();
+    if (records.isEmpty()) return false;
 
-    QString skillObjName = skill->objectName();
-    bool isEquip = skill->isEquipSkill();
+    const QString name = skill->objectName();
+    const bool equip = skill->isEquipSkill();
 
-    foreach (const QString &record, records) {
-        QStringList parts = record.split("|");
-        if (parts.size() < 3) continue;
-
-        QString invalidRecord = parts.at(0);
-        QString recordSkillName;
-        int recordInstanceId = SkillInstanceUtils::parseName(invalidRecord, recordSkillName);
-
-        if (recordSkillName == "all" && !isEquip) {
-            return true;
-        }
-
-        if (recordSkillName == skillObjName) {
-            if (recordInstanceId == 0 || instanceId == recordInstanceId)
-                return true;
+    // Index the record text, never the outcome of a validity callback. Hold
+    // the backing list so replacing, appending or removing records detaches it.
+    // The name and equipment status are re-read even when the list is shared.
+    struct InvalidityRecords {
+        QStringList source;
+        QSet<std::pair<QString, int>> keys;
+        bool all = false;
+    };
+    static thread_local InvalidityRecords index;
+    if (index.source.size() != records.size() || !index.source.isSharedWith(records)
+        || index.source.constData() != records.constData()) {
+        index.source = records;
+        index.keys.clear();
+        index.all = false;
+        for (const QString &record : records) {
+            const qsizetype split = record.indexOf(QLatin1Char('|'));
+            if (split < 0 || record.indexOf(QLatin1Char('|'), split + 1) < 0) continue;
+            QString base;
+            const int id = SkillInstanceUtils::parseName(record.left(split), base);
+            if (base == QStringLiteral("all")) index.all = true;
+            index.keys.insert({base, id});
         }
     }
-
-    return false;
+    return (index.all && !equip) || index.keys.contains({name, 0})
+        || (instanceId != 0 && index.keys.contains({name, instanceId}));
 }
 
 bool Player::isSkillInvalid(const QString &skill_name, int instanceId) const
@@ -1049,7 +1306,7 @@ int Player::acquireSkill(const QString &skill_name, bool head, int instanceId,
     // or unwind acquisition. Receipt callbacks only store state; they never run rules.
     if (committed) committed(instanceId);
     if (createdDirectly)
-        SkillSet::bump();
+        SkillSet::bump(this);
     emit skill_set_changed();
 
     return instanceId;
@@ -1071,12 +1328,12 @@ void Player::detachSkill(const QString &skill_name)
         foreach (const QString &s, toRemove)
             changed = acquired_skills.removeOne(s) || changed;
         if (changed)
-            SkillSet::bump();
+            SkillSet::bump(this);
     emit skill_set_changed();
     } else {
         const bool removedInstance = removeSkillInstance(base, instId);
         if (acquired_skills.removeOne(skill_name) && !removedInstance)
-            SkillSet::bump();
+            SkillSet::bump(this);
     emit skill_set_changed();
     }
 }
@@ -1107,12 +1364,12 @@ void Player::detachSkill(const QString &skill_name, bool head)
         foreach (const QString &s, toRemove2)
             changed = acquired_skills.removeOne(s) || changed;
         if (changed)
-            SkillSet::bump();
+            SkillSet::bump(this);
     emit skill_set_changed();
     } else {
         const bool removedInstance = removeSkillInstance(base, instId);
         if (targetSet.remove(skill_name) && !removedInstance)
-            SkillSet::bump();
+            SkillSet::bump(this);
     emit skill_set_changed();
     }
 }
@@ -1127,7 +1384,7 @@ void Player::detachAllSkills()
     head_acquired_skills.clear();
     deputy_acquired_skills.clear();
     if (changed)
-        SkillSet::bump();
+        SkillSet::bump(this);
     emit skill_set_changed();
 }
 
@@ -1172,7 +1429,7 @@ void Player::loseSkill(const QString &skill_name)
     auto outerIt = m_skillInstances.find(skill_name);
     if (outerIt == m_skillInstances.end()) {
         if (removedLegacySkill)
-            SkillSet::bump();
+            SkillSet::bump(this);
     emit skill_set_changed();
         return;
     }
@@ -1189,7 +1446,7 @@ void Player::loseSkill(const QString &skill_name)
         foreach (const SkillInstanceKey &child, children)
             removeSkillInstance(child.skillName, child.instanceID);
     } else if (removedLegacySkill) {
-        SkillSet::bump();
+        SkillSet::bump(this);
     emit skill_set_changed();
     }
 }
@@ -1203,7 +1460,7 @@ void Player::loseSkill(const QString &skill_name, bool head)
     auto outerIt = m_skillInstances.find(skill_name);
     if (outerIt == m_skillInstances.end()) {
         if (removedLegacySkill)
-            SkillSet::bump();
+            SkillSet::bump(this);
     emit skill_set_changed();
         return;
     }
@@ -1221,7 +1478,7 @@ void Player::loseSkill(const QString &skill_name, bool head)
         foreach (const SkillInstanceKey &child, children)
             removeSkillInstance(child.skillName, child.instanceID);
     } else if (removedLegacySkill) {
-        SkillSet::bump();
+        SkillSet::bump(this);
     emit skill_set_changed();
     }
 }
@@ -1510,7 +1767,8 @@ bool Player::viewAsEquip(const QString &equip_name) const
 QList<SkillInstanceRef> Player::viewAsEquipSources(const QString &equip_name) const
 {
     // A property-granted equip has no general-skill source to reveal.
-    if (property("View_As_Equips_List").toString().split("+").contains(equip_name))
+    const QString granted = property("View_As_Equips_List").toString();
+    if (granted.isEmpty() ? equip_name.isEmpty() : granted.split(QLatin1Char('+')).contains(equip_name))
         return {SkillInstanceRef()};
 
     bool locked = Sanguosha->getLuaMutex().tryLock();
@@ -1519,11 +1777,8 @@ QList<SkillInstanceRef> Player::viewAsEquipSources(const QString &equip_name) co
         Sanguosha->getLuaMutex().lock();
     }
     QList<SkillInstanceRef> sources;
-    // Walk the small ViewAsEquipSkill registry (~tens), not every skill instance
-    // on the player. 50p attaches hundreds of global innates; AI WorldView
-    // (HorseSkill / getAttackRange) used to call getViewAsEquipSkill per
-    // instance and soft-stick GameReady InitialHandCards TriggerOrder.
-    foreach (const ViewAsEquipSkill *skill, Sanguosha->getViewAsEquipSkills()) {
+    const auto skills = viewAsEquipCandidates();
+    for (const auto *skill : skills) {
         if (!skill) continue;
         const QString skillName = skill->objectName();
         // hasSkill would answer false anyway; skip its name parsing for unheld skills.
@@ -1618,8 +1873,14 @@ static bool matchesPhysicalEquipName(const EquipCard *equip, const QString &name
 
 static bool canUseEquipArea(const Player *areaOwner, int slot, bool needArea)
 {
-    return !needArea || areaOwner->getMark(QStringLiteral("IgnoreArea%1").arg(slot)) > 0
-        || areaOwner->hasEquipArea(slot);
+    if (!needArea) return true;
+    // Equipment triggers probe the same five keys for every notified seat.
+    // The mark and the area itself can both change during the broadcast.
+    static const QString markKeys[] = {QStringLiteral("IgnoreArea0"), QStringLiteral("IgnoreArea1"),
+        QStringLiteral("IgnoreArea2"), QStringLiteral("IgnoreArea3"), QStringLiteral("IgnoreArea4")};
+    const QString key = slot >= 0 && slot < int(std::size(markKeys))
+        ? markKeys[slot] : QStringLiteral("IgnoreArea%1").arg(slot);
+    return areaOwner->getMark(key) > 0 || areaOwner->hasEquipArea(slot);
 }
 
 EffectiveEquip Player::getEffectiveEquip(const QString &name, int slot,
@@ -1776,6 +2037,7 @@ void Player::setRemoved(bool removed)
 {
     if (this->removed == removed) return;
     this->removed = removed;
+    g_lifeGeneration.fetch_add(1, std::memory_order_relaxed);
     emit gameplay_property_changed();
 }
 
@@ -1974,7 +2236,7 @@ void Player::removeDelayedTrick(const Card *trick)
 
 bool Player::containsTrick(const QString &trick_name) const
 {
-    foreach(const Card *trick, judging_area){
+    for (const Card *trick : judging_area) {
         if (trick->objectName() == trick_name)
             return true;
     }
@@ -2016,6 +2278,9 @@ void Player::setMarkWithReceipt(const QString &mark, int value,
     if (before == value) return;
     if (value == 0) marks.remove(mark);
     else marks[mark] = value;
+    ++m_markGeneration;
+    // Both positive and nonzero roster lookups depend on these transitions.
+    if ((before > 0) != (value > 0) || (before == 0) != (value == 0)) invalidatePositiveMarks(&mark);
     // The callback only stores the receipt; no signal or game event has run yet.
     if (committed) committed(mark, before, value);
     emit mark_changed();
@@ -2034,6 +2299,55 @@ int Player::getHujia() const
 QStringList Player::getMarkNames() const
 {
     return marks.keys();
+}
+
+QStringList Player::getMarkNamesContaining(const QString &part) const
+{
+    const auto matching = [&] {
+        QStringList result;
+        for (auto it = marks.cbegin(); it != marks.cend(); ++it)
+            if (it.key().contains(part)) result.append(it.key());
+        return result;
+    };
+    // ClientPlayer also writes its presentation marks directly. Only server
+    // marks have a revision covering setMark, copyFrom and state publication.
+    if (isClientPlayer()) return matching();
+    struct Match {
+        quint64 revision;
+        QString part;
+        QStringList names;
+    };
+    // Keep one filter per live player, including empty results. The lifetime
+    // generation prevents a new player at the same address inheriting a match.
+    static thread_local QHash<const Player *, Match> cache;
+    static thread_local quint64 players = 0;
+    const auto lifetime = g_playerGeneration.load(std::memory_order_acquire);
+    if (players != lifetime) {
+        cache.clear();
+        players = lifetime;
+    }
+    const auto found = cache.constFind(this);
+    if (found != cache.cend() && found->revision == m_markGeneration && found->part == part)
+        return found->names;
+    const auto result = matching();
+    cache.insert(this, Match{m_markGeneration, part, result});
+    return result;
+}
+
+bool Player::hasMarkWithPrefix(const QString &prefix) const
+{
+    // QMap groups matching names contiguously. Don't allocate a copy of all
+    // marks for each rule and potential target.
+    for (auto it = marks.lowerBound(prefix); it != marks.cend() && it.key().startsWith(prefix); ++it)
+        if (it.value() != 0) return true;
+    return false;
+}
+
+bool Player::hasMarkWithSuffix(const QString &suffix) const
+{
+    for (auto it = marks.cbegin(); it != marks.cend(); ++it)
+        if (it.value() != 0 && it.key().endsWith(suffix)) return true;
+    return false;
 }
 
 bool Player::hasClub(const QString &club_name) const
@@ -2169,12 +2483,12 @@ void Player::removePileOpen(const QString &pile_name, const QString &player)
 QStringList Player::getHandPileNames() const
 {
     QStringList names;
-    foreach (const QString &pile, getPileNames()) {
-        if (pile == "wooden_ox" || pile.startsWith("&"))
-            names << pile;
+    for (auto it = piles.cbegin(); it != piles.cend(); ++it) {
+        if (it.key() == QLatin1String("wooden_ox") || it.key().startsWith(QLatin1Char('&')))
+            names << it.key();
     }
-    foreach (const QString &flag, flags) {
-        if (flag.startsWith("HandPile:"))
+    for (const QString &flag : flags) {
+        if (flag.startsWith(QLatin1String("HandPile:")))
             names << flag.mid(9);
     }
     return names;
@@ -2256,7 +2570,7 @@ int Player::getSlashCount() const
 		}
 	}
     int count = 0;
-    foreach(QString classname, classnames)
+    for (const QString &classname : std::as_const(classnames))
         count += TargetModSkillQueryScope::historyValue(this, classname, history.value(classname, 0));
     return count;
 }
@@ -2325,11 +2639,12 @@ QList<const Skill *> Player::getSkillList(bool include_equip, bool visible_only)
                 || !Sanguosha->getViewAsEquipSkill(instance.parentRef.key.skillName);
         });
         if (!hasOrdinarySource) continue;
-        if (added.contains(baseName)) continue;
+        // The outer map already has one entry per base name. Deduplication
+        // is only needed when merging the equipment sources below.
         const Skill *skill = Sanguosha->getSkill(baseName);
         if (skill == nullptr || (visible_only && !skill->isVisible())) continue;
         skillList << skill;
-        added.insert(baseName);
+        if (include_equip) added.insert(baseName);
     }
     if (include_equip) {
         for (const Player *areaOwner : effectiveEquipAreaOwners()) {
@@ -2420,20 +2735,12 @@ int Player::getSkillInstanceId(const QString &skill_name) const
 
 QList<int> Player::getSkillInstanceIds(const QString &skill_name) const
 {
-    QList<int> result;
     QString baseName;
-    int instanceId = SkillInstanceUtils::parseName(skill_name, baseName);
-    auto outerIt = m_skillInstances.constFind(baseName);
-    if (outerIt != m_skillInstances.end()) {
-        if (instanceId > 0) {
-            if (outerIt->contains(instanceId))
-                result << instanceId;
-            return result;
-        }
-        for (auto it = outerIt->constBegin(); it != outerIt->constEnd(); ++it)
-            result << it.key();
-    }
-    return result;
+    const int instanceId = SkillInstanceUtils::parseName(skill_name, baseName);
+    const auto owned = m_skillInstances.constFind(baseName);
+    if (owned == m_skillInstances.cend()) return {};
+    if (instanceId <= 0) return owned->keys();
+    return owned->contains(instanceId) ? QList<int>{instanceId} : QList<int>{};
 }
 
 QList<int> Player::getValidSkillInstanceIds(const QString &skill_name) const
@@ -2518,7 +2825,7 @@ int Player::createSkillInstance(const QString &skillName, SkillInstanceSource so
     inst.state = QVariantMap();
 
     m_skillInstances[skillName][nextId] = inst;
-    SkillSet::bump();
+    SkillSet::bump(this);
     emit skill_set_changed();
     return nextId;
 }
@@ -2575,7 +2882,7 @@ bool Player::removeSkillInstance(const QString &skillName, int instanceID)
         if (!innateRemains)
             skills.removeOne(skillName);
     }
-    SkillSet::bump();
+    SkillSet::bump(this);
     emit skill_set_changed();
     return true;
 }
@@ -2613,11 +2920,31 @@ QList<SkillInstanceKey> Player::getChildSkillInstanceKeys(const SkillInstanceKey
 QList<SkillInstance> Player::getSkillInstances() const
 {
     QList<SkillInstance> result;
+    result.reserve(m_skillInstances.size());
     for (auto outerIt = m_skillInstances.constBegin(); outerIt != m_skillInstances.constEnd(); ++outerIt) {
         for (auto innerIt = outerIt->constBegin(); innerIt != outerIt->constEnd(); ++innerIt)
             result << innerIt.value();
     }
     return result;
+}
+
+QList<Player::AttachedSkillLink> Player::attachedSkillLinks(const QString &childName) const
+{
+    // Detaching a child may change this map synchronously. Snapshot the same
+    // ordered keys and parents, without copying private state or other skills.
+    QList<AttachedSkillLink> links;
+    const auto append = [&](const QMap<int, SkillInstance> &instances) {
+        for (const SkillInstance &instance : instances)
+            if (instance.source == SourceAttached)
+                links.append(AttachedSkillLink{instance.key(), instance.parentRef});
+    };
+    if (childName.isNull()) {
+        for (const auto &instances : m_skillInstances) append(instances);
+    } else {
+        const auto it = m_skillInstances.constFind(childName);
+        if (it != m_skillInstances.cend()) append(it.value());
+    }
+    return links;
 }
 
 void Player::clearSkillInstances()
@@ -2638,7 +2965,7 @@ void Player::clearSkillInstances()
     head_acquired_skills.clear();
     deputy_acquired_skills.clear();
     if (changed)
-        SkillSet::bump();
+        SkillSet::bump(this);
     emit skill_set_changed();
 }
 
@@ -2672,7 +2999,7 @@ void Player::upsertSkillInstance(const SkillInstance &instance)
         else if (instance.bindHead == 2)
             deputy_acquired_skills.insert(formatted);
     }
-    SkillSet::bump();
+    SkillSet::bump(this);
     emit skill_set_changed();
 }
 
@@ -2921,6 +3248,7 @@ bool Player::clearSkillInstanceCorrectState(const QString &skillName, int instan
 bool Player::event(QEvent *event)
 {
     if (event->type() == QEvent::DynamicPropertyChange) {
+        g_dynamicPropertyGeneration.fetch_add(1, std::memory_order_relaxed);
         const auto *change = static_cast<QDynamicPropertyChangeEvent *>(event);
         if (change->propertyName().startsWith("changeTranslation"))
             emit skill_state_changed();
@@ -2937,6 +3265,12 @@ void Player::setSkillDescriptionState(const QVariantMap &usage, const QVariantMa
     m_skillDescriptionValidity = validity;
     m_skillDescriptionEffects = effects;
     emit skill_state_changed();
+}
+
+bool Player::hasCardLimitations() const
+{
+    return std::any_of(card_limitation.cbegin(), card_limitation.cend(),
+                       [](const QStringList &patterns) { return !patterns.isEmpty(); });
 }
 
 QVariantList Player::getCardLimitationDetails() const
@@ -3602,23 +3936,37 @@ void Player::removeQinggangTag(const Card *card)
 void Player::copyFrom(Player *p)
 {
     marks = QMap<QString, int>(p->marks);
+    ++m_markGeneration;
+    invalidatePositiveMarks();
     piles = QMap<QString, QList<int> >(p->piles);
     general_piles = QMap<QString, QStringList>(p->general_piles);
     general_pile_open = QMap<QString, QStringList>(p->general_pile_open);
     m_skillInstances = p->m_skillInstances;
     m_nextSkillInstanceIds = p->m_nextSkillInstanceIds;
+    SkillSet::bump(this);
     m_lordShareGeneration = 0;
     acquired_skills = QStringList(p->acquired_skills);
     flags = QSet<QString>(p->flags);
+    // A copy can also replace the iteration order of an equal set.
+    g_flagGeneration.fetch_add(1, std::memory_order_relaxed);
     history = QHash<QString, int>(p->history);
     m_gender = p->m_gender;
 
     hp = p->hp;
     max_hp = p->max_hp;
     kingdom = p->kingdom;
-    role = p->role;
-    seat = p->seat;
-    alive = p->alive;
+    if (role != p->role) {
+        role = p->role;
+        g_controlStateGeneration.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (seat != p->seat) {
+        seat = p->seat;
+        g_seatGeneration.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (alive != p->alive) {
+        alive = p->alive;
+        g_lifeGeneration.fetch_add(1, std::memory_order_relaxed);
+    }
 
     phase = p->phase;/*
     weapon = p->weapon;
@@ -3636,6 +3984,7 @@ void Player::copyFrom(Player *p)
 
     globalCardLifetimeManager().releaseVariantTags(this);
     tag.clear();
+    invalidateTagPresence();
     for (auto it = p->tag.cbegin(); it != p->tag.cend(); ++it)
         setTag(it.key(), it.value());
 }
@@ -3676,12 +4025,24 @@ QList<const Player *> Player::getSiblings(bool include_self) const
 
 QList<const Player *> Player::getAliveSiblings(bool include_self) const
 {
-    QList<const Player *> siblings = getSiblings(include_self);
-    foreach(const Player *p, siblings){
-        if (p->isAlive()) continue;
-		siblings.removeOne(p);
+    // Keep the QObject child order used by correction skills, independent of
+    // the room's turn order. Snapshot the living set before any callback runs.
+    static thread_local QList<const Player *> source, living;
+    static thread_local quint64 life = 0;
+    const auto siblings = getSiblings(true);
+    const quint64 generation = lifeGeneration();
+    if (generation != life || !source.isSharedWith(siblings) || source.size() != siblings.size()) {
+        source = siblings;
+        living = siblings;
+        const auto dead = [](const Player *p) { return !p->isAlive(); };
+        if (std::any_of(siblings.cbegin(), siblings.cend(), dead))
+            living.erase(std::remove_if(living.begin(), living.end(), dead), living.end());
+        life = generation;
     }
-    return siblings;
+    if (include_self) return living;
+    auto others = living;
+    others.removeOne(this);
+    return others;
 }
 
 bool Player::isNostalGeneral(const Player *p, const QString &general_name)
@@ -3898,9 +4259,24 @@ bool Player::hasCard(const Card *card) const
 
 bool Player::hasCard(int id) const
 {
-	foreach(const Card *card, getHandcards())
-		if (card->getId() == id) return true;
-	return getEquipsId().contains(id);
+    return hasHandCardId(id) || hasEquipId(id);
+}
+
+bool Player::hasHandCardId(int id) const
+{
+    // Use the same visible hand and physical IDs as handCards(), without
+    // materializing every ID to answer one membership question.
+    const auto hand = getHandcards();
+    return std::any_of(hand.cbegin(), hand.cend(), [id](const Card *card) {
+        return card->getId() == id;
+    });
+}
+
+bool Player::hasEquipId(int id) const
+{
+    return std::any_of(equips.cbegin(), equips.cend(), [id](const WrappedCard *card) {
+        return card->getId() == id;
+    });
 }
 
 QList<int> Player::handCards() const
@@ -3987,16 +4363,19 @@ bool Player::inYinniState() const
 bool Player::canSeeHandcard(const Player *player) const
 {
     if (this == player || (ServerInfo.GameMode == "04_2v2" && isYourFriend(player))) return true;
-    foreach(QString mark, player->getMarkNames()){
-        if (mark.startsWith("HandcardVisible_ALL") && player->getMark(mark) > 0)
-            return true;
-    }
-    const QString visiblePrefix = "HandcardVisible_" + player->objectName();
-    foreach(QString mark, getMarkNames()){
-        if (mark.startsWith(visiblePrefix) && getMark(mark) > 0)
-            return true;
-    }
-    return false;
+    // These grants require positive marks, including named suffixes.
+    const auto granted = [](const QMap<QString, int> &values, const QString &prefix) {
+        for (auto it = values.lowerBound(prefix); it != values.cend() && it.key().startsWith(prefix); ++it)
+            if (it.value() > 0) return true;
+        return false;
+    };
+    if (granted(player->marks, QStringLiteral("HandcardVisible_ALL"))) return true;
+    // Most viewers have no per-seat grant. Test the range before fetching a
+    // name and constructing a different search key for every seat.
+    const QString prefix = QStringLiteral("HandcardVisible_");
+    const auto first = marks.lowerBound(prefix);
+    if (first == marks.cend() || !first.key().startsWith(prefix)) return false;
+    return granted(marks, prefix + player->objectName());
 }
 
 QString Player::getLogName() const
@@ -4101,10 +4480,14 @@ bool Player::isLastHandCard(const Card *card, bool contain) const
 
 bool Player::hasTurn() const
 {
-	foreach(const Player*p, getAliveSiblings(true)){
-		if(p->hasFlag("CurrentPlayer")) return true;
-	}
-    return false;
+    return findCurrentSeat(this, true, [](const Player *) { return true; }) != nullptr;
+}
+
+const Player *Player::firstCurrentSibling(const Skill *requiredSkill) const
+{
+    return findCurrentSeat(this, false, [requiredSkill](const Player *sibling) {
+        return !requiredSkill || sibling->hasSkill(requiredSkill->objectName());
+    });
 }
 
 int Player::getHandcardNum() const
@@ -4208,16 +4591,27 @@ bool Player::controllerTagEverSet()
     return g_controllerTagEverSet.load(std::memory_order_relaxed);
 }
 
+quint64 Player::controllerTagGeneration()
+{
+    return g_controllerTagGeneration.load(std::memory_order_relaxed);
+}
+
 void Player::setTag(const QString &key, const QVariant &value) {
-    if (key == QLatin1String("Controller_Name") && !value.toString().isEmpty())
+    const bool controller = key == QLatin1String("Controller_Name");
+    if (controller && !value.toString().isEmpty())
         g_controllerTagEverSet.store(true, std::memory_order_relaxed);
     QByteArray error;
     if (!globalCardLifetimeManager().retainVariantTag(this, key.toUtf8(), value, &error)) {
         qWarning("Player tag '%s' rejected: %s", qPrintable(key), error.constData());
         return;
     }
-    if (tag.value(key) == value) return;
+    const auto previous = tag.constFind(key);
+    const bool present = previous != tag.cend() && previous->isValid();
+    if (previous == tag.cend() ? !value.isValid() : previous.value() == value) return;
+    const bool presenceChanged = present != value.isValid();
     tag[key] = value;
+    if (controller) invalidateTagPresence();
+    else if (presenceChanged) invalidateTagKey(key);
     emit gameplay_property_changed();
 }
 
@@ -4225,15 +4619,47 @@ QVariant Player::getTag(const QString &key, const QVariant &defaultValue) const 
     return tag.value(key, defaultValue);
 }
 
+void Player::invalidateTagPresence(bool controllersReplaced)
+{
+    g_tagPresenceGeneration.fetch_add(1, std::memory_order_relaxed);
+    // A bulk tag swap (including managed restore) can change the controller
+    // without going through setTag. Ordinary unrelated tags keep this index.
+    if (controllersReplaced) g_controllerTagGeneration.fetch_add(1, std::memory_order_relaxed);
+}
+
+quint64 Player::tagPrefixVersion(QChar initial)
+{
+    return g_tagPresenceGeneration.load(std::memory_order_relaxed)
+        + tagInitialBucket(initial).load(std::memory_order_relaxed);
+}
+
+quint64 Player::tagPresenceVersion(const QString &key)
+{
+    return g_tagPresenceGeneration.load(std::memory_order_relaxed)
+        + tagBucket(key).load(std::memory_order_relaxed);
+}
+
+bool Player::hasTagInRoom(const QString &key) const
+{
+    const auto seats = getSiblings(true);
+    return seats.isEmpty() ? getTag(key).isValid() : hasTagInSeats(seats, key);
+}
+
 void Player::removeTag(const QString &key) {
+    const bool controller = key == QLatin1String("Controller_Name");
     globalCardLifetimeManager().releaseVariantTag(this, key.toUtf8());
-    if (tag.remove(key)) emit gameplay_property_changed();
+    if (tag.remove(key)) {
+        if (controller) invalidateTagPresence();
+        else invalidateTagKey(key);
+        emit gameplay_property_changed();
+    }
 }
 
 void Player::clearTags() {
     globalCardLifetimeManager().releaseVariantTags(this);
     if (tag.isEmpty()) return;
     tag.clear();
+    invalidateTagPresence();
     emit gameplay_property_changed();
 }
 
@@ -4317,6 +4743,7 @@ QString Player::getHegemonyKingdom() const
 void Player::setHegemonyKingdom(const QString &kingdom)
 {
     tag["HegemonyKingdom"] = kingdom;
+    invalidateTagPresence(false);
 }
 
 QString Player::getSeemingKingdom() const

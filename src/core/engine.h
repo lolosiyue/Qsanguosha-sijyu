@@ -85,11 +85,44 @@ private:
 // The cache is local to its thread and lifetime and keyed by the server request revision.
 // TargetModSkillQueryScope replay bypasses it.
 class TargetModMemoScope final {
+    struct SeatKey {
+        enum Kind { Distance, AttackRange } kind;
+        const Player *from;
+        const Player *to;
+        bool fixed;
+        bool includeWeapon;
+
+        bool operator==(const SeatKey &other) const noexcept {
+            return kind == other.kind && from == other.from && to == other.to
+                && fixed == other.fixed && includeWeapon == other.includeWeapon;
+        }
+        friend size_t qHash(const SeatKey &key, size_t seed = 0) noexcept {
+            return qHashMulti(seed, int(key.kind), key.from, key.to, key.fixed, key.includeWeapon);
+        }
+    };
+
+    struct TargetKey {
+        TargetModSkill::ModType type;
+        const Player *from;
+        const Player *to;
+        const Card *card;
+        // A temporary card can be replaced at the very same address.
+        QString identity;
+
+        bool operator==(const TargetKey &other) const noexcept {
+            return type == other.type && from == other.from && to == other.to
+                && card == other.card && identity == other.identity;
+        }
+        friend size_t qHash(const TargetKey &key, size_t seed = 0) noexcept {
+            return qHashMulti(seed, int(key.type), key.from, key.to, key.card, key.identity);
+        }
+    };
+
 public:
     // Distance and attack-range answers kept between scopes of one owner while its
     // revision is unchanged. They are keyed by players only; card-keyed answers are not kept.
     struct Carry {
-        QHash<QString, int> values;
+        QHash<SeatKey, int> values;
         quint64 revision = 0;
     };
     TargetModMemoScope();
@@ -99,8 +132,8 @@ private:
     friend class Engine;
     Q_DISABLE_COPY(TargetModMemoScope)
     static TargetModMemoScope *active();
-    // Include the card string as well as its pointer so a deleted temporary card replaced at the same address cannot match.
-    QHash<QString, int> m_values;
+    QHash<SeatKey, int> m_seats;
+    QHash<TargetKey, int> m_targets;
     std::function<quint64()> m_revision;
     quint64 m_seenRevision = 0;
     Carry *m_carry = nullptr;
@@ -261,6 +294,9 @@ public:
     void addSkills(QList<const Skill *> all_skills);
 
     int getCardCount() const;
+    int getCardCountForMode(const QString &mode) const;
+    int physicalCatalogSize() const;
+    int firstInactivePhysicalCard(const QString &mode) const;
     const Card *getEngineCard(int cardId) const;
     // @todo: consider making this const Card *
     Card *getCard(int cardId, bool need_Q_ASSERT = true);
@@ -287,6 +323,7 @@ public:
     const ProhibitSkill *isProhibited(const Player *from, const Player *to, const Card *card, const QList<const Player *> &others = QList<const Player *>()) const;
     const ProhibitPindianSkill *isPindianProhibited(const Player *from, const Player *to) const;
     const CardLimitSkill *isCardLimited(const Player *player, const Card *card, Card::HandlingMethod method, bool isHandcard = false) const;
+    bool hasApplicableCardLimitSkills(const Player *player) const;
     int correctDistance(const Player *from, const Player *to, bool fixed = false) const;
     int correctMaxCards(const Player *target, bool fixed = false,
         MaxCardsType::MaxCardsCount type = MaxCardsType::Max) const;
@@ -383,6 +420,9 @@ private:
     QMap<QString, QString> m_roleByAbbreviation;
 
     QList<Card *> cards;
+    std::unique_ptr<QObject> m_repeatedCardPackages;
+    int m_originalCardCount = -1;
+    int m_repeatedSetSize = 0;
     QHash<QString, Scenario *> m_scenarios, m_miniScenes;
     Scenario *m_customScene;
     Scenario *m_testScene;

@@ -359,7 +359,10 @@ private:
     };
     QHash<const void *, QList<ScopeSite>> m_domainScopeSites;
     QHash<const void *, quint64> m_domainLuaPins;
-    QHash<const void *, QHash<quint64, quint64>> m_runtimeLuaPins;
+    // One key per runtime generation. A short callback can drop the last
+    // pin without allocating and destroying a nested hash every time.
+    QHash<QPair<const void *, quint64>, quint64> m_runtimeLuaPins;
+    void enterLuaPinLocked();
     QHash<const void *, QHash<const void *, quint64>> m_domainBaselines;
     struct RuntimeRegistration {
         const void *domain = nullptr;

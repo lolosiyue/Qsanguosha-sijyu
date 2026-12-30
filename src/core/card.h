@@ -143,6 +143,7 @@ public:
 
     void addChange(const Card *card);
     QStringList getSkillNames(bool removePrefix = true) const;
+    bool hasSkillName(const QString &name) const;
 
     virtual void setFlags(const QString &flag) const;
     inline virtual void setFlags(const QStringList &fs)

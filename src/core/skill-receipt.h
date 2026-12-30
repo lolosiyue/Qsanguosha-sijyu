@@ -2,8 +2,29 @@
 #define SKILL_RECEIPT_H
 
 #include "skill.h"
+#include <QPointer>
 
 namespace SkillReceipt {
+
+// A turn receipt can be projected into dynamic player properties many times
+// while the engine evaluates targets. Keep one stamp per independent projection.
+// Capture before the walk and publish only after completing it. Any property
+// writes during the walk force another pass on the next query.
+class TurnProjectionStamp
+{
+public:
+    TurnProjectionStamp() = default;
+    TurnProjectionStamp(const Room *room, qint64 turn, const QVariantList &receipts);
+    bool operator==(const TurnProjectionStamp &other) const;
+
+private:
+    QPointer<const QObject> room;
+    QList<ServerPlayer *> players;
+    QVariantList receipts;
+    qint64 turn = 0;
+    quint64 names = 0;
+    quint64 properties = 0;
+};
 
 // The two overloads keep the existing player property and player tag counters.
 int nextDispatch(Room *room, ServerPlayer *recipient, const QString &name);

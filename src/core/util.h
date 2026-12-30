@@ -10,12 +10,19 @@ class QVariant;
 class DummyCard;
 class Card;
 
+// Keep the exact bounded draws (including the final bound of one) even
+// when the caller has established that the permutation is unobservable.
+template<typename Swap>
+void qsanShufflePositions(int count, Swap swap)
+{
+    for (int index = 0; index < count; ++index)
+        swap(index, qsanRandomBounded(count - index) + index);
+}
+
 template<typename T>
 void qsanShuffle(QList<T> &list)
 {
-    const int count = list.length();
-    for (int index = 0; index < count; ++index)
-        list.swapItemsAt(index, qsanRandomBounded(count - index) + index);
+    qsanShufflePositions(list.length(), [&](int i, int j) { list.swapItemsAt(i, j); });
 }
 
 // lua interpreter related

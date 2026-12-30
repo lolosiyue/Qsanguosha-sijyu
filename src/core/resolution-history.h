@@ -103,12 +103,17 @@ public:
     qint64 beginEvent(const QString &kind, const QVariantMap &data = {}, bool activate = true);
     void finishEvent(qint64 id, const QString &outcome = QStringLiteral("completed"));
     void updateEvent(qint64 id, const QVariantMap &data);
-    qint64 appendFact(qint64 eventId, const QString &kind, const QVariantMap &data);
+    // A typed target list can be shared across repeated confirmations. It
+    // is recorded as the same ordered QVariantList as a generic payload.
+    qint64 appendFact(qint64 eventId, const QString &kind, const QVariantMap &data,
+                      const QStringList *targets = nullptr);
 
     qint64 beginRound(const QVariantMap &data = {});
     void endRound(const QString &outcome = QStringLiteral("completed"));
 
     qint64 currentEventId() const;
+    // Nearest enclosing event of this kind, including the current event.
+    qint64 currentEventIdOfKind(const QString &kind) const;
     QVariantMap event(qint64 id) const;
     QVariantMap findParent(qint64 id, const QString &kind,
                            bool includeSelf = false) const;

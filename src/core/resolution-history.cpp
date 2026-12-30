@@ -29,6 +29,7 @@
 #include <cstring>
 #include <iterator>
 #include <memory>
+#include <type_traits>
 
 namespace {
 
@@ -590,10 +591,35 @@ struct Index {
     EventPositions byId;
     QHash<QString, QVector<qsizetype>> byKind;
     QHash<qint64, QVector<qsizetype>> byRound, byTurn, byPhase, byEvent;
+    QHash<QString, QVector<qsizetype>> movesFrom, movesTo;
+    bool completeMoveEndpoints = true;
+
+    void indexMove(const QVariantMap &data, qsizetype position) {
+        if (!completeMoveEndpoints) return;
+        const auto from = data.constFind(QStringLiteral("from"));
+        const auto to = data.constFind(QStringLiteral("to"));
+        const auto attribution = data.constFind(QStringLiteral("attribution_complete"));
+        // A nonmatching row can still invalidate attribution. Also preserve
+        // QVariant equality for non-string fields from imported journals.
+        if ((attribution != data.cend() && !attribution->toBool())
+            || (from != data.cend() && from->userType() != QMetaType::QString)
+            || (to != data.cend() && to->userType() != QMetaType::QString)) {
+            completeMoveEndpoints = false;
+            movesFrom.clear();
+            movesTo.clear();
+            return;
+        }
+        if (from != data.cend()) movesFrom[from->toString()].append(position);
+        if (to != data.cend()) movesTo[to->toString()].append(position);
+    }
+
     template<typename T> void add(const T &record, qsizetype position, qint64 eventId = 0) {
         if (eventId) byEvent[eventId].append(position);
         else byId.append(record.id);
         byKind[record.kindName()].append(position);
+        if constexpr (std::is_same_v<T, FactRecord>) {
+            if (record.kindName() == QLatin1String("move")) indexMove(record.data, position);
+        }
         // An opening broadcast precedes all three scopes. Queries for a
         // zero scope still match the stored row, using another index or the
         // journal directly instead of retaining three copies of every offset.
@@ -862,6 +888,32 @@ struct ResolutionHistoryService::Data : public QSharedData {
     QSharedPointer<Journal> journal = QSharedPointer<Journal>::create();
     Index events, facts;
     PayloadCache payloadCache;
+    QStringList lastTargetNames;
+    QVariantList lastTargets;
+
+    const QVariantList &targetValues(const QStringList &names) {
+        if (lastTargetNames.size() != names.size() || lastTargetNames.constData() != names.constData()) {
+            QVariantList values;
+            values.reserve(names.size());
+            for (const QString &name : names) values.append(name);
+            lastTargetNames = names;
+            lastTargets.swap(values);
+        }
+        return lastTargets;
+    }
+
+    const EventRecord *findParent(qint64 id, const QString &kind, bool includeSelf) const {
+        while (id) {
+            const auto position = events.byId.position(id);
+            if (position < 0) return nullptr;
+            const EventRecord &record = journal->events.at(position);
+            if (includeSelf && record.kindName() == kind) return &record;
+            includeSelf = true;
+            id = record.parentId;
+        }
+        return nullptr;
+    }
+
     Data() = default;
     // A detached service starts with an empty cache; journal values still share
     // their immutable backing maps through the existing persistent pages.
@@ -1467,7 +1519,8 @@ void ResolutionHistoryService::updateEvent(qint64 id, const QVariantMap &data)
     d->journal->events.set(position, record);
 }
 
-qint64 ResolutionHistoryService::appendFact(qint64 eventId, const QString &kind, const QVariantMap &data)
+qint64 ResolutionHistoryService::appendFact(qint64 eventId, const QString &kind, const QVariantMap &data,
+                                             const QStringList *targets)
 {
     d.detach();
     Journal &j = *d->journal;
@@ -1489,6 +1542,9 @@ qint64 ResolutionHistoryService::appendFact(qint64 eventId, const QString &kind,
     fact.turnId = scope.turnId;
     fact.phaseId = scope.phaseId;
     fact.data = kind == QLatin1String("skill_invoked") ? d->payloadCache.intern(clean) : clean;
+    // The supplied names are strings by construction. The untyped payload
+    // still goes through the full validator, including legacy target lists.
+    if (targets) fact.data.insert(QStringLiteral("targets"), d->targetValues(*targets));
     d->facts.add(fact, j.facts.size(), fact.eventId);
     j.facts.append(fact);
     return fact.id;
@@ -1548,19 +1604,16 @@ QVariantMap ResolutionHistoryService::event(qint64 id) const
     return position < 0 ? QVariantMap() : eventMap(d->journal->events.at(position));
 }
 
+qint64 ResolutionHistoryService::currentEventIdOfKind(const QString &kind) const
+{
+    const auto *record = d->findParent(currentEventId(), kind, true);
+    return record ? record->id : 0;
+}
+
 QVariantMap ResolutionHistoryService::findParent(qint64 id, const QString &kind, bool includeSelf) const
 {
-    qint64 current = id;
-    bool first = true;
-    while (current) {
-        const auto position = d->events.byId.position(current);
-        if (position < 0) return {};
-        const EventRecord &record = d->journal->events.at(position);
-        if ((!first || includeSelf) && record.kindName() == kind) return eventMap(record);
-        first = false;
-        current = record.parentId;
-    }
-    return {};
+    const auto *record = d->findParent(id, kind, includeSelf);
+    return record ? eventMap(*record) : QVariantMap();
 }
 
 namespace {
@@ -1601,7 +1654,7 @@ static bool parseQuery(const QVariantMap &filter, qint64 maximum, bool facts, Qu
     return true;
 }
 
-static const QVector<qsizetype> *queryCandidates(const Index &index, const QVariantMap &filter)
+static const QVector<qsizetype> *queryCandidates(const Index &index, const QVariantMap &filter, bool facts)
 {
     static const QVector<qsizetype> empty;
     const QVector<qsizetype> *best = nullptr;
@@ -1609,8 +1662,19 @@ static const QVector<qsizetype> *queryCandidates(const Index &index, const QVari
         if (!best || candidate->size() < best->size()) best = candidate;
     };
     if (filter.contains(QStringLiteral("kind"))) {
-        auto it = index.byKind.constFind(filter.value(QStringLiteral("kind")).toString());
+        const QString kind = filter.value(QStringLiteral("kind")).toString();
+        const auto it = index.byKind.constFind(kind);
         consider(it == index.byKind.cend() ? &empty : &it.value());
+        if (facts && index.completeMoveEndpoints && kind == QLatin1String("move")) {
+            const auto considerEndpoint = [&](const QString &field, const auto &positions) {
+                const auto value = filter.constFind(field);
+                if (value == filter.cend()) return;
+                const auto rows = positions.constFind(value->toString());
+                consider(rows == positions.cend() ? &empty : &rows.value());
+            };
+            considerEndpoint(QStringLiteral("from"), index.movesFrom);
+            considerEndpoint(QStringLiteral("to"), index.movesTo);
+        }
     }
     const std::array<std::pair<QString, const QHash<qint64, QVector<qsizetype>> *>, 4> scopes = {{
         {QStringLiteral("round_id"), &index.byRound}, {QStringLiteral("turn_id"), &index.byTurn},
@@ -1649,7 +1713,7 @@ static QVariantMap runQuery(const Records<T> &records, const Index &index,
     const QString cursorKey = facts ? QStringLiteral("sequence") : QStringLiteral("id");
     if (!parseQuery(filter, maximum, facts, &query))
         return queryResult(alias, {}, query, false, false, false, false, cursorKey);
-    const auto *candidates = queryCandidates(index, filter);
+    const auto *candidates = queryCandidates(index, filter, facts);
     const qsizetype size = candidates ? candidates->size() : records.size();
     // Index lists are append ordered. Seek directly past the cursor so paging
     // never repeatedly walks all previous records in the selected scope.
@@ -1669,15 +1733,18 @@ static QVariantMap runQuery(const Records<T> &records, const Index &index,
             || !matchScope(filter, QStringLiteral("round_id"), record.roundId)
             || !matchScope(filter, QStringLiteral("turn_id"), record.turnId)
             || !matchScope(filter, QStringLiteral("phase_id"), record.phaseId)) continue;
-        const QVariantMap mapped = mapper(record);
-        if (!matchScope(filter, QStringLiteral("event_id"), mapped.value(QStringLiteral("event_id")).toLongLong())) continue;
+        // parseQuery admits event_id only for facts. Delay map construction
+        // and decimal conversion until the row actually belongs to this page.
+        if constexpr (std::is_same_v<T, FactRecord>) {
+            if (!matchScope(filter, QStringLiteral("event_id"), record.eventId)) continue;
+        }
         // Unknown source attribution cannot become a proof of absence merely
         // because the caller requested a specific owner or skill.
         if (record.data.contains(QStringLiteral("attribution_complete"))
             && !record.data.value(QStringLiteral("attribution_complete")).toBool()) attributionComplete = false;
         if (!matchAttribution(filter, record.data)) continue;
         if (result.size() >= query.limit) { more = true; break; }
-        result.append(mapped);
+        result.append(mapper(record));
     }
     return queryResult(alias, result, query, more, complete, attributionComplete, true, cursorKey);
 }
@@ -1733,6 +1800,8 @@ bool ResolutionHistoryService::restore(const ResolutionHistorySnapshot &snapshot
     d->journal = QSharedPointer<Journal>::create(*snapshot.d->journal);
     d->rebuild();
     d->payloadCache.clear();
+    d->lastTargetNames.clear();
+    d->lastTargets.clear();
     return true;
 }
 

@@ -25,7 +25,9 @@ private:
 #include "target-tip.h"
 #include "structs.h"
 #include "scenario.h"
+#include <QMutex>
 #include <memory>
+#include <optional>
 
 #include <atomic>
 
@@ -164,11 +166,12 @@ public:
     // "{card_id}" in <name> is replaced per query; the atom fails while it is null.
     bool setAtoms(const QStringList &atoms);
     bool isEmpty() const { return m_atoms.isEmpty(); }
+    bool dependsOnlyOnSource() const { return m_sourceOnly; }
     bool mayApply(const Player *primary, const Player *secondary, const Card *card) const;
 
 private:
     enum Kind { Mark, Flag, Pile, OwnsSkill, Tag, Property, Trick, MarkPrefix, MarkSuffix,
-                CardSkill, CardFlag, CardTip };
+                CardSkill, CardFlag, CardTip, OwnsAnySkill };
     enum Scope { ScopePrimary, ScopeSecondary, ScopeAny };
     enum Slot { SlotNone, SlotPrimary, SlotSecondary, SlotCardId };
     struct Atom {
@@ -178,9 +181,11 @@ private:
         QString name; // Text before the slot, or the whole name without one.
         QString tail; // Text after the slot.
         QByteArray property;
+        QSet<QString> skillNames;
     };
     static bool playerHolds(const Atom &atom, const Player *player, const QString &name);
     QList<Atom> m_atoms;
+    bool m_sourceOnly = false;
 };
 
 struct ProhibitSkillContext {
@@ -249,7 +254,7 @@ public:
 
     explicit Skill(const QString &name, Frequency frequent = NotFrequent);
     ~Skill() override;
-    // Bumped whenever any skill is destroyed or renamed, before other observers run.
+    // Also invalidates target-rule selections when a gate or selector changes.
     static quint64 definitionMutationSerial();
     bool isLordSkill() const;
     bool isAttachedLordSkill() const;
@@ -341,7 +346,9 @@ private:
 
     TargetTipRules m_targetTipRules;
     bool lord_skill;
-    QStringList sources;
+    mutable QMutex m_mediaSourceMutex;
+    mutable std::optional<QString> m_pendingMediaSourceName;
+    mutable QStringList sources;
     QStringList m_families;
     mutable QHash<QString, QStringList> skinSourceHash;
     int m_instanceId;
@@ -418,6 +425,11 @@ public:
     // target rules; no suit/number inheritance, equipment cost or selection side effect.
     // Implementations must have contract tests before returning true.
     virtual bool hasIndependentAIConversion() const { return false; }
+    // A skill may collapse all legal material choices to one exact ordered
+    // selection. Returning true promises that empty/alternate UI spellings are
+    // equivalent to this selection for every declaration, product and target.
+    // The engine still checks material visibility, availability and legality.
+    virtual bool canonicalCardSelection(const ActiveSkillRequest &, QList<int> &) const { return false; }
     virtual bool willThrowSelectedCards() const;
     virtual bool cost(Room *room, SkillContext &context, const ActiveSkillRequest &request) const;
     virtual bool pay(Room *room, SkillContext &context, const ActiveSkillRequest &request) const;
@@ -715,12 +727,30 @@ public:
     {
         return !m_defaultCollector.load(std::memory_order_relaxed);
     }
-    virtual bool recordEvent(TriggerEvent, Room *, ServerPlayer *, QVariant &) const { return false; }
+    virtual bool recordEvent(TriggerEvent, Room *, ServerPlayer *, QVariant &) const
+    {
+        m_defaultEventRecord.store(true, std::memory_order_relaxed);
+        return false;
+    }
+    // Like the default collector, these flags describe the implementation,
+    // never the result of a skill callback or a particular player's state.
+    bool usesDefaultEventRecord() const { return m_defaultEventRecord.load(std::memory_order_relaxed); }
+    bool usesDefaultRecord() const { return m_defaultRecord.load(std::memory_order_relaxed); }
+    bool usesDefaultTriggerList() const { return m_defaultTriggerList.load(std::memory_order_relaxed); }
     virtual bool usesEventPriority() const { return false; }
     // A global skill whose record reads only the event, not its holder, records
     // once per dispatch instead of once per holder instance.
     bool recordsOncePerEvent() const { return m_recordOnce; }
     void setRecordOnce(bool once) { m_recordOnce = once; }
+    // Per-instance record() is a no-op unless the event target is its owner.
+    // This declaration never restricts recordEvent() or triggerable().
+    bool recordsAtOwnerSeat() const { return m_recordAtOwnerSeat; }
+    // Opt-in for recordEvent() implementations that consume the record pass
+    // without doing anything when the notified seat lacks this definition.
+    bool eventRecordRequiresOwner(TriggerEvent event) const {
+        return m_eventRecordRequiresOwner
+            && (m_ownerRecordTiming == NonTrigger || m_ownerRecordTiming == event);
+    }
     // A holder-registered skill whose contexts resolve as rule timing, as a global
     // rule does: no trigger order choice and, if hidden or sourceless, no skill observer events.
     bool resolvesAsRule() const { return m_ruleResolution; }
@@ -771,10 +801,18 @@ public:
 protected:
     int m_baseAmount;
     bool m_recordOnce = false;
+    bool m_recordAtOwnerSeat = false;
+    bool m_eventRecordRequiresOwner = false;
+    // NonTrigger covers every subscribed event. A named timing leaves the
+    // other events' ordinary per-instance passes and charges intact.
+    TriggerEvent m_ownerRecordTiming = NonTrigger;
     bool m_ruleResolution = false;
 
 private:
     mutable std::atomic<bool> m_defaultCollector{false};
+    mutable std::atomic<bool> m_defaultEventRecord{false};
+    mutable std::atomic<bool> m_defaultRecord{false};
+    mutable std::atomic<bool> m_defaultTriggerList{false};
 };
 
 class RetrialSkill : public TriggerSkill
@@ -826,7 +864,7 @@ public:
     bool isProhibited(const Player *, const Player *, const Card *,
                       const QList<const Player *> & = QList<const Player *>()) const final override;
     CorrectSkillHolderSelector getHolderSelector() const { return m_holderSelector; }
-    void setHolderSelector(CorrectSkillHolderSelector selector) { m_holderSelector = selector; }
+    void setHolderSelector(CorrectSkillHolderSelector selector);
     // System only: primary = from, secondary = to.
     const CorrectSkillGate &getGate() const { return m_gate; }
     bool setGate(const QStringList &atoms) { return m_gate.setAtoms(atoms); }
@@ -878,7 +916,7 @@ public:
     int getBaseAmount() const override { return m_baseAmount; }
     void setBaseAmount(int amount) { m_baseAmount = amount; }
     CorrectSkillHolderSelector getHolderSelector() const { return m_holderSelector; }
-    void setHolderSelector(CorrectSkillHolderSelector selector) { m_holderSelector = selector; }
+    void setHolderSelector(CorrectSkillHolderSelector selector);
     const CorrectSkillGate &getGate() const { return m_gate; }
     bool setGate(const QStringList &atoms) { return m_gate.setAtoms(atoms); }
 
@@ -914,7 +952,7 @@ public:
     int getBaseAmount() const override { return m_baseAmount; }
     void setBaseAmount(int amount) { m_baseAmount = amount; }
     CorrectSkillHolderSelector getHolderSelector() const { return m_holderSelector; }
-    void setHolderSelector(CorrectSkillHolderSelector selector) { m_holderSelector = selector; }
+    void setHolderSelector(CorrectSkillHolderSelector selector);
     const CorrectSkillGate &getGate() const { return m_gate; }
     bool setGate(const QStringList &atoms) { return m_gate.setAtoms(atoms); }
 
@@ -960,7 +998,7 @@ public:
     int getBaseAmount() const override { return m_baseAmount; }
     void setBaseAmount(int amount) { m_baseAmount = amount; }
     CorrectSkillHolderSelector getHolderSelector() const { return m_holderSelector; }
-    void setHolderSelector(CorrectSkillHolderSelector selector) { m_holderSelector = selector; }
+    void setHolderSelector(CorrectSkillHolderSelector selector);
     const CorrectSkillGate &getGate() const { return m_gate; }
     bool setGate(const QStringList &atoms) { return m_gate.setAtoms(atoms); }
 
@@ -1028,7 +1066,7 @@ public:
     int getBaseAmount() const override { return m_baseAmount; }
     void setBaseAmount(int amount) { m_baseAmount = amount; }
     CorrectSkillHolderSelector getHolderSelector() const { return m_holderSelector; }
-    void setHolderSelector(CorrectSkillHolderSelector selector) { m_holderSelector = selector; }
+    void setHolderSelector(CorrectSkillHolderSelector selector);
     const CorrectSkillGate &getGate() const { return m_gate; }
     bool setGate(const QStringList &atoms) { return m_gate.setAtoms(atoms); }
 

@@ -2,6 +2,21 @@
 #include "room.h"
 
 namespace SkillReceipt {
+
+TurnProjectionStamp::TurnProjectionStamp(const Room *room, qint64 turn, const QVariantList &receipts)
+    : room(room), players(room->getPlayers()), receipts(receipts), turn(turn),
+      names(Player::objectNameGeneration()), properties(Player::dynamicPropertyGeneration())
+{
+}
+
+bool TurnProjectionStamp::operator==(const TurnProjectionStamp &other) const
+{
+    return room && room == other.room && turn == other.turn
+        && names == other.names && properties == other.properties
+        && players.isSharedWith(other.players) && players.size() == other.players.size()
+        && receipts.isSharedWith(other.receipts) && receipts.size() == other.receipts.size();
+}
+
 namespace {
 
 QByteArray playerProperty(const QString &name)

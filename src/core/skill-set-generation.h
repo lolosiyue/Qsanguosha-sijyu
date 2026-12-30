@@ -7,6 +7,8 @@
 
 #include <QAtomicInteger>
 
+class Player;
+
 namespace SkillSet {
 
 inline QAtomicInteger<quint64> &generationCounter()
@@ -24,9 +26,30 @@ inline quint64 generation()
 #endif
 }
 
-inline void bump()
+// A reader may catch up a single changed holder without rescanning every
+// player's instance map. A change on another thread, a bulk restore or a
+// skipped generation always requires a full refresh. No player is dereferenced
+// through this hint.
+struct HolderChange {
+    quint64 first = 0;
+    quint64 last = 0;
+    const Player *holder = nullptr;
+};
+
+inline HolderChange &lastHolderChange()
 {
-    generationCounter().fetchAndAddRelaxed(1);
+    static thread_local HolderChange hint;
+    return hint;
+}
+
+inline void bump(const Player *holder = nullptr)
+{
+    const quint64 previous = generationCounter().fetchAndAddRelaxed(1);
+    auto &hint = lastHolderChange();
+    if (hint.last != previous || hint.holder != holder || !holder)
+        hint.first = previous;
+    hint.last = previous + 1;
+    hint.holder = holder;
 }
 
 }

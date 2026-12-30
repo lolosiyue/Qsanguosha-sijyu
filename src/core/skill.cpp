@@ -15,6 +15,7 @@
 #include "exppattern.h"
 #include "standard.h"
 #include "skill-instance-utils.h"
+#include "skill-owner-index.h"
 #include "hegemony-mode.h"
 #include <src/util/ThreadSafeHelper.h>
 #include <algorithm>
@@ -66,8 +67,8 @@ Skill::Skill(const QString &name, Frequency frequency)
     // The first connection, so it runs before any observer added after construction.
     connect(this, &QObject::objectNameChanged, this, [] { ++g_definitionMutationSerial; },
             Qt::DirectConnection);
-	if(!name.startsWith("#"))
-		initMediaSource();
+    if (!name.startsWith(QLatin1Char('#')))
+        m_pendingMediaSourceName = copy;
 }
 
 // Runs before ~QObject clears QPointers and emits destroyed().
@@ -329,7 +330,7 @@ QString Skill::getOracleText(const Player *target) const
 
 bool Skill::isVisible() const
 {
-    return !(objectName().startsWith("#")||inherits("SPConvertSkill"));
+    return !objectName().startsWith(QLatin1Char('#')) && !inherits("SPConvertSkill");
 }
 
 bool Skill::isVisibleForPlayer(const Player *player) const
@@ -344,33 +345,35 @@ int Skill::getEffectIndex(const ServerPlayer *, const Card *) const
     return -1;
 }
 
-void Skill::initMediaSource()
+static QStringList loadSkillMediaSources(const QString &skillName)
 {
     QSanStartupTiming startupMedia("skill.media_sources", QString(), true);
-    sources.clear();
-
-    for (int i = 1;; i++) {
-        QString effect_file = QSanRuntimePaths::assetPath(QString("audio/skill/%1%2.ogg").arg(objectName()).arg(i));
-        if (QFile::exists(effect_file)) sources << effect_file;
-        else break;
+    QStringList sources;
+    for (int i = 1; ; ++i) {
+        const QString path = QSanRuntimePaths::assetPath(QStringLiteral("audio/skill/%1%2.ogg").arg(skillName).arg(i));
+        if (!QFile::exists(path))
+            break;
+        sources.append(path);
     }
 
     if (sources.isEmpty()) {
-        QString effect_file = QSanRuntimePaths::assetPath(QString("audio/skill/%1.ogg").arg(objectName()));
-        if (QFile::exists(effect_file)) sources << effect_file;/*
-		else if(objectName().contains("_")){
-			QString Name2 = objectName().split("_").last();
-			for (int i = 1;; i++) {
-				QString effect_file = QString("audio/skill/%1%2.ogg").arg(Name2).arg(i);
-				if (QFile::exists(effect_file)) sources << effect_file;
-				else break;
-			}
-		}*/
+        const QString path = QSanRuntimePaths::assetPath(QStringLiteral("audio/skill/%1.ogg").arg(skillName));
+        if (QFile::exists(path))
+            sources.append(path);
     }
+    return sources;
+}
+
+void Skill::initMediaSource()
+{
+    QMutexLocker locker(&m_mediaSourceMutex);
+    sources = loadSkillMediaSources(objectName());
+    m_pendingMediaSourceName.reset();
 }
 
 void Skill::playAudioEffect(int index, bool superpose) const
 {
+    const QStringList sources = getSources();
     if (sources.length()>0) {
         if (index == -1)
             index = qsanRandomBounded(sources.length());
@@ -420,7 +423,7 @@ QString Skill::getWakedSkills() const
 QStringList Skill::getSources(const QString &general, const int skinId) const
 {
     if (skinId == 0)
-        return sources;
+        return getSources();
 
     const QString key = QString("%1_%2")
             .arg(QString::number(skinId))
@@ -446,11 +449,16 @@ QStringList Skill::getSources(const QString &general, const int skinId) const
             skinSourceHash[key] << effectFile;
     }
 
-    return skinSourceHash[key].isEmpty() ? sources : skinSourceHash[key];
+    return skinSourceHash[key].isEmpty() ? getSources() : skinSourceHash[key];
 }
 
 QStringList Skill::getSources() const
 {
+    QMutexLocker locker(&m_mediaSourceMutex);
+    if (m_pendingMediaSourceName) {
+        sources = loadSkillMediaSources(*m_pendingMediaSourceName);
+        m_pendingMediaSourceName.reset();
+    }
     return sources;
 }
 
@@ -1239,11 +1247,13 @@ TriggerSkillV2::TriggerSkillV2(const QString &name)
 
 TriggerList TriggerSkillV2::triggerable(TriggerEvent, Room*, ServerPlayer*, QVariant&) const
 {
+    m_defaultTriggerList.store(true, std::memory_order_relaxed);
     return TriggerList();
 }
 
 void TriggerSkillV2::record(TriggerEvent, Room *, ServerPlayer *, SkillContext &) const
 {
+    m_defaultRecord.store(true, std::memory_order_relaxed);
 }
 
 bool TriggerSkillV2::prepareSource(Room *room, SkillContext &ctx) const
@@ -1509,6 +1519,13 @@ ProhibitSkillV2::ProhibitSkillV2(const QString &name)
 {
 }
 
+void ProhibitSkillV2::setHolderSelector(CorrectSkillHolderSelector selector)
+{
+    if (m_holderSelector == selector) return;
+    m_holderSelector = selector;
+    ++g_definitionMutationSerial;
+}
+
 bool ProhibitSkillV2::isProhibited(const Player *, const Player *, const Card *,
                                  const QList<const Player *> &) const
 {
@@ -1571,10 +1588,30 @@ bool CorrectSkillGate::setAtoms(const QStringList &atoms)
             atom.name = atom.name.left(open);
             if (atom.tail.contains('{') || atom.kind == Property) return false;
         }
+        // A run of literal skill names tests the same player's ownership. Group
+        // only adjacent alternatives so the other live gates keep their order.
+        if (atom.kind == OwnsSkill && atom.slot == SlotNone && atom.scope != ScopeAny
+            && SkillInstanceUtils::baseName(atom.name) == atom.name) {
+            if (!parsed.isEmpty() && parsed.constLast().kind == OwnsAnySkill
+                && parsed.constLast().scope == atom.scope) {
+                parsed.last().skillNames.insert(atom.name);
+                continue;
+            }
+            atom.kind = OwnsAnySkill;
+            atom.skillNames.insert(atom.name);
+        }
         atom.property = atom.name.toUtf8();
         parsed << atom;
     }
     m_atoms = parsed;
+    // Only literal source conditions whose changes are tracked by the engine
+    // can rule out a skill for all targets of the same player.
+    m_sourceOnly = !parsed.isEmpty() && std::all_of(parsed.cbegin(), parsed.cend(), [](const Atom &atom) {
+        return atom.scope == ScopePrimary && atom.slot == SlotNone
+            && (atom.kind == Mark || atom.kind == MarkPrefix || atom.kind == MarkSuffix
+                || atom.kind == Flag || atom.kind == OwnsSkill || atom.kind == OwnsAnySkill);
+    });
+    ++g_definitionMutationSerial;
     return true;
 }
 
@@ -1586,16 +1623,12 @@ bool CorrectSkillGate::playerHolds(const Atom &atom, const Player *player, const
     case Pile: return !player->getPile(name).isEmpty();
     // Ownership without validity: hasSkill() implies it and stays out of InvaliditySkill callbacks.
     case OwnsSkill: return player->ownsSkill(name);
+    case OwnsAnySkill: return player->ownsAnySkillNamed(atom.skillNames);
     case Tag: return player->getTag(name).isValid();
     case Property: return player->property(atom.property.constData()).toBool();
     case Trick: return player->containsTrick(name);
-    case MarkPrefix:
-    case MarkSuffix:
-        for (const QString &mark : player->getMarkNames()) {
-            if ((atom.kind == MarkPrefix ? mark.startsWith(name) : mark.endsWith(name))
-                && player->getMark(mark) != 0) return true;
-        }
-        return false;
+    case MarkPrefix: return player->hasMarkWithPrefix(name);
+    case MarkSuffix: return player->hasMarkWithSuffix(name);
     default: return false;
     }
 }
@@ -1614,15 +1647,29 @@ bool CorrectSkillGate::mayApply(const Player *primary, const Player *secondary, 
         }
         const QString &name = atom.slot == SlotNone ? atom.name : expanded;
         switch (atom.kind) {
-        case CardSkill: if (card && card->getSkillNames().contains(name)) return true; break;
+        case CardSkill: if (card && card->hasSkillName(name)) return true; break;
         case CardFlag: if (card && card->hasFlag(name)) return true; break;
         case CardTip: if (card && card->hasTip(name)) return true; break;
         default:
             if (atom.scope == ScopeAny) {
                 const Player *anchor = primary ? primary : secondary;
                 if (!anchor) break;
-                QList<const Player *> seats = anchor->getSiblings(true);
-                if (seats.isEmpty()) seats << anchor; // Unparented: getSiblings() omits self.
+                if (atom.kind == Tag && atom.slot == SlotNone) {
+                    if (anchor->hasTagInRoom(name)) return true;
+                    break;
+                }
+                const auto seats = anchor->getSiblings(true);
+                if (seats.isEmpty()) {
+                    if (playerHolds(atom, anchor, name)) return true;
+                    break;
+                }
+                // A leading '#' belongs to a hidden skill. Qualified names
+                // still need ownsSkill's exact instance check on each seat.
+                if (atom.kind == OwnsSkill && !name.isEmpty() && name.indexOf(QLatin1Char('#'), 1) < 0) {
+                    const auto index = SkillOwnerIndex::forPlayers(anchor->parent(), seats);
+                    if (index.byName.contains(name)) return true;
+                    break;
+                }
                 for (const Player *player : seats)
                     if (playerHolds(atom, player, name)) return true;
             } else {
@@ -1638,6 +1685,13 @@ DistanceSkillV2::DistanceSkillV2(const QString &name)
     : DistanceSkill(name), m_baseAmount(1), m_holderSelector(CorrectSkill_Primary),
       m_reveal(new ShowDistanceSkill(objectName()))
 {
+}
+
+void DistanceSkillV2::setHolderSelector(CorrectSkillHolderSelector selector)
+{
+    if (m_holderSelector == selector) return;
+    m_holderSelector = selector;
+    ++g_definitionMutationSerial;
 }
 
 ShowDistanceSkill::ShowDistanceSkill(const QString &name) : ViewAsSkillV2(name)
@@ -1718,6 +1772,13 @@ MaxCardsSkillV2::MaxCardsSkillV2(const QString &name)
 {
 }
 
+void MaxCardsSkillV2::setHolderSelector(CorrectSkillHolderSelector selector)
+{
+    if (m_holderSelector == selector) return;
+    m_holderSelector = selector;
+    ++g_definitionMutationSerial;
+}
+
 CorrectSkillResult MaxCardsSkillV2::getCorrection(const CorrectSkillContext &context) const
 {
     return CorrectSkillResult::useAmount(context.currentAmount);
@@ -1763,6 +1824,13 @@ TargetModSkillV2::TargetModSkillV2(const QString &name, const QString &matchPatt
     : TargetModSkill(name), m_baseAmount(1), m_holderSelector(CorrectSkill_Primary)
 {
     pattern = matchPattern;
+}
+
+void TargetModSkillV2::setHolderSelector(CorrectSkillHolderSelector selector)
+{
+    if (m_holderSelector == selector) return;
+    m_holderSelector = selector;
+    ++g_definitionMutationSerial;
 }
 
 CorrectSkillResult TargetModSkillV2::getCorrection(const CorrectSkillContext &context) const
@@ -1819,6 +1887,13 @@ int AttackRangeSkill::getFixed(const Player *, bool) const
 AttackRangeSkillV2::AttackRangeSkillV2(const QString &name)
     : AttackRangeSkill(name), m_baseAmount(1), m_holderSelector(CorrectSkill_Primary)
 {
+}
+
+void AttackRangeSkillV2::setHolderSelector(CorrectSkillHolderSelector selector)
+{
+    if (m_holderSelector == selector) return;
+    m_holderSelector = selector;
+    ++g_definitionMutationSerial;
 }
 
 CorrectSkillResult AttackRangeSkillV2::getCorrection(const CorrectSkillContext &context) const

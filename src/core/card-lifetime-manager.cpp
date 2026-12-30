@@ -247,31 +247,23 @@ void CardLifetimeManager::notifyDestroyedCard(Card *card)
 
 CardLifetimeManager *CardLifetimeManager::enterLuaPinForCurrentThread()
 {
-    QList<CardLifetimeManager *> snapshot;
-    {
+    const auto snapshot = [] {
         QMutexLocker lock(&associationMutex);
-        snapshot = managers.values();
-    }
+        return managers;
+    }();
     for (CardLifetimeManager *manager : snapshot) {
         if (!manager)
             continue;
-        bool matches = false;
-        {
-            std::lock_guard<ProfiledMutex> lock(manager->m_mutex);
-            for (const RuntimeRegistration &registration : std::as_const(
-                     manager->m_runtimeRegistrations)) {
-                if (registration.domain == currentDomain
-                    && registration.identity == currentRuntimeIdentity
-                    && registration.generation == currentRuntimeGeneration
-                    && registration.state == currentRuntimeState) {
-                    matches = true;
-                    break;
-                }
+        std::lock_guard<ProfiledMutex> lock(manager->m_mutex);
+        for (const RuntimeRegistration &registration : std::as_const(manager->m_runtimeRegistrations)) {
+            if (registration.domain == currentDomain
+                && registration.identity == currentRuntimeIdentity
+                && registration.generation == currentRuntimeGeneration
+                && registration.state == currentRuntimeState) {
+                // Pin the exact registration before releasing its lock.
+                manager->enterLuaPinLocked();
+                return manager;
             }
-        }
-        if (matches) {
-            manager->enterLuaPin();
-            return manager;
         }
     }
     return nullptr;
@@ -1976,12 +1968,7 @@ void CardLifetimeManager::unregisterRuntimeDomain(const void *domain, const void
         if (it->domain == domain && it->identity == identity
             && it->generation == generation && it->state == state) {
             m_runtimeRegistrations.erase(it);
-            auto runtimePins = m_runtimeLuaPins.find(identity);
-            if (runtimePins != m_runtimeLuaPins.end()) {
-                runtimePins->remove(generation);
-                if (runtimePins->isEmpty())
-                    m_runtimeLuaPins.erase(runtimePins);
-            }
+            m_runtimeLuaPins.remove({identity, generation});
             return;
         }
     }
@@ -2030,7 +2017,7 @@ CardLifetimeGauge CardLifetimeManager::gaugeForRuntime(const void *domain,
         if (sourceInRuntime || targetInRuntime)
             ++result.sidecar_edges;
     }
-    result.lua_pins = m_runtimeLuaPins.value(identity).value(generation, 0);
+    result.lua_pins = m_runtimeLuaPins.value({identity, generation}, 0);
     return result;
 }
 
@@ -2275,11 +2262,16 @@ QStringList CardLifetimeManager::describeDomainScopeHolders(const void *domain) 
 void CardLifetimeManager::enterLuaPin()
 {
     std::lock_guard<ProfiledMutex> lock(m_mutex);
+    enterLuaPinLocked();
+}
+
+void CardLifetimeManager::enterLuaPinLocked()
+{
     ++m_luaPins;
     ++m_gauge.lua_pins;
     ++m_domainLuaPins[currentDomain];
     if (currentRuntimeIdentity && currentRuntimeGeneration != 0)
-        ++m_runtimeLuaPins[currentRuntimeIdentity][currentRuntimeGeneration];
+        ++m_runtimeLuaPins[{currentRuntimeIdentity, currentRuntimeGeneration}];
 }
 
 void CardLifetimeManager::leaveLuaPin()
@@ -2297,17 +2289,12 @@ void CardLifetimeManager::leaveLuaPin()
             m_domainLuaPins.erase(found);
     }
     if (currentRuntimeIdentity && currentRuntimeGeneration != 0) {
-        auto runtimePins = m_runtimeLuaPins.find(currentRuntimeIdentity);
-        if (runtimePins != m_runtimeLuaPins.end()) {
-            auto pinCount = runtimePins->find(currentRuntimeGeneration);
-            if (pinCount != runtimePins->end()) {
-                if (*pinCount > 0)
-                    --*pinCount;
-                if (*pinCount == 0)
-                    runtimePins->erase(pinCount);
-            }
-            if (runtimePins->isEmpty())
-                m_runtimeLuaPins.erase(runtimePins);
+        auto pinCount = m_runtimeLuaPins.find({currentRuntimeIdentity, currentRuntimeGeneration});
+        if (pinCount != m_runtimeLuaPins.end()) {
+            if (*pinCount > 0)
+                --*pinCount;
+            if (*pinCount == 0)
+                m_runtimeLuaPins.erase(pinCount);
         }
     }
 }

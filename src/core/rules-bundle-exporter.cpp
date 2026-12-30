@@ -158,7 +158,7 @@ bool contentScanIsDeclared(const ContentManifest &manifest)
 QJsonObject exportRegistry(const Engine &engine)
 {
     QJsonArray cards;
-    for (int id = 0; id < engine.getCardCount(); ++id) {
+    for (int id = 0; id < engine.physicalCatalogSize(); ++id) {
         const Card *card = engine.getEngineCard(id);
         if (!card)
             return {};

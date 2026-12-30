@@ -79,6 +79,7 @@ struct DamageStruct {
     ServerPlayer*to;
     const Card*card;
     int damage;
+    int actualDamage = 0; // Committed HP and armor loss from DamageDone.
     Nature nature;
     bool chain;
     bool transfer;
@@ -561,7 +562,7 @@ struct CardsMoveStruct {
     bool tryParse(const QVariant&arg);
     QVariant toVariant() const;
     QStringList last_hand_suits;
-    inline bool isRelevant(const Player*player)
+    inline bool isRelevant(const Player *player) const
     {
 		return to_place == Player::PlaceEquip || from_place == Player::PlaceEquip
 		|| to_place == Player::PlaceDelayedTrick || from_place == Player::PlaceDelayedTrick
@@ -605,6 +606,7 @@ struct RecoverStruct {
     ~RecoverStruct();
 
     int recover;
+    int actualRecover = 0; // Committed HP increase, available at HpRecover.
     ServerPlayer*who;
     const Card*card;
     QString reason;

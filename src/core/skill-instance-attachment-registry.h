@@ -13,6 +13,7 @@ public:
         if (!parent.isValid() || !child.isValid() || parent == child) return false;
         if (m_parentByChild.contains(child)) return m_parentByChild.value(child) == parent;
         if (wouldCreateCycle(parent, child)) return false;
+        ++m_revision;
         m_parentByChild.insert(child, parent);
         m_childrenByParent[parent].insert(child, true);
         return true;
@@ -22,6 +23,7 @@ public:
     {
         QList<SkillInstanceRef> result;
         collectPostOrder(root, result);
+        ++m_revision;
         foreach (const SkillInstanceRef &ref, result) {
             const SkillInstanceRef parent = m_parentByChild.take(ref);
             if (parent.isValid()) {
@@ -35,6 +37,18 @@ public:
     }
 
     QList<SkillInstanceRef> childrenOf(const SkillInstanceRef &parent) const { return m_childrenByParent.value(parent).keys(); }
+    SkillInstanceRef firstChild(const SkillInstanceRef &parent, const QString &owner, const QString &skill) const
+    {
+        const auto family = m_childrenByParent.constFind(parent);
+        if (family == m_childrenByParent.cend()) return {};
+        // Children sort by owner, skill and positive ID. Keep the same first
+        // match as childrenOf(), without copying every other seat's links.
+        const auto it = family->lowerBound(SkillInstanceRef(owner, SkillInstanceKey(skill, 0)));
+        if (it == family->cend() || it.key().ownerObjectName != owner || it.key().key.skillName != skill)
+            return {};
+        return it.key();
+    }
+    quint64 revision() const { return m_revision; }
     bool contains(const SkillInstanceRef &child) const { return m_parentByChild.contains(child); }
 
 private:
@@ -55,6 +69,7 @@ private:
     }
 
     QMap<SkillInstanceRef, QMap<SkillInstanceRef, bool> > m_childrenByParent;
+    quint64 m_revision = 0;
     QMap<SkillInstanceRef, SkillInstanceRef> m_parentByChild;
 };
 
