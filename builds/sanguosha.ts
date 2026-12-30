@@ -2,6 +2,1356 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="zh_CN">
 <context>
+    <name>RoguelikeScene</name>
+    <message>
+        <source>Joint stratagem · on adoption</source>
+        <translation>联策·采用即成</translation>
+    </message>
+    <message>
+        <source>Joint stratagem · in reserve</source>
+        <translation>联策·日后可配</translation>
+    </message>
+    <message>
+        <source>Joint stratagems formed</source>
+        <translation>已成联策</translation>
+    </message>
+    <message>
+        <source>%1, %2</source>
+        <translation>%1，%2</translation>
+    </message>
+    <message>
+        <source>%1 · %2</source>
+        <translation>%1 · %2</translation>
+    </message>
+    <message>
+        <source>Adopt this tactic</source>
+        <translation>采用此策</translation>
+    </message>
+    <message>
+        <source>Synergy</source>
+        <translation>互参</translation>
+    </message>
+    <message>
+        <source>Conditions</source>
+        <translation>开局条件</translation>
+    </message>
+    <message>
+        <source>Margin note</source>
+        <translation>朱批</translation>
+    </message>
+    <message>
+        <source>Roguelike Expedition</source>
+        <translation>肉鸽远征</translation>
+    </message>
+    <message>
+        <source>Back</source>
+        <translation>返回</translation>
+    </message>
+    <message>
+        <source>Battle %1 of 3</source>
+        <translation>第%1战（共3战）</translation>
+    </message>
+    <message>
+        <source>Boss</source>
+        <translation>首领</translation>
+    </message>
+    <message>
+        <source>HP %1/%2</source>
+        <translation>体力 %1/%2</translation>
+    </message>
+    <message>
+        <source>Extra draw +%1</source>
+        <translation>起始手牌 +%1</translation>
+    </message>
+    <message>
+        <source>Tactics</source>
+        <translation>战法</translation>
+    </message>
+    <message>
+        <source>Wins %1/3</source>
+        <translation>胜场 %1/3</translation>
+    </message>
+    <message>
+        <source>Starting cards %1</source>
+        <translation>起始手牌 %1 张</translation>
+    </message>
+    <message>
+        <source>Starting armor +%1</source>
+        <translation>起始护甲 +%1</translation>
+    </message>
+    <message>
+        <source>Includes elite supply +%1 for the next battle</source>
+        <translation>含精英补给 +%1 张，仅下场生效</translation>
+    </message>
+    <message>
+        <source>Selected upgrades</source>
+        <translation>已选强化</translation>
+    </message>
+    <message>
+        <source>New expedition</source>
+        <translation>新的远征</translation>
+    </message>
+    <message>
+        <source>Start expedition</source>
+        <translation>开始远征</translation>
+    </message>
+    <message>
+        <source>Resume battle</source>
+        <translation>继续战斗</translation>
+    </message>
+    <message>
+        <source>Retry preparing upgrades</source>
+        <translation>重试准备强化</translation>
+    </message>
+    <message>
+        <source>Abandon run</source>
+        <translation>放弃远征</translation>
+    </message>
+    <message>
+        <source>Abandon this expedition?</source>
+        <translation>确定放弃本次远征？</translation>
+    </message>
+    <message>
+        <source>The current run ends and its progress is lost.</source>
+        <translation>本次远征将结束，进度不会保留。</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>取消</translation>
+    </message>
+    <message>
+        <source>Choose your general</source>
+        <translation>选择武将</translation>
+    </message>
+    <message>
+        <source>Choose an opening upgrade</source>
+        <translation>选择开营强化</translation>
+    </message>
+    <message>
+        <source>Choose an upgrade</source>
+        <translation>选择强化</translation>
+    </message>
+    <message>
+        <source>Choose your route</source>
+        <translation>选择路线</translation>
+    </message>
+    <message>
+        <source>Final battle</source>
+        <translation>最终之战</translation>
+    </message>
+    <message>
+        <source>Battle in progress</source>
+        <translation>战斗进行中</translation>
+    </message>
+    <message>
+        <source>Battle won</source>
+        <translation>本场战斗已胜利</translation>
+    </message>
+    <message>
+        <source>Boss battle in progress</source>
+        <translation>首领战进行中</translation>
+    </message>
+    <message>
+        <source>Choose a reward</source>
+        <translation>选择奖励</translation>
+    </message>
+    <message>
+        <source>Expedition complete</source>
+        <translation>远征成功</translation>
+    </message>
+    <message>
+        <source>Expedition failed</source>
+        <translation>远征失败</translation>
+    </message>
+    <message>
+        <source>Defeated in battle %1.</source>
+        <translation>败于第%1战。</translation>
+    </message>
+    <message>
+        <source>The battle starts as soon as you choose.</source>
+        <translation>选定路线后立即开战。</translation>
+    </message>
+    <message>
+        <source>Resuming restarts this battle from its beginning.</source>
+        <translation>继续战斗时，本场将从开局重打。</translation>
+    </message>
+    <message>
+        <source>Choose a general and an opening upgrade. Clear three battles to finish the expedition.</source>
+        <translation>选择一名武将和一项开营强化，连胜三场即可完成远征。</translation>
+    </message>
+    <message>
+        <source>No options were provided.</source>
+        <translation>当前没有可选项。</translation>
+    </message>
+    <message>
+        <source>Roguelike Expedition is unavailable.</source>
+        <translation>肉鸽远征当前不可用。</translation>
+    </message>
+    <message>
+        <source>Seed %1</source>
+        <translation>种子 %1</translation>
+    </message>
+    <message>
+        <source>Redraw</source>
+        <translation>易策</translation>
+    </message>
+    <message>
+        <source>Redrawn</source>
+        <translation>已易</translation>
+    </message>
+    <message>
+        <source>Redraw this order</source>
+        <translation>重抽此策</translation>
+    </message>
+    <message>
+        <source>Order already redrawn</source>
+        <translation>此策已重抽</translation>
+    </message>
+    <message>
+        <source>Replace this order with a new one. Once per slot.</source>
+        <translation>只换这一策，每格可重抽一次。</translation>
+    </message>
+    <message>
+        <source>This slot has used its redraw.</source>
+        <translation>此格已重抽。</translation>
+    </message>
+    <message>
+        <source>Original</source>
+        <translation>原效果</translation>
+    </message>
+    <message>
+        <source>Enhanced</source>
+        <translation>强化后</translation>
+    </message>
+    <message>
+        <source>This expedition</source>
+        <translation>本次远征</translation>
+    </message>
+</context>
+<context>
+    <name>RoguelikeRun</name>
+    <message>
+        <source>Requires %1 · %2</source>
+        <translation>须已有%1 · %2</translation>
+    </message>
+    <message>
+        <source>Tempered Edge</source>
+        <translation>淬锋</translation>
+    </message>
+    <message>
+        <source>Once per battle, the first direct damage from a Slash converted by Wusheng or Longdan deals 1 extra damage.</source>
+        <translation>每场战斗限一次，你以武圣或龙胆转化的【杀】首次造成直接伤害时，此伤害+1。</translation>
+    </message>
+    <message>
+        <source>Save a red card or a Jink for a converted Slash that can get through. An ordinary Slash leaves this bonus available.</source>
+        <translation>留一张红色牌或【闪】，转化为能命中的【杀】。普通【杀】不会消耗这次加成。</translation>
+    </message>
+    <message>
+        <source>Moonward</source>
+        <translation>月下披甲</translation>
+    </message>
+    <message>
+        <source>Once per battle, gain 1 armor after Biyue first draws a card for you.</source>
+        <translation>每场战斗限一次，你通过闭月首次摸牌后，获得1点护甲。</translation>
+    </message>
+    <message>
+        <source>Taking Biyue&apos;s card gives you armor, but while you hold a card, Kongcheng cannot protect you.</source>
+        <translation>发动闭月摸牌可以获得护甲。你有手牌时，空城无法提供防护。</translation>
+    </message>
+    <message>
+        <source>Crimson Momentum</source>
+        <translation>赤刃乘势</translation>
+    </message>
+    <message>
+        <source>Draw 1 card after your first Wusheng Slash resolves on each of your turns.</source>
+        <translation>你的每个回合，首次使用武圣转化的【杀】结算后，摸一张牌。</translation>
+    </message>
+    <message>
+        <source>Supply Relay</source>
+        <translation>截粮接济</translation>
+    </message>
+    <message>
+        <source>Once per battle, draw 1 card after a Supply Shortage you actively use is placed in a judgment area.</source>
+        <translation>每场战斗限一次，你主动使用的【兵粮寸断】置入判定区后，摸一张牌。</translation>
+    </message>
+    <message>
+        <source>Salvage Guard</source>
+        <translation>卸甲藏锋</translation>
+    </message>
+    <message>
+        <source>Once per battle, gain 1 armor after you first lose a card from your equipment area.</source>
+        <translation>每场战斗限一次，你首次失去装备区的牌后，获得1点护甲。</translation>
+    </message>
+    <message>
+        <source>Field Recovery</source>
+        <translation>医营会诊</translation>
+    </message>
+    <message>
+        <source>If you win a normal battle while wounded and another battle remains, Field Triage recovers 2 HP instead of 1, up to your maximum.</source>
+        <translation>若你在普通战取胜时已受伤且还有下一战，战后救护的回复量由1点增至2点，最多回复至体力上限。</translation>
+    </message>
+    <message>
+        <source>On adoption, current and maximum HP change from %1/%2 to %3/%4.</source>
+        <translation>采用此策后，当前体力／体力上限立即从 %1/%2 变为 %3/%4。</translation>
+    </message>
+    <message>
+        <source>None</source>
+        <translation>无</translation>
+    </message>
+    <message>
+        <source>Opening HP %1 → %2</source>
+        <translation>开局体力 %1 → %2</translation>
+    </message>
+    <message>
+        <source>Opening armor %1 → %2</source>
+        <translation>开局护甲 %1 → %2</translation>
+    </message>
+    <message>
+        <source>Starting hand %1 → %2 (%3 → %4 random)</source>
+        <translation>起始手牌 %1 → %2 张（随机 %3 → %4 张）</translation>
+    </message>
+    <message>
+        <source>Starting hand %1 → %2 (%3 random)</source>
+        <translation>起始手牌 %1 → %2 张（随机均为 %3 张）</translation>
+    </message>
+    <message>
+        <source>Starting hand %1 (%2 → %3 random)</source>
+        <translation>起始手牌仍为 %1 张（随机 %2 → %3 张）</translation>
+    </message>
+    <message>
+        <source>Fixed hand cards %1 → %2</source>
+        <translation>指定起始手牌 %1 → %2</translation>
+    </message>
+    <message>
+        <source>Starting equipment %1 → %2</source>
+        <translation>开局装备 %1 → %2</translation>
+    </message>
+    <message>
+        <source>Normal / Elite</source>
+        <translation>普通／精英</translation>
+    </message>
+    <message>
+        <source>The HP trade requires at least 2 HP before opening effects.</source>
+        <translation>开局效果结算前体力须至少为 2 点，才能以体力换牌。</translation>
+    </message>
+    <message>
+        <source>The HP trade applies only in elite and boss battles.</source>
+        <translation>仅在精英战或首领战以体力换牌。</translation>
+    </message>
+    <message>
+        <source>There is no elite supply card to replace in this battle.</source>
+        <translation>下一战没有精英补给牌可替换。</translation>
+    </message>
+    <message>
+        <source>At full HP, no starting card is exchanged.</source>
+        <translation>进关前体力已满，不消耗起始手牌换体力。</translation>
+    </message>
+    <message>
+        <source>Opening HP is %1. Last Stand Armor requires 2 HP or less.</source>
+        <translation>开局体力为 %1 点。背水整甲须在开局体力不超过 2 点时生效。</translation>
+    </message>
+    <message>
+        <source>Opening armor is already at its limit.</source>
+        <translation>开局护甲已达上限。</translation>
+    </message>
+    <message>
+        <source>No opening change.</source>
+        <translation>开局条件无变化。</translation>
+    </message>
+    <message>
+        <source>A required opening card is unavailable in the current deck.</source>
+        <translation>当前牌堆缺少必需的开局指定牌。</translation>
+    </message>
+    <message>
+        <source>Fixed hand cards: %1</source>
+        <translation>指定起始手牌：%1</translation>
+    </message>
+    <message>
+        <source>Includes 1 extra card from the last elite victory.</source>
+        <translation>包含上一场精英战取胜后补给的1张额外起始手牌。</translation>
+    </message>
+    <message>
+        <source>Starting equipment: %1</source>
+        <translation>开局装备：%1</translation>
+    </message>
+    <message>
+        <source>The fixed Dismantlement replaces the elite bonus card.</source>
+        <translation>精英补给的额外手牌指定为【过河拆桥】。</translation>
+    </message>
+    <message>
+        <source>The locked opening no longer matches the current rules or deck.</source>
+        <translation>已锁定的开局配置与当前规则或牌堆不符。</translation>
+    </message>
+    <message>
+        <source>The opponent acts first.</source>
+        <translation>对手先行动。</translation>
+    </message>
+    <message>
+        <source>You act first.</source>
+        <translation>你先行动。</translation>
+    </message>
+    <message>
+        <source>Your opening: %1 → %2 HP, %3 armor, %4 cards (%5 random).</source>
+        <translation>你的开局：体力 %1 → %2，护甲 %3，起始手牌 %4 张（随机 %5 张）。</translation>
+    </message>
+    <message>
+        <source>Use several red cards as Slash with Paoxiao, or keep some for off-turn rescue with Jijiu.</source>
+        <translation>搭配咆哮，可把多张红色牌当【杀】用。也可留下几张，在回合外用急救救人。</translation>
+    </message>
+    <message>
+        <source>Extra Slash uses need cards. Wusheng turns red cards into more Slashes.</source>
+        <translation>多出【杀】仍要消耗牌，武圣可将红色牌转成更多【杀】。</translation>
+    </message>
+    <message>
+        <source>Spend a black card to strip the opponent's last hand card before a Guding Blade strike. You give up the black card's original use.</source>
+        <translation>可先花一张黑色牌拆掉对手最后一张手牌，再用古锭刀出击。这张黑色牌就不能留作原有用途。</translation>
+    </message>
+    <message>
+        <source>Guicai can spend a hand card to change the judgment to a suit the opponent may be unable to discard.</source>
+        <translation>可用鬼才消耗一张手牌改判，选对手可能没有牌可弃的花色。</translation>
+    </message>
+    <message>
+        <source>Fortitude raises the hand limit that Yingzi sets. Skipping your draw phase forfeits the extra draw.</source>
+        <translation>强健体魄可抬高英姿设定的手牌上限。若跳过摸牌阶段，也会失去额外摸牌。</translation>
+    </message>
+    <message>
+        <source>In a duel you arrange two cards. Set them up for Luoyi's reveal or for your regular draw.</source>
+        <translation>单挑时可调整两张牌，既能为裸衣安排亮出的牌，也能为常规摸牌留牌。</translation>
+    </message>
+    <message>
+        <source>Jizhi needs a usable trick. Elite spoils can put Dismantlement in your opening hand.</source>
+        <translation>集智需要有可用的锦囊。踏险而归可让你在起始手牌拿到【过河拆桥】。</translation>
+    </message>
+    <message>
+        <source>A larger opening hand gives Zhiheng more cards to exchange, but takes longer to empty for Kongcheng.</source>
+        <translation>起始手牌越多，制衡可换的牌越多，但也更难清空手牌以触发空城保护。</translation>
+    </message>
+    <message>
+        <source>More HP helps you survive, but can raise Liegong's threshold or take you out of Last Stand Armor range.</source>
+        <translation>体力越高越能扛伤害，也可能抬高烈弓的体力门槛，或使背水整甲无法生效。</translation>
+    </message>
+    <message>
+        <source>Armor helps when you yield the first turn. There is no refill during the same battle.</source>
+        <translation>让出先手时，护甲可以挡伤害。整甲每场只在开局补一次护甲。</translation>
+    </message>
+    <message>
+        <source>If you take Qixi too, each black hand card must be spent on one purpose: Dismantlement or Jink.</source>
+        <translation>若也拥有奇袭，黑色手牌可用来拆牌或留作【闪】，同一张牌只能选一种用途。</translation>
+    </message>
+    <message>
+        <source>The protection lasts only while your hand is empty. Decline Biyue or Lianying if you need to keep it.</source>
+        <translation>空城只在没有手牌时保护你。想保留保护，可不发动闭月或连营。</translation>
+    </message>
+    <message>
+        <source>Guanxing can improve what you reveal. Skipping the draw phase means giving up Yingzi's extra card.</source>
+        <translation>观星可调整裸衣会亮出的牌。跳过摸牌阶段时，也会失去英姿的额外摸牌。</translation>
+    </message>
+    <message>
+        <source>A lower opening HP makes the hand-count condition easier. Blood for Steel trades health for that and a Slash.</source>
+        <translation>较低的开局体力可放宽烈弓的体力条件。燃血先锋以体力换取这一机会和一张【杀】。</translation>
+    </message>
+    <message>
+        <source>Trade known equipment or defense cards for unknown draws. Emptying your hand can also trigger Lianying.</source>
+        <translation>可用已知的装备或防守牌换取未知的牌。换掉全部手牌还可触发连营。</translation>
+    </message>
+    <message>
+        <source>A fresh card may help you defend, but taking it turns off Kongcheng until your hand is empty again.</source>
+        <translation>新摸的牌或能帮助防守，但摸牌后要再次清空手牌，空城才会重新保护你。</translation>
+    </message>
+    <message>
+        <source>Save a red card for off-turn rescue instead of spending it as Slash with Wusheng.</source>
+        <translation>红色牌可由武圣当【杀】打出，也可留下在回合外用急救救人。</translation>
+    </message>
+    <message>
+        <source>When Zhiheng empties your hand, use Lianying to draw an extra card. Zhiheng still refills your hand if you decline.</source>
+        <translation>制衡清空手牌时，可用连营再摸一张牌。即使不发动连营，制衡本身也会补充手牌。</translation>
+    </message>
+    <message>
+        <source>At 3 HP this puts you at 2, enough to trigger Last Stand Armor. Both starting attacks can benefit from Luoyi.</source>
+        <translation>3点体力时会降到2点，可触发背水整甲。两张起始牌都能受到裸衣强化。</translation>
+    </message>
+    <message>
+        <source>Qixi can empty the opponent's hand first. Guding Blade then increases the damage of a Slash that hits.</source>
+        <translation>先用奇袭拆空对手手牌，再用【杀】命中，古锭刀可提高伤害。</translation>
+    </message>
+    <message>
+        <source>This trades a random card for reliable disruption. Play Dismantlement early if you also take Jizhi.</source>
+        <translation>以一张随机牌换得固定的拆牌手段。若也拥有集智，可早些打出【过河拆桥】触发它。</translation>
+    </message>
+    <message>
+        <source>Those cards cover a Slash or a trick, but you give the opponent the first chance to act. Armor reduces that risk.</source>
+        <translation>这两张牌可应对【杀】或锦囊，但对手能先行动。护甲可以降低后手风险。</translation>
+    </message>
+    <message>
+        <source>Blood for Steel may bring you into range. Healing above 2 HP before battle can switch the armor off.</source>
+        <translation>燃血先锋可使体力降至生效范围。从2点或以下回复到2点以上，则可能失去额外护甲。</translation>
+    </message>
+    <message>
+        <source>Trading a card for HP may save your run, but moving above 2 HP can switch off Last Stand Armor.</source>
+        <translation>用一张随机起始手牌换体力有助保命，回到2点以上也可能让背水整甲失效。</translation>
+    </message>
+    <message>
+        <source>Your black hand cards could serve either skill. A card spent on Dismantlement cannot be kept as Jink.</source>
+        <translation>黑色手牌可用于两种技能。花在【过河拆桥】上的牌，就无法留下当【闪】。</translation>
+    </message>
+    <message>
+        <source>Your red cards can attack as Slash on your turn or be saved as Peach for off-turn rescue.</source>
+        <translation>红色牌可在回合内当【杀】进攻，或留到回合外当【桃】救人。</translation>
+    </message>
+    <message>
+        <source>You already have Kongcheng. Taking the optional card turns off its protection until your hand empties again.</source>
+        <translation>你已有空城。选择摸牌后，须再次清空手牌才能恢复空城保护。</translation>
+    </message>
+    <message>
+        <source>Remove the opponent's last hand card with Qixi, then hit with Slash to earn Guding Blade's extra damage.</source>
+        <translation>用奇袭拆掉对手最后一张手牌，再以【杀】命中，触发古锭刀的额外伤害。</translation>
+    </message>
+    <message>
+        <source>Your field dressing is applied before the armor check. Healing from 2 HP to 3 can prevent the extra armor.</source>
+        <translation>先结算军医休整，再判定背水整甲。从2点回到3点时，可能无法获得额外护甲。</translation>
+    </message>
+    <message>
+        <source>Skip the draw phase to reveal cards and strengthen Slash and Duel.</source>
+        <translation>可跳过摸牌阶段，亮出牌并强化【杀】与【决斗】。</translation>
+    </message>
+    <message>
+        <source>Under its hand-count conditions, your Slash cannot be dodged by Jink.</source>
+        <translation>目标手牌数满足烈弓条件时，其不能用【闪】响应你的【杀】。</translation>
+    </message>
+    <message>
+        <source>Discard cards to draw the same number.</source>
+        <translation>可弃置牌，然后摸等量的牌。</translation>
+    </message>
+    <message>
+        <source>Draw one card at the end of your turn.</source>
+        <translation>结束阶段可摸一张牌。</translation>
+    </message>
+    <message>
+        <source>Use a red card as Peach outside your turn.</source>
+        <translation>回合外可将红色牌当【桃】使用。</translation>
+    </message>
+    <message>
+        <source>After losing all remaining hand cards at once, choose up to that many characters to draw one card each.</source>
+        <translation>一次失去全部剩余手牌后，可令至多等量的角色各摸一张牌。</translation>
+    </message>
+    <message>
+        <source>Blood for Steel</source>
+        <translation>燃血先锋</translation>
+    </message>
+    <message>
+        <source>In elite or boss battles, if you have at least 2 HP before opening effects, trade 1 opening HP for Slash and Duel.</source>
+        <translation>精英战或首领战中，若开局效果结算前体力至少为2，则开局体力减1，并将【杀】和【决斗】加入起始手牌。</translation>
+    </message>
+    <message>
+        <source>Vanguard Armory</source>
+        <translation>破阵武备</translation>
+    </message>
+    <message>
+        <source>Start each battle with Guding Blade equipped and draw 1 fewer random starting card.</source>
+        <translation>每场战斗开局装备【古锭刀】，随机起始手牌少摸1张。</translation>
+    </message>
+    <message>
+        <source>Spoils of the Elite</source>
+        <translation>踏险而归</translation>
+    </message>
+    <message>
+        <source>After an elite victory, make its extra starting card Dismantlement.</source>
+        <translation>精英战取胜后，将下场精英补给的额外起始手牌指定为【过河拆桥】。</translation>
+    </message>
+    <message>
+        <source>Yield the Initiative</source>
+        <translation>借势后发</translation>
+    </message>
+    <message>
+        <source>Let the opponent act first. Add Jink and Nullification to your opening hand.</source>
+        <translation>由对手先行动，起始手牌额外加入【闪】与【无懈可击】。</translation>
+    </message>
+    <message>
+        <source>Last Stand Armor</source>
+        <translation>背水整甲</translation>
+    </message>
+    <message>
+        <source>Start with 2 extra armor if your opening HP is 2 or lower.</source>
+        <translation>开局体力不超过2时，获得2点额外护甲。</translation>
+    </message>
+    <message>
+        <source>Field Dressing</source>
+        <translation>军医休整</translation>
+    </message>
+    <message>
+        <source>If wounded, start with 1 more HP and draw 1 fewer random starting card.</source>
+        <translation>若开局时已受伤，则开局体力加1，随机起始手牌少摸1张。</translation>
+    </message>
+    <message>
+        <source>Turn red cards into Slash.</source>
+        <translation>红色牌可当【杀】。</translation>
+    </message>
+    <message>
+        <source>Use Slash repeatedly.</source>
+        <translation>可连续使用【杀】。</translation>
+    </message>
+    <message>
+        <source>Use Iron Cavalry to pressure Jink.</source>
+        <translation>用铁骑压制【闪】。</translation>
+    </message>
+    <message>
+        <source>Gain value from trick cards.</source>
+        <translation>使用锦囊牌获利。</translation>
+    </message>
+    <message>
+        <source>Arrange the top of the deck.</source>
+        <translation>可调整牌堆顶的牌。</translation>
+    </message>
+    <message>
+        <source>Draw extra cards.</source>
+        <translation>摸牌阶段额外摸牌。</translation>
+    </message>
+    <message>
+        <source>Swap Slash and Jink.</source>
+        <translation>【杀】与【闪】可以互换。</translation>
+    </message>
+    <message>
+        <source>Use black hand cards as Jink.</source>
+        <translation>黑色手牌可当【闪】。</translation>
+    </message>
+    <message>
+        <source>Change judgments with hand cards.</source>
+        <translation>可用手牌改判。</translation>
+    </message>
+    <message>
+        <source>Use black cards as Dismantlement.</source>
+        <translation>黑色牌可当【过河拆桥】。</translation>
+    </message>
+    <message>
+        <source>A Slash can suppress non-compulsory skills and restrict Jink.</source>
+        <translation>使用【杀】可压制非锁定技并限制【闪】。</translation>
+    </message>
+    <message>
+        <source>Draw one extra card in your draw phase. Your hand limit equals your maximum HP.</source>
+        <translation>摸牌阶段额外摸1张牌，手牌上限等于体力上限。</translation>
+    </message>
+    <message>
+        <source>Inspect and arrange the deck in your preparation phase.</source>
+        <translation>准备阶段可查看并调整牌堆顶的牌。</translation>
+    </message>
+    <message>
+        <source>Use a trick to reveal the top card and improve your hand.</source>
+        <translation>使用锦囊牌时可展示牌堆顶牌，有机会将其收入手牌。</translation>
+    </message>
+    <message>
+        <source>With an empty hand, avoid Slash and Duel as a target.</source>
+        <translation>没有手牌时，不会成为【杀】或【决斗】的目标。</translation>
+    </message>
+    <message>
+        <source>Victory is saved. Restore the expedition's rules, then retry preparing the upgrades.</source>
+        <translation>已保存胜利。恢复远征所需的规则后，重试准备强化。</translation>
+    </message>
+    <message>
+        <source>Vanguard</source>
+        <translation>突击</translation>
+    </message>
+    <message>
+        <source>Schemer</source>
+        <translation>筹策</translation>
+    </message>
+    <message>
+        <source>Adaptive</source>
+        <translation>应变</translation>
+    </message>
+    <message>
+        <source>Assault</source>
+        <translation>进攻</translation>
+    </message>
+    <message>
+        <source>Strategy</source>
+        <translation>机略</translation>
+    </message>
+    <message>
+        <source>Guard</source>
+        <translation>固守</translation>
+    </message>
+    <message>
+        <source>Unable to read the expedition save.</source>
+        <translation>无法读取远征存档。</translation>
+    </message>
+    <message>
+        <source>Unable to save the expedition.</source>
+        <translation>无法保存远征进度。</translation>
+    </message>
+    <message>
+        <source>Unable to lock the expedition save.</source>
+        <translation>远征存档正在使用，请稍后重试。</translation>
+    </message>
+    <message>
+        <source>Another game window changed this expedition. Reopen the expedition page.</source>
+        <translation>另一个游戏窗口已更改远征进度，请重新打开远征页面。</translation>
+    </message>
+    <message>
+        <source>Field medicine</source>
+        <translation>战地疗伤</translation>
+    </message>
+    <message>
+        <source>Recover 2 HP, up to your maximum.</source>
+        <translation>回复2点体力，至多回复至体力上限。</translation>
+    </message>
+    <message>
+        <source>Fortitude</source>
+        <translation>强健体魄</translation>
+    </message>
+    <message>
+        <source>Gain 1 maximum HP and recover 1 HP.</source>
+        <translation>增加1点体力上限，并回复1点体力。</translation>
+    </message>
+    <message>
+        <source>Provisions</source>
+        <translation>行军补给</translation>
+    </message>
+    <message>
+        <source>Draw 1 additional starting card in every remaining battle.</source>
+        <translation>余下每场战斗的起始手牌数增加1张。</translation>
+    </message>
+    <message>
+        <source>Armor Drill</source>
+        <translation>整甲</translation>
+    </message>
+    <message>
+        <source>Start every remaining battle with 1 additional armor.</source>
+        <translation>余下每场战斗开局获得1点额外护甲。</translation>
+    </message>
+    <message>
+        <source>Gain the skill for the rest of this run. Draw an extra card in your draw phase.</source>
+        <translation>本次远征余下战斗均获得此技能。摸牌阶段额外摸一张牌。</translation>
+    </message>
+    <message>
+        <source>Gain the skill for the rest of this run. You can use any number of Slashes.</source>
+        <translation>本次远征余下战斗均获得此技能。使用【杀】无次数限制。</translation>
+    </message>
+    <message>
+        <source>%1 maximum HP</source>
+        <translation>体力上限 %1</translation>
+    </message>
+    <message>
+        <source>%1 · %2 HP · %3 starting cards</source>
+        <translation>%1 · %2 点体力 · %3 张起始手牌</translation>
+    </message>
+    <message>
+        <source>Boss</source>
+        <translation>首领</translation>
+    </message>
+    <message>
+        <source>Elite</source>
+        <translation>精英</translation>
+    </message>
+    <message>
+        <source>Normal</source>
+        <translation>普通</translation>
+    </message>
+    <message>
+        <source>Win to finish the expedition.</source>
+        <translation>取胜即可完成远征。</translation>
+    </message>
+    <message>
+        <source>Choose one of %1 rewards after victory.</source>
+        <translation>取胜后可从 %1 项奖励中选择一项。</translation>
+    </message>
+    <message>
+        <source>Victory also grants 1 extra starting card in the next battle.</source>
+        <translation>取胜后，下一场战斗的起始手牌额外增加1张。</translation>
+    </message>
+    <message>
+        <source>This upgrade is unavailable with the installed rules.</source>
+        <translation>当前已安装的规则不支持此强化。</translation>
+    </message>
+    <message>
+        <source>This general is unavailable with the installed rules.</source>
+        <translation>当前已安装的规则不支持此武将。</translation>
+    </message>
+    <message>
+        <source>The installed rules provide fewer than 3 eligible upgrades.</source>
+        <translation>当前已安装的规则提供的有效强化不足3项。</translation>
+    </message>
+    <message>
+        <source>The installed rules do not provide an eligible general for every expedition style.</source>
+        <translation>当前已安装的规则未能为每种远征风格提供可用武将。</translation>
+    </message>
+    <message>
+        <source>The expedition requires the general %1.</source>
+        <translation>远征需要武将 %1。</translation>
+    </message>
+    <message>
+        <source>Unable to verify the expedition's installed rules.</source>
+        <translation>无法验证远征所需的已安装规则。</translation>
+    </message>
+    <message>
+        <source>The battle returned invalid hero health.</source>
+        <translation>结算的主角体力数据无效。</translation>
+    </message>
+    <message>
+        <source>Opponent&apos;s starting hand %1 → %2</source>
+        <translation>对手起始手牌 %1 → %2</translation>
+    </message>
+    <message>
+        <source>Card conversion</source>
+        <translation>牌张转换</translation>
+    </message>
+    <message>
+        <source>Attack tempo</source>
+        <translation>进攻节奏</translation>
+    </message>
+    <message>
+        <source>Blocking Jink</source>
+        <translation>限制闪避</translation>
+    </message>
+    <message>
+        <source>Hand pressure</source>
+        <translation>手牌压制</translation>
+    </message>
+    <message>
+        <source>Deck and judgments</source>
+        <translation>牌堆与判定</translation>
+    </message>
+    <message>
+        <source>Draw and exchange</source>
+        <translation>摸牌与换牌</translation>
+    </message>
+    <message>
+        <source>Opening hand</source>
+        <translation>起始手牌</translation>
+    </message>
+    <message>
+        <source>Health and recovery</source>
+        <translation>体力与回复</translation>
+    </message>
+    <message>
+        <source>Armor</source>
+        <translation>护甲</translation>
+    </message>
+    <message>
+        <source>Equipment</source>
+        <translation>装备</translation>
+    </message>
+    <message>
+        <source>Turn order</source>
+        <translation>行动顺序</translation>
+    </message>
+    <message>
+        <source>Defense and retaliation</source>
+        <translation>防守与反击</translation>
+    </message>
+    <message>
+        <source>Point duels</source>
+        <translation>拼点</translation>
+    </message>
+    <message>
+        <source>Phase exchange</source>
+        <translation>阶段取舍</translation>
+    </message>
+    <message>
+        <source>Delayed tricks</source>
+        <translation>延时锦囊</translation>
+    </message>
+    <message>
+        <source>After battle</source>
+        <translation>战后整备</translation>
+    </message>
+    <message>
+        <source>Win a pindian to use an extra Slash this turn. If you do not win, you cannot use Slash this turn.</source>
+        <translation>赢得拼点后，本回合可额外使用一张【杀】。若未赢，本回合不能使用【杀】。</translation>
+    </message>
+    <message>
+        <source>Save a high card for the pindian and keep a Slash to use afterward. Paoxiao already removes the Slash limit.</source>
+        <translation>留一张点数高的牌拼点，再留一张【杀】用于进攻。咆哮本身已解除【杀】的次数限制。</translation>
+    </message>
+    <message>
+        <source>Use a distance-free Slash for each option taken: skip judgment and draw, or discard equipment and skip play.</source>
+        <translation>每选择一项，视为使用一张无距离限制的【杀】。可以跳过判定和摸牌阶段，或弃置一张装备牌并跳过出牌阶段。</translation>
+    </message>
+    <message>
+        <source>Skipping judgment can dodge Supply Shortage, but you still lose your regular draw. Discard equipped gear to trigger Xiaoji.</source>
+        <translation>跳过判定阶段可避开【兵粮寸断】的判定，但也会失去本回合的常规摸牌。弃置装备区的牌可发动枭姬。</translation>
+    </message>
+    <message>
+        <source>Supply Raid</source>
+        <translation>劫粮</translation>
+    </message>
+    <message>
+        <source>Both sides draw one fewer random starting card in every remaining battle.</source>
+        <translation>本次远征此后每战，双方各少摸一张随机起始手牌。</translation>
+    </message>
+    <message>
+        <source>Both sides lose a random card. Keep a guaranteed opening card such as one from Blood for Steel to fight with a smaller hand.</source>
+        <translation>双方各少摸一张随机起始手牌。燃血先锋等战术提供的指定牌仍可助你用较少的手牌开战。</translation>
+    </message>
+    <message>
+        <source>In a duel, trade one draw for an opponent&apos;s hand card if their nonempty hand has at least as many cards as yours.</source>
+        <translation>单挑时，若对手有手牌且手牌数不少于你，你可少摸一张牌，改为获得对手一张手牌。</translation>
+    </message>
+    <message>
+        <source>Stealing can empty the opponent&apos;s hand for Guding Blade. If they already have fewer cards than you, take your regular draw.</source>
+        <translation>突袭可拿走对手最后一张手牌，为古锭刀创造机会。如果对手手牌数已少于你，便按常规摸牌。</translation>
+    </message>
+    <message>
+        <source>Replace a judgment card with one of your black cards and take the original.</source>
+        <translation>你可以用一张黑色牌替换判定牌，并获得被替换的牌。</translation>
+    </message>
+    <message>
+        <source>Use a spade to make Supply Shortage skip the opponent&apos;s draw. Spending an equipped black card can also trigger Xiaoji.</source>
+        <translation>可用黑桃改判，让【兵粮寸断】跳过对手的摸牌阶段。用装备区的黑色牌改判还可发动枭姬。</translation>
+    </message>
+    <message>
+        <source>Siege Stores</source>
+        <translation>围粮</translation>
+    </message>
+    <message>
+        <source>Replace one random starting card with Supply Shortage in every remaining battle.</source>
+        <translation>本次远征此后每战，将一张随机起始手牌换为指定的【兵粮寸断】。</translation>
+    </message>
+    <message>
+        <source>A guaranteed Supply Shortage costs a random card and can fail on a club judgment. Guidao can replace that club with a spade.</source>
+        <translation>指定的【兵粮寸断】会占用一张随机起始手牌。若判定为梅花便无法限制摸牌，可用鬼道换成黑桃。</translation>
+    </message>
+    <message>
+        <source>You may draw two cards when you lose a card from your equipment area.</source>
+        <translation>当你失去装备区里的一张牌后，你可以摸两张牌。</translation>
+    </message>
+    <message>
+        <source>Vanguard Armory gives you a weapon to lose. Replacing it can refill your hand, but you give up the old weapon&apos;s effect.</source>
+        <translation>破阵武备让你开局装备一件武器。替换它能补充手牌，也会失去原武器的效果。</translation>
+    </message>
+    <message>
+        <source>You may judge after each point of damage taken. Red damages the source; black discards one of their cards.</source>
+        <translation>每受到1点伤害后，你可以判定。红色则对伤害来源造成1点伤害，黑色则弃置其一张牌。</translation>
+    </message>
+    <message>
+        <source>Save Guidao for when a black judgment would take a valuable card. A black replacement gives up the chance to deal damage with Ganglie.</source>
+        <translation>若黑色判定能弃掉对手的关键牌，可留鬼道改判。改成黑色也会放弃刚烈造成伤害的机会。</translation>
+    </message>
+    <message>
+        <source>Field Triage</source>
+        <translation>战后救护</translation>
+    </message>
+    <message>
+        <source>If you already have this tactic and win a normal battle while wounded, recover 1 HP. It does not apply to past wins.</source>
+        <translation>若获胜前已拥有此策，普通战取胜时若已受伤且还有下一战，回复1点体力。已结算的胜场不会补发回复。</translation>
+    </message>
+    <message>
+        <source>Take a normal route to recover after a win. Elite victories give better opening supplies, and recovery can switch off Last Stand Armor.</source>
+        <translation>选普通路线，获胜后有机会回复体力。精英路线胜后提供额外起始手牌，回复体力则可能令背水整甲失效。</translation>
+    </message>
+    <message>
+        <source>Discard a card from your equipment area to use Shensu and draw with Xiaoji. You skip the play phase, so keep the new cards for defense.</source>
+        <translation>弃置装备区的牌可以发动神速，并用枭姬补牌。跳过出牌阶段后，可把新牌留作防守。</translation>
+    </message>
+    <message>
+        <source>Keep a spade for Guidao. If Supply Shortage judges a club, replace it with the spade to deny the opponent&apos;s draw.</source>
+        <translation>留一张黑桃给鬼道。若【兵粮寸断】判定为梅花，用黑桃替换即可让对手跳过摸牌阶段。</translation>
+    </message>
+    <message>
+        <source>On a red Ganglie judgment, choose between dealing damage and using Guidao to exchange for the red card and discard from the opponent.</source>
+        <translation>刚烈判到红色时，可以保留伤害，也可用鬼道换下这张红牌，改为弃置对手一张牌。</translation>
+    </message>
+    <message>
+        <source>You open with Guding Blade. Replacing the weapon can draw two cards with Xiaoji, at the cost of its extra damage against an empty hand.</source>
+        <translation>你开局装备古锭刀。换下它可用枭姬摸两张牌，同时会失去古锭刀对空手目标增加伤害的效果。</translation>
+    </message>
+    <message>
+        <source>Supply Raid removes a random card from each side. The Slash and Duel from Blood for Steel remain if you can pay the HP cost.</source>
+        <translation>劫粮让双方各少摸一张随机起始手牌。若能支付体力代价，燃血先锋指定的【杀】与【决斗】仍会发放。</translation>
+    </message>
+    <message>
+        <source>After using Slash</source>
+        <translation>使用杀后</translation>
+    </message>
+    <message>
+        <source>Slash damage</source>
+        <translation>杀造成伤害</translation>
+    </message>
+    <message>
+        <source>After using tricks</source>
+        <translation>使用锦囊后</translation>
+    </message>
+    <message>
+        <source>Draw phase</source>
+        <translation>摸牌阶段</translation>
+    </message>
+    <message>
+        <source>Losing equipment</source>
+        <translation>失去装备</translation>
+    </message>
+    <message>
+        <source>Gaining equipment</source>
+        <translation>置入装备</translation>
+    </message>
+    <message>
+        <source>Using or playing Jink</source>
+        <translation>使用或打出闪</translation>
+    </message>
+    <message>
+        <source>Finish phase</source>
+        <translation>结束阶段</translation>
+    </message>
+    <message>
+        <source>Rapid Volley</source>
+        <translation>势如连弩</translation>
+    </message>
+    <message>
+        <source>You can use 1 additional Slash during your play phase.</source>
+        <translation>你的出牌阶段可以多使用一张【杀】。</translation>
+    </message>
+    <message>
+        <source>If you hold two Slashes, use the first to draw out a Jink and the second to keep attacking.</source>
+        <translation>若你有两张【杀】，可先用第一张逼出【闪】，再用第二张继续进攻。</translation>
+    </message>
+    <message>
+        <source>Returning Arrow</source>
+        <translation>箭书</translation>
+    </message>
+    <message>
+        <source>After a Slash you actively use resolves, draw 1 card, even if it was dodged.</source>
+        <translation>你主动使用的【杀】结算完毕后，摸一张牌，即使这张【杀】被闪避。</translation>
+    </message>
+    <message>
+        <source>You can still refill your hand by attacking an opponent who is likely to have a Jink.</source>
+        <translation>即使对手很可能有【闪】，你仍可以出【杀】补充手牌。</translation>
+    </message>
+    <message>
+        <source>Battle Leech</source>
+        <translation>饮血</translation>
+    </message>
+    <message>
+        <source>After your Slash deals damage, recover 1 HP.</source>
+        <translation>你的【杀】造成伤害后，回复1点体力。</translation>
+    </message>
+    <message>
+        <source>When wounded, remove a likely Jink before attacking so the hit can heal you.</source>
+        <translation>受伤时，可先设法去掉对手可能持有的【闪】，再用【杀】命中来回复体力。</translation>
+    </message>
+    <message>
+        <source>Ink Strategy</source>
+        <translation>锦囊妙笔</translation>
+    </message>
+    <message>
+        <source>After a non-delayed trick you use resolves, draw 1 card.</source>
+        <translation>你使用的非延时锦囊结算完毕后，摸一张牌。</translation>
+    </message>
+    <message>
+        <source>Play Dismantlement while the opponent has a valuable card to remove and replenish your own hand.</source>
+        <translation>对手有值得拆除的牌时，使用【过河拆桥】削弱对手并补充手牌。</translation>
+    </message>
+    <message>
+        <source>Steady Supply</source>
+        <translation>粮运</translation>
+    </message>
+    <message>
+        <source>Draw 1 additional card in your draw phase.</source>
+        <translation>摸牌阶段，你多摸一张牌。</translation>
+    </message>
+    <message>
+        <source>Keeping your draw phase gives you a steady way to replace cards spent defending.</source>
+        <translation>保留摸牌阶段，就能稳定补回防御时消耗的牌。</translation>
+    </message>
+    <message>
+        <source>Salvage Supply</source>
+        <translation>以旧易新</translation>
+    </message>
+    <message>
+        <source>Draw 1 card for each card that leaves your equipment area.</source>
+        <translation>你的装备区每离开一张牌，你摸一张牌。</translation>
+    </message>
+    <message>
+        <source>Replacing a weapon you no longer need turns the old weapon into a fresh draw.</source>
+        <translation>更换不再需要的武器，能用离开装备区的旧武器换一张新牌。</translation>
+    </message>
+    <message>
+        <source>Equip Ward</source>
+        <translation>披挂</translation>
+    </message>
+    <message>
+        <source>Gain 1 armor for each card that enters your equipment area.</source>
+        <translation>你的装备区每置入一张牌，你获得1点护甲。</translation>
+    </message>
+    <message>
+        <source>Equip a weapon you can spare when you need armor for the opponent&apos;s next turn.</source>
+        <translation>若想用护甲挡住对手下一回合的进攻，可以先装备手头可用的武器。</translation>
+    </message>
+    <message>
+        <source>Jink Supply</source>
+        <translation>燕返</translation>
+    </message>
+    <message>
+        <source>Draw 1 card for each Jink you use or play in response, once for the same Jink.</source>
+        <translation>你使用或打出【闪】后，摸一张牌。同一张【闪】只触发一次。</translation>
+    </message>
+    <message>
+        <source>Keep a Jink for the opponent&apos;s Slash to prevent the hit and replace the card.</source>
+        <translation>留一张【闪】应对对手的【杀】，避开伤害后还能补一张牌。</translation>
+    </message>
+    <message>
+        <source>Night Watch</source>
+        <translation>守夜</translation>
+    </message>
+    <message>
+        <source>At your finish phase, gain 1 armor if you have none.</source>
+        <translation>结束阶段，若你没有护甲，获得1点护甲。</translation>
+    </message>
+    <message>
+        <source>If damage stripped your armor, reaching the end of your next turn restores a point.</source>
+        <translation>若护甲被伤害消耗殆尽，撑到自己的结束阶段即可补回1点。</translation>
+    </message>
+    <message>
+        <source>Turn a spare red equipment card into Slash when you have no immediate use for the gear.</source>
+        <translation>暂时用不上手里的红色装备牌时，可将它当【杀】使用。</translation>
+    </message>
+    <message>
+        <source>Keep more than one Slash so you can attack again after the opponent spends a Jink.</source>
+        <translation>保留多张【杀】，对手打出【闪】后仍能继续进攻。</translation>
+    </message>
+    <message>
+        <source>Spend a spare black card to remove armor before attacking.</source>
+        <translation>进攻前可用一张多余的黑色牌拆掉对手的防具。</translation>
+    </message>
+    <message>
+        <source>Use it against an opponent with few cards, when matching the judged suit is harder.</source>
+        <translation>针对手牌较少的对手时，对手更难弃置与判定结果花色相同的牌。</translation>
+    </message>
+    <message>
+        <source>When wounded, keep extra defensive cards through discard because the hand limit still uses maximum HP.</source>
+        <translation>受伤时，手牌上限仍按体力上限算，弃牌阶段可多留几张防御牌。</translation>
+    </message>
+    <message>
+        <source>Draw 1 extra card in your draw phase and set your hand limit to your maximum HP.</source>
+        <translation>摸牌阶段多摸一张牌，手牌上限等于体力上限。</translation>
+    </message>
+    <message>
+        <source>If you have a pending judgment, order the top cards to help the judgment and your next draw.</source>
+        <translation>有待判定的牌时，安排牌堆顶的牌，兼顾判定结果与接下来的摸牌。</translation>
+    </message>
+    <message>
+        <source>If you reveal a Peach while wounded, exchange a spare hand card for it.</source>
+        <translation>受伤时，若亮出【桃】，可用一张多余的手牌换取它。</translation>
+    </message>
+    <message>
+        <source>When you use a trick, you may reveal and take the top card if it is non-basic, or discard or exchange it if it is basic.</source>
+        <translation>你使用锦囊牌时，可以亮出牌堆顶的一张牌。若为非基本牌，获得此牌；若为基本牌，可弃置此牌或用一张手牌与之交换。</translation>
+    </message>
+    <message>
+        <source>An extra opening card gives you one more chance to find equipment or a useful trick before the opponent acts.</source>
+        <translation>起手多一张牌，就多一次在对手行动前拿到装备或有用锦囊的机会。</translation>
+    </message>
+    <message>
+        <source>Take it when wounded to carry the recovered HP into the next battle and raise the ceiling for future Peaches.</source>
+        <translation>受伤时采用，可带着回复后的体力进入下一场战斗，也提高之后使用【桃】能回复到的体力上限。</translation>
+    </message>
+    <message>
+        <source>The opening armor can absorb the first point of incoming damage while you build your hand.</source>
+        <translation>开场护甲可替你挡下最先受到的1点伤害，为你争取补充手牌的时间。</translation>
+    </message>
+    <message>
+        <source>Keep a black hand card you cannot play profitably as protection against the next Slash.</source>
+        <translation>可留下一张暂时用不上的黑色手牌，防备对手下一张【杀】。</translation>
+    </message>
+    <message>
+        <source>Play your last useful card before ending the turn if you expect the opponent to attack with Slash or Duel.</source>
+        <translation>若预料对手会用【杀】或【决斗】，可在回合结束前用掉最后一张手牌。</translation>
+    </message>
+    <message>
+        <source>Choose the reveal when you can pressure the opponent with Slash or Duel and can afford to give up ordinary draws.</source>
+        <translation>若能用【杀】或【决斗】施压，也能承受失去常规摸牌，就可选择亮牌。</translation>
+    </message>
+    <message>
+        <source>If the opponent starts with a large hand, check their card count before you discard any of it.</source>
+        <translation>若对手开场手牌较多，先核对手牌数，再决定是否拆牌。</translation>
+    </message>
+    <message>
+        <source>Exchange redundant equipment and keep the Jink you know you will need.</source>
+        <translation>换掉多余的装备牌，留下防御时用得上的【闪】。</translation>
+    </message>
+    <message>
+        <source>Take the extra card when you have few cards left to defend during the opponent&apos;s turn.</source>
+        <translation>若只剩少量手牌可用于防御，可多摸一张应付对手的回合。</translation>
+    </message>
+    <message>
+        <source>You may draw 1 card at the end of your turn.</source>
+        <translation>你的回合结束时，可以摸一张牌。</translation>
+    </message>
+    <message>
+        <source>At low HP, save a spare red card to rescue yourself during the opponent&apos;s turn.</source>
+        <translation>体力较低时，留一张红色牌，必要时在对手回合救自己。</translation>
+    </message>
+    <message>
+        <source>Use the last Jink in your hand to block an attack and choose yourself to draw.</source>
+        <translation>用手中最后一张【闪】挡下一次进攻，再选择自己摸牌。</translation>
+    </message>
+    <message>
+        <source>Keep a high card for the point duel and a Slash to use afterward if you win.</source>
+        <translation>留一张大点数牌拼点，再留一张【杀】在拼点获胜后使用。</translation>
+    </message>
+    <message>
+        <source>Skip judgment to avoid a dangerous Lightning if the attack is worth giving up your normal draw.</source>
+        <translation>若这次进攻值得放弃常规摸牌，可跳过判定来避开危险的【闪电】。</translation>
+    </message>
+    <message>
+        <source>Take their only hand card when you also have few cards and want a clearer attack.</source>
+        <translation>双方手牌都少时，可拿走对手仅有的一张手牌，为进攻扫清障碍。</translation>
+    </message>
+    <message>
+        <source>Use a club to replace the non-club judgment of Supply Shortage on yourself so you can still draw.</source>
+        <translation>自己的【兵粮寸断】判定出现非梅花时，可用梅花牌替换，保住摸牌阶段。</translation>
+    </message>
+    <message>
+        <source>Replace a weapon whose effect you no longer need to get a chance to draw two cards.</source>
+        <translation>换下暂时用不上的武器，就有机会摸两张牌。</translation>
+    </message>
+    <message>
+        <source>When the opponent hits you with few cards left, the judgment may remove a card or damage them in return.</source>
+        <translation>对手造成伤害且所剩牌不多时，你的判定可以反过来减少对手的牌或对其造成伤害。</translation>
+    </message>
+    <message>
+        <source>Feint Duel</source>
+        <translation>反守为攻</translation>
+    </message>
+    <message>
+        <source>During your play phase, you can use a Jink from your hand as Duel.</source>
+        <translation>出牌阶段，你可以将一张手牌中的【闪】当【决斗】使用。</translation>
+    </message>
+    <message>
+        <source>Turn a spare Jink into Duel when you can afford to give up the defense. Ink Strategy also draws a card after Duel resolves.</source>
+        <translation>若防御有余，可把一张多出的【闪】当【决斗】使用。「锦囊妙笔」也能在这张【决斗】结算后补牌。</translation>
+    </message>
+    <message>
+        <source>Dismantling Tools</source>
+        <translation>卸械破阵</translation>
+    </message>
+    <message>
+        <source>During your play phase, you can use an equipment card from your hand or equipment area as Dismantlement.</source>
+        <translation>出牌阶段，你可以将手牌或装备区的一张装备牌当【过河拆桥】使用。</translation>
+    </message>
+    <message>
+        <source>Trade an equipped weapon you can spare for a Dismantlement. Salvage Supply can replace the equipment you spend with a draw.</source>
+        <translation>可把已装备且暂时用不上的武器当【过河拆桥】使用。「以旧易新」可以在这张装备牌离开装备区后补一张牌。</translation>
+    </message>
+    <message>
+        <source>No replacement is available for this reward.</source>
+        <translation>这项战策暂无可替换的候选。</translation>
+    </message>
+    <message>
+        <source>Skill amount</source>
+        <translation>技能数值</translation>
+    </message>
+    <message>
+        <source>Repeated resolution</source>
+        <translation>重复结算</translation>
+    </message>
+    <message>
+        <source>Recovering materials</source>
+        <translation>收回素材</translation>
+    </message>
+    <message>
+        <source>Skill Magnitude</source>
+        <translation>增幅</translation>
+    </message>
+    <message>
+        <source>Add 1 to the effect amount of each supported skill you have.</source>
+        <translation>你拥有的每项支持增幅的技能，其效果数值加1。</translation>
+    </message>
+    <message>
+        <source>Check the skills below to see what increases, such as the number of cards Yingzi draws or Jizhi reveals.</source>
+        <translation>对照下方的技能变化，例如「英姿」多摸的牌数或「集智」亮出的牌数。</translation>
+    </message>
+    <message>
+        <source>Skill Echo</source>
+        <translation>复响</translation>
+    </message>
+    <message>
+        <source>On your turn, the first skill-converted Slash or targeted non-delayed trick you use resolves twice with the same material.</source>
+        <translation>你的回合内，你通过技能转化使用的首张【杀】或主动指定目标的非延时锦囊牌，用原素材结算两次。</translation>
+    </message>
+    <message>
+        <source>Choose the first conversion carefully. For example, a Dismantlement converted by Qixi can remove a second card.</source>
+        <translation>可把第一次转化留给更有利的时机。例如「奇袭」转出的【过河拆桥】可再拆一张牌。</translation>
+    </message>
+    <message>
+        <source>Skill Salvage</source>
+        <translation>回收</translation>
+    </message>
+    <message>
+        <source>Each turn, reclaim one paid material after the first card you use or play through a conversion skill that leaves paid material in the discard pile.</source>
+        <translation>每名角色的回合内，你通过转化技能使用或打出的牌首次有实付素材进入弃牌堆后，收回其中仍在弃牌堆的一张实体牌。</translation>
+    </message>
+    <message>
+        <source>A black card spent on Qingguo can return to your hand after you defend during the opponent&apos;s turn.</source>
+        <translation>在对手回合用「倾国」挡下进攻后，可把刚付出的黑色牌收回手牌。</translation>
+    </message>
+    <message>
+        <source>Cards drawn at the finish phase · %1</source>
+        <translation>结束阶段摸牌数 · %1</translation>
+    </message>
+    <message>
+        <source>Maximum cards taken per point of damage · %1</source>
+        <translation>每点伤害至多获得的牌数 · %1</translation>
+    </message>
+    <message>
+        <source>Top cards revealed and processed per activation · %1</source>
+        <translation>每次发动时依次亮出并处理的牌堆顶牌数 · %1</translation>
+    </message>
+    <message>
+        <source>Recovery multiplier before the HP cap · ×%1</source>
+        <translation>体力上限内的回复倍率 · ×%1</translation>
+    </message>
+    <message>
+        <source>Cards drawn per equipment lost · %1</source>
+        <translation>每失去一张装备牌的摸牌数 · %1</translation>
+    </message>
+    <message>
+        <source>Extra cards in the draw phase · %1</source>
+        <translation>摸牌阶段额外摸牌数 · %1</translation>
+    </message>
+    <message>
+        <source>Cards drawn per discarded card · %1</source>
+        <translation>每弃置一张牌的摸牌数 · %1</translation>
+    </message>
+    <message>
+        <source>Use a red card as Slash.</source>
+        <translation>将一张红色牌当【杀】使用。</translation>
+    </message>
+    <message>
+        <source>Convert Slash and Jink into each other.</source>
+        <translation>可将【杀】与【闪】互相转化。</translation>
+    </message>
+    <message>
+        <source>Use a black card as Dismantlement.</source>
+        <translation>将一张黑色牌当【过河拆桥】使用。</translation>
+    </message>
+    <message>
+        <source>Play a black hand card as Jink.</source>
+        <translation>将一张黑色手牌当【闪】打出。</translation>
+    </message>
+    <message>
+        <source>Use a Jink from your hand as Duel.</source>
+        <translation>将手牌中的一张【闪】当【决斗】使用。</translation>
+    </message>
+    <message>
+        <source>Use an equipment card as Dismantlement.</source>
+        <translation>将一张装备牌当【过河拆桥】使用。</translation>
+    </message>
+    <message>
+        <source>The first eligible converted card you use on your turn resolves twice using the same material.</source>
+        <translation>你的回合内，首张符合条件的转化牌用原素材结算两次。</translation>
+    </message>
+    <message>
+        <source>After the first eligible conversion each turn, reclaim one paid material still in the discard pile.</source>
+        <translation>每名角色的回合内，首次符合条件的转化结算后，收回一张已支付且仍在弃牌堆的素材。</translation>
+    </message>
+    <message>
+        <source>Skill Upgrade</source>
+        <translation>技能强化</translation>
+    </message>
+    <message>
+        <source>Cards viewed in a duel · %1</source>
+        <translation>单挑时观看的牌数 · %1</translation>
+    </message>
+</context>
+<context>
     <name>BattleStatisticsDialog</name>
     <message>
         <location filename="../src/dialog/battle-statistics-dialog.cpp" line="61"/>
@@ -1160,6 +2510,690 @@ Only import Lua you trust: scripts have full Lua access and can read and write a
         <location filename="../src/core/android-content-store.cpp" line="1367"/>
         <source>unknown package in order</source>
         <translation>加载顺序中有未知的整包</translation>
+    </message>
+</context>
+<context>
+    <name>AuthorContentScene</name>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Diagnostics copied.</source>
+        <translation>诊断信息已复制。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Needs review</source>
+        <translation>待检查</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Changed: review again</source>
+        <translation>已变更：须重新检查</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Enabled</source>
+        <translation>已启用</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Disabled</source>
+        <translation>已停用</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Load failed</source>
+        <translation>加载失败</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Skill faulted</source>
+        <translation>技能异常</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Needs attention</source>
+        <translation>需要处理</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>High risk</source>
+        <translation>高风险</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Medium risk</source>
+        <translation>中风险</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Low risk</source>
+        <translation>低风险</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Defines skills</source>
+        <translation>定义技能</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Adds generals</source>
+        <translation>新增武将</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Adds cards</source>
+        <translation>新增卡牌</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Includes AI scripts</source>
+        <translation>包含 AI 脚本</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Runs system commands</source>
+        <translation>执行系统命令</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Reads or writes files</source>
+        <translation>读写文件</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Network access</source>
+        <translation>网络访问</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Loads code dynamically</source>
+        <translation>动态加载代码</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Requires outside modules</source>
+        <translation>引用外部模块</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Uses the debug library</source>
+        <translation>使用 debug 库</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Calls restricted native engine interfaces</source>
+        <translation>调用受限的原生引擎接口</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Other capability: %1</source>
+        <translation>其他能力：%1</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>%1 (blocked by guardrail)</source>
+        <translation>%1（已被护栏阻挡）</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Connected to a remote server</source>
+        <translation>已连接到远程服务器</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Server bound to a non-loopback address</source>
+        <translation>服务器绑定在非回环地址</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Server address could not be identified</source>
+        <translation>无法识别服务器地址</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Host address is not supported</source>
+        <translation>不支持该主机地址</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Loopback connection is not paired with this game</source>
+        <translation>本机回环连接未与本游戏配对</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Connection type is not supported</source>
+        <translation>不支持该连接方式</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Session not verified</source>
+        <translation>会话尚未验证</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Unknown reason (%1)</source>
+        <translation>未知原因（%1）</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Author content is blocked: this session is not standalone or loopback (%1). Packages stay off until you return to a standalone game.</source>
+        <translation>作者内容已被阻挡：当前会话不是单机或本机回环（%1）。回到单机对局前，扩展包保持停用。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Author content is locked while a standalone game is starting. Changes are available again when it ends.</source>
+        <translation>单机对局启动期间，作者内容已锁定。对局结束后即可再次修改。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Author content is locked while a standalone game is stopping. Changes are available again when it ends.</source>
+        <translation>单机对局正在结束，作者内容已锁定。对局结束后即可再次修改。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Author content is locked while a standalone game is running. Changes are available again when it ends.</source>
+        <translation>单机对局进行期间，作者内容已锁定。对局结束后即可再次修改。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>The file changed after it was reviewed. Review it again.</source>
+        <translation>文件在检查后发生变更，请重新检查。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Author content is blocked in this session.</source>
+        <translation>当前会话已阻挡作者内容。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>The package file is missing. Rescan and try again.</source>
+        <translation>找不到扩展包文件，请重新扫描后再试。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>The package failed to load and cannot be confirmed.</source>
+        <translation>扩展包加载失败，无法确认。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>A game is in progress. Try again after it ends.</source>
+        <translation>对局正在进行，请在结束后再试。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Cannot save the author content records.</source>
+        <translation>无法保存作者内容记录。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Another game is already running.</source>
+        <translation>已有其他对局正在运行。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Enable at least one confirmed package first.</source>
+        <translation>请先启用至少一个已确认的扩展包。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>An enabled package failed to load.</source>
+        <translation>有已启用的扩展包加载失败。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>The local game could not be started.</source>
+        <translation>无法开启本地对局。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Review and confirm this package first.</source>
+        <translation>请先检查并确认此扩展包。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>The clipboard is unavailable.</source>
+        <translation>剪贴板不可用。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Cannot open the folder.</source>
+        <translation>无法打开文件夹。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>This package has never been confirmed. It stays off until you review it.</source>
+        <translation>此扩展包尚未确认，检查前保持停用。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>The detected capabilities changed after you confirmed it. It stays off until you review it again.</source>
+        <translation>检测到的能力在确认后发生变更，重新检查前保持停用。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>The safety policy changed after you confirmed it. It stays off until you review it again.</source>
+        <translation>安全策略在确认后发生变更，重新检查前保持停用。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>The file changed after you confirmed it. It stays off until you review it again.</source>
+        <translation>文件在确认后发生变更，重新检查前保持停用。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Confirmed and enabled. It loads in your next standalone game.</source>
+        <translation>已确认并启用，将在下一场单机对局加载。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Enabled, but some skills were turned off after errors. See Runtime faults below.</source>
+        <translation>已启用，但部分技能因出错已停用。详见下方“运行期异常”。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>This package failed to load and cannot be enabled.</source>
+        <translation>此扩展包加载失败，无法启用。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Confirmed but disabled.</source>
+        <translation>已确认但停用。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Review and enable...</source>
+        <translation>检查并启用…</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Review changes...</source>
+        <translation>检查变更…</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Rescan</source>
+        <translation>重新扫描</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Disable</source>
+        <translation>停用</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Enable</source>
+        <translation>启用</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Runs only in standalone or loopback games; remote and public servers are blocked.</source>
+        <translation>仅在单机或本机回环对局运行；远程与公开服务器会被阻挡。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Unrelated system and file access is blocked for author Lua. Calls such as os.execute, io.open and loadlib fail safely instead of running.</source>
+        <translation>作者 Lua 无法使用无关的系统与文件访问。os.execute、io.open、loadlib 等调用会被安全拒绝，不会执行。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>If one author skill throws an error during a game, only that skill is turned off and the game continues.</source>
+        <translation>对局中若某个作者技能出错，只会停用该技能，对局继续进行。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>While author content is enabled, games record no cross-game growth: nothing accumulates, binds, or is saved to Character Growth.</source>
+        <translation>启用作者内容期间，对局不记录跨局成长：不累积、不绑定，也不写入角色成长。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Confirmation refused: %1</source>
+        <translation>确认被拒绝：%1</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Cannot start the standalone test: %1</source>
+        <translation>无法开启单机测试局：%1</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Details: %1</source>
+        <translation>详情：%1</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Operation failed: %1</source>
+        <translation>操作失败：%1</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Local author Lua packages. %1 built-in extensions skipped.</source>
+        <translation>本地作者 Lua 扩展包。已略过 %1 个内置扩展。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Standalone / loopback only</source>
+        <translation>仅限单机／本机回环</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Growth not recorded</source>
+        <translation>不记录跨局成长</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Scanning...</source>
+        <translation>正在扫描…</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Start standalone test</source>
+        <translation>开启单机测试局</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Scan failed: %1</source>
+        <translation>扫描失败：%1</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>%1 packages changed since you last confirmed them. Review them again before they can run.</source>
+        <translation>有 %1 个扩展包在上次确认后发生变更，须重新检查后才能运行。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>All (%1)</source>
+        <translation>全部（%1）</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Needs review (%1)</source>
+        <translation>待检查（%1）</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Enabled (%1)</source>
+        <translation>已启用（%1）</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Problems (%1)</source>
+        <translation>异常（%1）</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Author content packages</source>
+        <translation>作者内容扩展包列表</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>No author content found.</source>
+        <translation>未找到作者内容。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>No packages match this filter.</source>
+        <translation>没有符合此筛选的扩展包。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Put author .lua packages in %1, then choose Rescan.</source>
+        <translation>将作者 .lua 扩展包放入 %1 后，选择“重新扫描”。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Open author content folder</source>
+        <translation>打开作者内容文件夹</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Select a package to view its source, fingerprint and capabilities.</source>
+        <translation>选择扩展包以查看来源、指纹与能力。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Loaded in current game</source>
+        <translation>已在当前对局载入</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <location filename="../qml/home/AuthorReviewDialog.qml"/>
+        <source>Source</source>
+        <translation>来源</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <location filename="../qml/home/AuthorReviewDialog.qml"/>
+        <source>Size: %1</source>
+        <translation>大小：%1</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <location filename="../qml/home/AuthorReviewDialog.qml"/>
+        <source>Modified: %1</source>
+        <translation>修改时间：%1</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <location filename="../qml/home/AuthorReviewDialog.qml"/>
+        <source>SHA-256 fingerprint</source>
+        <translation>SHA-256 指纹</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Hide full fingerprint</source>
+        <translation>隐藏完整指纹</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Show full fingerprint</source>
+        <translation>显示完整指纹</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Confirmed fingerprint: %1</source>
+        <translation>已确认指纹：%1</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Current fingerprint: %1</source>
+        <translation>当前指纹：%1</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <location filename="../qml/home/AuthorReviewDialog.qml"/>
+        <source>Capabilities and risks</source>
+        <translation>能力与风险</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <location filename="../qml/home/AuthorReviewDialog.qml"/>
+        <source>Evidence: %1</source>
+        <translation>依据：%1</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <location filename="../qml/home/AuthorReviewDialog.qml"/>
+        <source>No capabilities detected.</source>
+        <translation>未检测到能力。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Guardrails in effect</source>
+        <translation>护栏已生效</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Scan warnings</source>
+        <translation>扫描警告</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Load error</source>
+        <translation>加载错误</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Line %1: %2</source>
+        <translation>第 %1 行：%2</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Activation</source>
+        <translation>启用状态</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Skills</source>
+        <translation>技能</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <location filename="../qml/home/AuthorFaultPanel.qml"/>
+        <source>%1 (%2)</source>
+        <translation>%1（%2）</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <location filename="../qml/home/AuthorFaultPanel.qml"/>
+        <source>Turned off after an error</source>
+        <translation>出错后已停用</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Working</source>
+        <translation>正常</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>No skills detected.</source>
+        <translation>未检测到技能。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Revoke confirmation</source>
+        <translation>撤销确认</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <location filename="../qml/home/AuthorFaultPanel.qml"/>
+        <source>Copy diagnostics</source>
+        <translation>复制诊断信息</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Starts a local game on 127.0.0.1 with %1 enabled author packages. No other players can join, and no cross-game growth is recorded.</source>
+        <translation>将在 127.0.0.1 开启本地对局并载入 %1 个已启用的作者扩展包。其他玩家无法加入，也不记录跨局成长。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <location filename="../qml/home/AuthorReviewDialog.qml"/>
+        <source>Cancel</source>
+        <translation>取消</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Start</source>
+        <translation>开始</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorEntryDelegate.qml"/>
+        <source>SHA-256 %1 · %2</source>
+        <translation>SHA-256 %1 · %2</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorFaultPanel.qml"/>
+        <source>Runtime faults</source>
+        <translation>运行期异常</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorFaultPanel.qml"/>
+        <source>Skills turned off after errors: %1</source>
+        <translation>出错后停用的技能：%1</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorFaultPanel.qml"/>
+        <source>Changes take effect in the next standalone game.</source>
+        <translation>变更将在下一场单机对局生效。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorFaultPanel.qml"/>
+        <source>Last error: %1</source>
+        <translation>最近错误：%1</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorFaultPanel.qml"/>
+        <source>Occurred %1 times, last at %2</source>
+        <translation>发生 %1 次，最近一次于 %2</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorFaultPanel.qml"/>
+        <source>Hide traceback</source>
+        <translation>隐藏调用栈</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorFaultPanel.qml"/>
+        <source>Show traceback</source>
+        <translation>显示调用栈</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorFaultPanel.qml"/>
+        <source>Re-enable skill</source>
+        <translation>重新启用技能</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorFaultPanel.qml"/>
+        <source>No traceback recorded.</source>
+        <translation>未记录调用栈。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorFaultPanel.qml"/>
+        <source>Reset all faults</source>
+        <translation>重置全部异常</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorReviewDialog.qml"/>
+        <source>The file changed while this dialog was open. Review it again.</source>
+        <translation>此对话框打开期间文件已变更，请重新检查。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorReviewDialog.qml"/>
+        <source>Review changed author content</source>
+        <translation>检查已变更的作者内容</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorReviewDialog.qml"/>
+        <source>Review author content</source>
+        <translation>检查作者内容</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorReviewDialog.qml"/>
+        <source>Only enable packages from authors you trust. Check that the source and fingerprint match what the author published.</source>
+        <translation>仅启用你信任的作者的扩展包。请核对来源与指纹是否与作者发布的一致。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorReviewDialog.qml"/>
+        <source>Previous fingerprint: %1</source>
+        <translation>先前指纹：%1</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorReviewDialog.qml"/>
+        <source>New capabilities since last confirmation</source>
+        <translation>自上次确认后新增的能力</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorReviewDialog.qml"/>
+        <source>What stays protected</source>
+        <translation>受保护的事项</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorReviewDialog.qml"/>
+        <source>I have checked the source, fingerprint and capabilities of this package.</source>
+        <translation>我已核对此扩展包的来源、指纹与能力。</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/AuthorReviewDialog.qml"/>
+        <source>Confirm and enable</source>
+        <translation>确认并启用</translation>
     </message>
 </context>
 <context>
@@ -4383,6 +6417,10 @@ Recent events:</source>
 <context>
     <name>Engine</name>
     <message>
+        <source>%1 players (experimental identity)</source>
+        <translation>%1 人局（實驗性身分局）</translation>
+    </message>
+    <message>
         <location filename="../src/core/engine.cpp" line="695"/>
         <source>2 players</source>
         <translation>2 人局</translation>
@@ -5436,6 +7474,14 @@ Recent events:</source>
 <context>
     <name>HomeScene</name>
     <message>
+        <source>Roguelike Expedition</source>
+        <translation>肉鸽远征</translation>
+    </message>
+    <message>
+        <source>Battle %1/3</source>
+        <translation>第%1/3战</translation>
+    </message>
+    <message>
         <location filename="../qml/home/HomeBottomBar.qml" line="67"/>
         <source>Home</source>
         <translation>首页</translation>
@@ -5513,6 +7559,12 @@ Recent events:</source>
         <location filename="../qml/home/HomePlayerInfo.qml"/>
         <source>Restore default character</source>
         <translation>恢复默认</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/HomeBottomBar.qml"/>
+        <location filename="../qml/home/AuthorContentScene.qml"/>
+        <source>Author Content</source>
+        <translation>作者内容</translation>
     </message>
 </context>
 <context>
@@ -5937,6 +7989,126 @@ Waiting for %1 to respond</source>
 </context>
 <context>
     <name>MainWindow</name>
+    <message>
+        <source>Host a local single-general Identity game and choose %1 during general selection.</source>
+        <translation>在本機建立單將身份房，並在選將時選擇「%1」。</translation>
+    </message>
+    <message>
+        <source>%1: %2 / %3 qualifying games</source>
+        <translation>%1：%2 / %3 局合格</translation>
+    </message>
+    <message>
+        <source>Moves available to choose: %1</source>
+        <translation>可選招式：%1</translation>
+    </message>
+    <message>
+        <source>, </source>
+        <translation>、</translation>
+    </message>
+    <message>
+        <source>Open Character Growth</source>
+        <translation>開啟專屬角色成長</translation>
+    </message>
+    <message>
+        <source>Character Growth</source>
+        <translation>專屬角色成長</translation>
+    </message>
+    <message>
+        <source>The growth character is unavailable.</source>
+        <translation>目前無法使用成長角色。</translation>
+    </message>
+    <message>
+        <source>Bind %1 as your growth character. This choice is permanent.</source>
+        <translation>將「%1」綁定為你的成長角色。綁定後無法更換。</translation>
+    </message>
+    <message>
+        <source>Bind %1</source>
+        <translation>綁定「%1」</translation>
+    </message>
+    <message>
+        <source>Bind %1 as your only growth character?</source>
+        <translation>要將「%1」綁定為你唯一的成長角色嗎？</translation>
+    </message>
+    <message>
+        <source>Bound character: %1</source>
+        <translation>已綁定角色：%1</translation>
+    </message>
+    <message>
+        <source>Finish eligible games with this character to earn progress. Each style unlocks a choice of one move.</source>
+        <translation>使用此角色完成合格對局以累積進度。每種風格達到門檻後，可選擇一項招式。</translation>
+    </message>
+    <message>
+        <source>Qualifying games: %1 / %2</source>
+        <translation>合格局數：%1 / %2</translation>
+    </message>
+    <message>
+        <source>Candidate moves appear when you reach the threshold.</source>
+        <translation>達到門檻後會顯示候選招式。</translation>
+    </message>
+    <message>
+        <source>Chosen move: %1</source>
+        <translation>已選招式：%1</translation>
+    </message>
+    <message>
+        <source>Choose %1</source>
+        <translation>選擇「%1」</translation>
+    </message>
+    <message>
+        <source>Choose %1 for this style? This choice is permanent.</source>
+        <translation>要為這種風格選擇「%1」嗎？選定後無法更換。</translation>
+    </message>
+    <message>
+        <source>Battle result</source>
+        <translation>戰事結果</translation>
+    </message>
+    <message>
+        <source>Battle interrupted</source>
+        <translation>戰事中斷</translation>
+    </message>
+    <message>
+        <source>Mission completed</source>
+        <translation>任務達成</translation>
+    </message>
+    <message>
+        <source>Mission failed</source>
+        <translation>任務失敗</translation>
+    </message>
+    <message>
+        <source>Unable to prepare the career battle.</source>
+        <translation>無法準備生涯戰事。</translation>
+    </message>
+    <message>
+        <source>Return to the home page before starting a career battle.</source>
+        <translation>請先返回首頁，再開始生涯戰事。</translation>
+    </message>
+    <message>
+        <source>Return to strategic map</source>
+        <translation>返回戰略圖</translation>
+    </message>
+    <message>
+        <source>Career in Xuzhou</source>
+        <translation>徐州生涯</translation>
+    </message>
+    <message>
+        <source>Roguelike Expedition</source>
+        <translation>肉鸽远征</translation>
+    </message>
+    <message>
+        <source>Return to expedition</source>
+        <translation>返回远征</translation>
+    </message>
+    <message>
+        <source>Waiting for the battle result...</source>
+        <translation>正在等待战斗结算……</translation>
+    </message>
+    <message>
+        <source>Unable to prepare the expedition battle.</source>
+        <translation>无法准备远征战斗。</translation>
+    </message>
+    <message>
+        <source>Return to the home page before starting an expedition battle.</source>
+        <translation>请先返回首页，再开始远征战斗。</translation>
+    </message>
     <message>
         <source>General author workbench</source>
         <translation>武将作者工作台</translation>
@@ -7144,6 +9316,63 @@ Waiting for %1 to respond</source>
         <source>Calculation source</source>
         <translation>计算来源</translation>
     </message>
+    <message>
+        <location filename="../src/dialog/mainwindow.cpp" line="2136"/>
+        <source>The phone party server program was not found: %1</source>
+        <translation>找不到手机聚会所需的服务器程序：%1</translation>
+    </message>
+    <message>
+        <location filename="../src/dialog/mainwindow.cpp" line="2143"/>
+        <source>The phone party web client is missing or incomplete (index.html and rules/qsanguosha_client_wasm.bundle.json are required): %1</source>
+        <translation>手机聚会的网页客户端缺失或不完整（需要 index.html 和 rules/qsanguosha_client_wasm.bundle.json）：%1</translation>
+    </message>
+    <message>
+        <location filename="../src/dialog/mainwindow.cpp" line="2055"/>
+        <location filename="../src/dialog/mainwindow.cpp" line="2201"/>
+        <source>Cannot prepare the phone party folder: %1</source>
+        <translation>无法准备手机聚会的工作目录：%1</translation>
+    </message>
+    <message>
+        <location filename="../src/dialog/mainwindow.cpp" line="2067"/>
+        <source>The phone party data folder holds scenario files that stop the server from sealing its rules, so it was left untouched. Remove them and try again: %1</source>
+        <translation>手机聚会的数据目录中含有会使服务器无法确认规则身份的剧本文件，未作任何改动。请删除后重试：%1</translation>
+    </message>
+    <message>
+        <location filename="../src/dialog/mainwindow.cpp" line="2074"/>
+        <source>The phone party cannot use this game content because the file is missing, unsafe, or reached through a link: %1</source>
+        <translation>无法用于手机聚会：此游戏内容文件缺失、不安全或位于链接之下：%1</translation>
+    </message>
+    <message>
+        <location filename="../src/dialog/mainwindow.cpp" line="2231"/>
+        <source>Starting the phone party server...</source>
+        <translation>正在启动手机聚会服务器……</translation>
+    </message>
+    <message>
+        <location filename="../src/dialog/mainwindow.cpp" line="2262"/>
+        <source>The phone party server could not be started: %1</source>
+        <translation>无法启动手机聚会服务器：%1</translation>
+    </message>
+    <message>
+        <location filename="../src/dialog/mainwindow.cpp" line="2270"/>
+        <source>The phone party server stopped (exit code %1).</source>
+        <translation>手机聚会服务器已停止（退出码 %1）。</translation>
+    </message>
+    <message>
+        <location filename="../src/dialog/mainwindow.cpp" line="2333"/>
+        <source>Party host page opened in your browser: %1</source>
+        <translation>已在浏览器中打开手机聚会主持页面：%1</translation>
+    </message>
+    <message>
+        <location filename="../src/dialog/mainwindow.cpp" line="2157"/>
+        <source>Preparing phone party files...</source>
+        <translation>正在准备手机聚会文件……</translation>
+    </message>
+    <message>
+        <location filename="../src/dialog/mainwindow.cpp" line="2172"/>
+        <location filename="../src/dialog/mainwindow.cpp" line="2189"/>
+        <source>Preparing phone party files... %1/%2</source>
+        <translation>正在准备手机聚会文件…… %1/%2</translation>
+    </message>
 </context>
 <context>
     <name>MainWindowServerList</name>
@@ -8345,6 +10574,10 @@ Waiting for %1 to respond</source>
         <source>Take over from turn %1 (%2&apos;s turn)?</source>
         <translation>从第 %1 回合（%2 的回合）接管？</translation>
     </message>
+    <message>
+        <source>This turn&apos;s takeover snapshot could not be loaded.</source>
+        <translation>无法载入这一回合的接管快照。</translation>
+    </message>
 </context>
 <context>
     <name>RoleAssignDialog</name>
@@ -8462,6 +10695,34 @@ Waiting for %1 to respond</source>
     <message>
         <source>&lt;font color=#EEB422&gt;The network delay of player &lt;b&gt;%1&lt;/b&gt; is %2 milliseconds.&lt;/font&gt;</source>
         <translation type="vanished">&lt;font color=#EEB422&gt;玩家 &lt;b&gt;%1&lt;/b&gt; 的网络延迟为 %2 毫秒&lt;/font&gt;</translation>
+    </message>
+</context>
+<context>
+    <name>RoomHybrid50</name>
+    <message>
+        <location filename="../src/server/room.cpp" line="138"/>
+        <source>JEV game budget reached.</source>
+        <translation>本局已达到 JEV 费用上限。</translation>
+    </message>
+    <message>
+        <location filename="../src/server/room.cpp" line="139"/>
+        <source>JEV provider unavailable.</source>
+        <translation>JEV 服务暂不可用。</translation>
+    </message>
+    <message>
+        <location filename="../src/server/room.cpp" line="141"/>
+        <source>JEV personality instructions are unavailable or invalid. This room will use native AI decisions.</source>
+        <translation>JEV 人格说明无法读取或无效。本房间将使用原生 AI 决策。</translation>
+    </message>
+    <message>
+        <location filename="../src/server/room.cpp" line="143"/>
+        <source>JEV cannot evaluate the legal options for this decision. Native AI will handle it.</source>
+        <translation>JEV 无法评估本次决策的合法选项，本次将由原生 AI 处理。</translation>
+    </message>
+    <message>
+        <location filename="../src/server/room.cpp" line="244"/>
+        <source>JEV personality needs an API key. This room will use native AI decisions.</source>
+        <translation>JEV 人格需要 API 密钥。本房间将使用原生 AI 决策。</translation>
     </message>
 </context>
 <context>
@@ -8766,10 +11027,6 @@ diagnostics.json：%3
         <location filename="../src/ui/room-replay-controller.cpp" line="594"/>
         <source>Save replay record</source>
         <translation>保存录像</translation>
-    </message>
-    <message>
-        <source>This turn&apos;s takeover snapshot could not be loaded.</source>
-        <translation>无法载入这一回合的接管快照。</translation>
     </message>
 </context>
 <context>
@@ -11139,16 +13396,28 @@ P = 你自己, R = 你所在的房间</translation>
         <translation>分发起始手牌时加入手气卡</translation>
     </message>
     <message>
-        <location filename="../src/server/server.cpp" line="657"/>
-        <location filename="../qml/home/ServerScene.qml" line="1043"/>
-        <source>JEV hybrid for 50-player AI seats (paid, max $0.10 per game)</source>
-        <translation type="unfinished"></translation>
+        <location filename="../src/server/server.cpp" line="732"/>
+        <location filename="../qml/home/ServerScene.qml" line="1011"/>
+        <source>50-player AI playbooks (optional JEV, max $0.10 per game)</source>
+        <translation>50 人局 AI 武将打法（可选用 JEV，每局最多 0.10 美元）</translation>
     </message>
     <message>
-        <location filename="../src/server/server.cpp" line="659"/>
-        <location filename="../qml/home/ServerScene.qml" line="1044"/>
-        <source>Uses JEV only for supported robot decisions. SmartAI handles all other decisions and any provider or budget failure.</source>
-        <translation type="unfinished"></translation>
+        <location filename="../src/server/server.cpp" line="734"/>
+        <location filename="../qml/home/ServerScene.qml" line="1012"/>
+        <source>Runs character playbooks locally. With an API key and HTTPS proxy configured, JEV can assist supported decisions within the per-game budget.</source>
+        <translation>在本机运行武将打法。配置 API 密钥和 HTTPS 代理后，JEV 可在每局预算内协助处理受支持的决策。</translation>
+    </message>
+    <message>
+        <location filename="../src/server/server.cpp" line="727"/>
+        <location filename="../qml/home/ServerScene.qml" line="1017"/>
+        <source>JEV personality for AI seats (max $0.10 per game)</source>
+        <translation>AI 席位使用 JEV 人格（每局最多 0.10 美元）</translation>
+    </message>
+    <message>
+        <location filename="../src/server/server.cpp" line="729"/>
+        <location filename="../qml/home/ServerScene.qml" line="1018"/>
+        <source>Lets JEV choose supported robot actions using character and situation. Requires an API key for paid choices. Takes priority over 50-player AI playbooks when both are enabled.</source>
+        <translation>JEV 根据武将和局势选择受支持的机器人行动。付费决策需要 API 密钥。同时启用两项设置时，JEV 人格优先于 50 人局 AI 武将打法。</translation>
     </message>
     <message>
         <location filename="../src/server/server.cpp" line="713"/>
@@ -11661,6 +13930,11 @@ P = 你自己, R = 你所在的房间</translation>
         <location filename="../qml/home/ServerScene.qml" line="1038"/>
         <source>AI chats, occasionally makes small mistakes, and waits a moment before acting</source>
         <translation>AI开启聊天并出现小概率决策错误，在AI被询问操作时会加入延迟</translation>
+    </message>
+    <message>
+        <location filename="../qml/home/ServerScene.qml" line="1091"/>
+        <source>Phone Party</source>
+        <translation>手机聚会</translation>
     </message>
 </context>
 <context>
@@ -13912,6 +16186,584 @@ V1 持有者未知；零值或无效果是实际观察到的返回结果，不�
     <message>
         <source>Text does not satisfy this field's input mask or validator.</source>
         <translation>文字不符合此欄位的格式要求。</translation>
+    </message>
+</context>
+<context>
+    <name>CareerRun</name>
+    <message>
+        <source>Lead the assault on %1</source>
+        <translation>親征%1</translation>
+    </message>
+    <message>
+        <source>Escort supplies to %1</source>
+        <translation>護糧前往%1</translation>
+    </message>
+    <message>
+        <source>Spar with %1</source>
+        <translation>與%1切磋</translation>
+    </message>
+    <message>
+        <source>The installed rules cannot provide a distinct opposing general.</source>
+        <translation>目前安裝的規則無法安排另一名武將擔任對手。</translation>
+    </message>
+    <message>
+        <source>The prepared Jink is unavailable in the current rules.</source>
+        <translation>目前規則無法使用已備妥的【閃】。</translation>
+    </message>
+    <message>
+        <source>You escorted the supplies safely to %1 and earned the reward.</source>
+        <translation>你將糧草平安送抵%1，領取了酬報。</translation>
+    </message>
+    <message>
+        <source>The supplies for %1 were lost. The contract is closed.</source>
+        <translation>送往%1的糧草失落，委託已結束。</translation>
+    </message>
+    <message>
+        <source>You won the spar with %1 and prepared a Jink.</source>
+        <translation>你在與%1的切磋中獲勝，備妥了一張【閃】。</translation>
+    </message>
+    <message>
+        <source>The spar with %1 ended in defeat. Both generals return safely.</source>
+        <translation>你在與%1的切磋中落敗，雙方平安歸來。</translation>
+    </message>
+    <message>
+        <source>Your dispatched army took %1.</source>
+        <translation>你派出的軍隊攻取了%1。</translation>
+    </message>
+    <message>
+        <source>The assault on %1 failed. Your dispatched army retreated.</source>
+        <translation>攻打%1失敗，你派出的軍隊已撤退。</translation>
+    </message>
+    <message>
+        <source>You took a contract to escort supplies from %1 to %2.</source>
+        <translation>你接下護糧委託，要將糧草從%1送往%2。</translation>
+    </message>
+    <message>
+        <source>The escort contract for %1 expired.</source>
+        <translation>送往%1的護糧委託已逾期。</translation>
+    </message>
+    <message>
+        <source>%1 changed hands. The escort contract is closed.</source>
+        <translation>%1易主，護糧委託已結束。</translation>
+    </message>
+    <message>
+        <source>A prepared Jink replaces one random opening card in your next formal battle with a legal Jink. If none is available, the preparation is kept.</source>
+        <translation>已備妥【閃】。下次正式出陣若有可用的【閃】，會替換一張隨機起手牌。當前規則下沒有可用的【閃】時，備牌留待之後使用。</translation>
+    </message>
+    <message>
+        <source>Both generals start with 4 HP. Reduce the opponent to 2 HP or less before you reach 2 HP or finish four turns. Victory earns %1 friendship and prepares one Jink for your next formal battle with a legal Jink.</source>
+        <translation>雙方以 4 點體力開局。在自己降至 2 點體力或完成第四回合前，將對手的體力降至 2 點或以下。勝利增加 %1 點友好，並為下一場有可用【閃】的正式出陣備妥一張【閃】。</translation>
+    </message>
+    <message>
+        <source>At the destination, protect the supply bearer for two of your turns or defeat the ambusher. You and the supply bearer must survive.</source>
+        <translation>抵達後，保護運糧人直到你完成兩個回合，或擊敗伏兵。你和運糧人均須存活。</translation>
+    </message>
+    <message>
+        <source>Delivery adds %1 city troops, %2 troops under your command and %3 friendship with %4.</source>
+        <translation>送抵酬報：目的地城兵 +%1、直屬兵 +%2、與%4的友好 +%3。</translation>
+    </message>
+    <message>
+        <source>the garrison's representative</source>
+        <translation>守軍代表</translation>
+    </message>
+    <message>
+        <source>Join from %1 or %2. Defeat %3 within eight of your turns. Victory takes the city with the army already dispatched.</source>
+        <translation>從%1或%2出陣，在你的八個回合內擊敗%3。勝利後由已派出的軍隊接收城池。</translation>
+    </message>
+    <message>
+        <source>Dispatched troops: %1. Defending garrison: %2.</source>
+        <translation>出兵 %1 名，守軍 %2 名。</translation>
+    </message>
+    <message>
+        <source>The defender starts with one additional card.</source>
+        <translation>守將起手多一張牌。</translation>
+    </message>
+    <message>
+        <source>The battle was interrupted. You can resume it from the strategic map.</source>
+        <translation>戰事已中斷。你可從戰略圖重開該局。</translation>
+    </message>
+    <message>
+        <source>You defeated %1 and lifted the siege of %2.</source>
+        <translation>你擊敗了%1，解除%2之圍。</translation>
+    </message>
+    <message>
+        <source>You could not defeat %1 and lift the siege of %2.</source>
+        <translation>你未能擊敗%1，%2解圍失敗。</translation>
+    </message>
+    <message>
+        <source>You held your position at %1.</source>
+        <translation>你守住了在%1的陣地。</translation>
+    </message>
+    <message>
+        <source>You could not hold your position at %1.</source>
+        <translation>你未能守住在%1的陣地。</translation>
+    </message>
+    <message>
+        <source>%1 escaped from %2 and joined your party.</source>
+        <translation>%1已撤離%2，與你同行。</translation>
+    </message>
+    <message>
+        <source>You could not evacuate %1 from %2.</source>
+        <translation>你未能讓%1撤離%2。</translation>
+    </message>
+    <message>
+        <source>Your faction</source>
+        <translation>自立勢力</translation>
+    </message>
+    <message>
+        <source>Independent</source>
+        <translation>在野</translation>
+    </message>
+    <message>
+        <source>Early</source>
+        <translation>上旬</translation>
+    </message>
+    <message>
+        <source>Middle</source>
+        <translation>中旬</translation>
+    </message>
+    <message>
+        <source>Late</source>
+        <translation>下旬</translation>
+    </message>
+    <message>
+        <source>%1 / %2 / %3</source>
+        <translation>%1 年 %2 月%3</translation>
+    </message>
+    <message>
+        <source>Unable to read the career save.</source>
+        <translation>無法讀取生涯存檔。</translation>
+    </message>
+    <message>
+        <source>Unable to save the career.</source>
+        <translation>無法儲存生涯進度。</translation>
+    </message>
+    <message>
+        <source>Unable to lock the career save.</source>
+        <translation>無法鎖定生涯存檔。</translation>
+    </message>
+    <message>
+        <source>Another game window updated this career. Reopen the career page.</source>
+        <translation>另一個遊戲視窗已更新生涯進度。請重新開啟生涯頁面。</translation>
+    </message>
+    <message>
+        <source>The installed rules do not include %1.</source>
+        <translation>目前安裝的規則缺少武將 %1。</translation>
+    </message>
+    <message>
+        <source>Break the siege of %1</source>
+        <translation>解圍%1</translation>
+    </message>
+    <message>
+        <source>Protect %1</source>
+        <translation>保護%1</translation>
+    </message>
+    <message>
+        <source>%1 is under attack from %2.</source>
+        <translation>%2 正進攻%1。</translation>
+    </message>
+    <message>
+        <source>You arrived in %1.</source>
+        <translation>你抵達了%1。</translation>
+    </message>
+    <message>
+        <source>You visited %1. Friendship rose to %2.</source>
+        <translation>你拜訪了%1，友好升至 %2。</translation>
+    </message>
+    <message>
+        <source>%1 lent you %2 troops.</source>
+        <translation>%1 借給你 %2 名士兵。</translation>
+    </message>
+    <message>
+        <source>%1 is travelling with you.</source>
+        <translation>%1 正與你同行。</translation>
+    </message>
+    <message>
+        <source>You entered the service of %1.</source>
+        <translation>你投效了%1。</translation>
+    </message>
+    <message>
+        <source>You left the service of %1.</source>
+        <translation>你離開了%1的勢力。</translation>
+    </message>
+    <message>
+        <source>You founded your faction in %1.</source>
+        <translation>你在%1建立了自己的勢力。</translation>
+    </message>
+    <message>
+        <source>You recruited %1 troops.</source>
+        <translation>你招募了 %1 名直屬士兵。</translation>
+    </message>
+    <message>
+        <source>You waited a ten-day period.</source>
+        <translation>你等待了一旬。</translation>
+    </message>
+    <message>
+        <source>%1 sent troops to reinforce %2.</source>
+        <translation>%1 派兵增援%2。</translation>
+    </message>
+    <message>
+        <source>%2 marched on %1.</source>
+        <translation>%2 出兵攻打%1。</translation>
+    </message>
+    <message>
+        <source>Your friend escaped the battle for %1.</source>
+        <translation>友人已從%1戰場撤離。</translation>
+    </message>
+    <message>
+        <source>You broke the siege of %1.</source>
+        <translation>你解除了%1之圍。</translation>
+    </message>
+    <message>
+        <source>You lost the battle for %1 and continued your journey.</source>
+        <translation>你在%1戰敗，整頓餘部後繼續前行。</translation>
+    </message>
+    <message>
+        <source>%2 held %1.</source>
+        <translation>%2 守住了%1。</translation>
+    </message>
+    <message>
+        <source>%2 took %1.</source>
+        <translation>%2 奪取了%1。</translation>
+    </message>
+    <message>
+        <source>%1 travelled to %2.</source>
+        <translation>%1 前往%2。</translation>
+    </message>
+    <message>
+        <source>%2 troops returned to %1.</source>
+        <translation>%2 名借兵已歸還%1。</translation>
+    </message>
+    <message>
+        <source>You ordered an attack on %1.</source>
+        <translation>你下令進攻%1。</translation>
+    </message>
+    <message>
+        <source>You ordered reinforcements for %1.</source>
+        <translation>你下令增援%1。</translation>
+    </message>
+    <message>
+        <source>The pending order was cancelled.</source>
+        <translation>待執行的命令已取消。</translation>
+    </message>
+    <message>
+        <source>%1 city troops joined your command.</source>
+        <translation>%1 名城兵調入你的直屬部隊。</translation>
+    </message>
+    <message>
+        <source>%1 of your troops joined the city garrison.</source>
+        <translation>%1 名直屬士兵調入城防。</translation>
+    </message>
+    <message>
+        <source>Ruler</source>
+        <translation>君主</translation>
+    </message>
+    <message>
+        <source>Officer</source>
+        <translation>仕官</translation>
+    </message>
+    <message>
+        <source>Wanderer</source>
+        <translation>在野</translation>
+    </message>
+    <message>
+        <source>Pending attack on %1</source>
+        <translation>下旬出兵攻打%1</translation>
+    </message>
+    <message>
+        <source>Pending reinforcements for %1</source>
+        <translation>下旬出兵增援%1</translation>
+    </message>
+    <message>
+        <source>Order attack</source>
+        <translation>下令進攻</translation>
+    </message>
+    <message>
+        <source>Order reinforcements</source>
+        <translation>下令增援</translation>
+    </message>
+    <message>
+        <source>Wait one period</source>
+        <translation>等待一旬</translation>
+    </message>
+    <message>
+        <source>Request %1 troops</source>
+        <translation>請借 %1 名城兵</translation>
+    </message>
+    <message>
+        <source>Recruit your own troops</source>
+        <translation>招募直屬兵</translation>
+    </message>
+    <message>
+        <source>Found a faction (%1 troops)</source>
+        <translation>自立（至少 %1 名直屬兵）</translation>
+    </message>
+    <message>
+        <source>Leave service</source>
+        <translation>辭官</translation>
+    </message>
+    <message>
+        <source>Cancel order</source>
+        <translation>取消命令</translation>
+    </message>
+    <message>
+        <source>Transfer to your command</source>
+        <translation>城兵編入直屬</translation>
+    </message>
+    <message>
+        <source>Transfer to the garrison</source>
+        <translation>直屬編入城防</translation>
+    </message>
+    <message>
+        <source>Visit</source>
+        <translation>拜訪</translation>
+    </message>
+    <message>
+        <source>Invite to travel</source>
+        <translation>邀請同行</translation>
+    </message>
+    <message>
+        <source>Enter service</source>
+        <translation>投效</translation>
+    </message>
+    <message>
+        <source>%1 · %2 troops · due in %3</source>
+        <translation>%1 · %2 名 · %3 旬後歸還</translation>
+    </message>
+    <message>
+        <source>Xiaopei</source>
+        <translation>小沛</translation>
+    </message>
+    <message>
+        <source>Pengcheng</source>
+        <translation>彭城</translation>
+    </message>
+    <message>
+        <source>Xiapi</source>
+        <translation>下邳</translation>
+    </message>
+    <message>
+        <source>Langya</source>
+        <translation>琅邪</translation>
+    </message>
+    <message>
+        <source>Guangling</source>
+        <translation>廣陵</translation>
+    </message>
+    <message>
+        <source>Shouchun</source>
+        <translation>壽春</translation>
+    </message>
+    <message>
+        <source>Liu Bei</source>
+        <translation>劉備</translation>
+    </message>
+    <message>
+        <source>Zhao Yun</source>
+        <translation>趙雲</translation>
+    </message>
+    <message>
+        <source>Guan Yu</source>
+        <translation>關羽</translation>
+    </message>
+    <message>
+        <source>Zhang Fei</source>
+        <translation>張飛</translation>
+    </message>
+    <message>
+        <source>Lu Bu</source>
+        <translation>呂布</translation>
+    </message>
+    <message>
+        <source>Gao Shun</source>
+        <translation>高順</translation>
+    </message>
+    <message>
+        <source>Yuan Shu</source>
+        <translation>袁術</translation>
+    </message>
+    <message>
+        <source>Hua Xiong</source>
+        <translation>華雄</translation>
+    </message>
+</context>
+<context>
+    <name>CareerScene</name>
+    <message>
+        <source>Back</source>
+        <translation>返回</translation>
+    </message>
+    <message>
+        <source>Career in Xuzhou</source>
+        <translation>徐州生涯</translation>
+    </message>
+    <message>
+        <source>Choose a general</source>
+        <translation>選擇武將</translation>
+    </message>
+    <message>
+        <source>%1 · %2</source>
+        <translation>%1 · %2</translation>
+    </message>
+    <message>
+        <source>%1 · %2 under your command · %3 on loan</source>
+        <translation>%1 · 直屬 %2 名 · 借兵 %3 名</translation>
+    </message>
+    <message>
+        <source>Travelling with %1</source>
+        <translation>同行：%1</translation>
+    </message>
+    <message>
+        <source>Battle at %1 is paused. You can restart it from its opening position.</source>
+        <translation>%1戰事已暫停。可從該局開場重開。</translation>
+    </message>
+    <message>
+        <source>Resume battle</source>
+        <translation>繼續戰事</translation>
+    </message>
+    <message>
+        <source>Return to planning</source>
+        <translation>返回軍議</translation>
+    </message>
+    <message>
+        <source>Retry saving progress</source>
+        <translation>重試儲存進度</translation>
+    </message>
+    <message>
+        <source>Strategic map</source>
+        <translation>六城戰略圖</translation>
+    </message>
+    <message>
+        <source>%1, %2 troops</source>
+        <translation>%1，%2 名士兵</translation>
+    </message>
+    <message>
+        <source>Here · %1</source>
+        <translation>所在地 · %1</translation>
+    </message>
+    <message>
+        <source>Siege · %1</source>
+        <translation>遭圍攻 · %1</translation>
+    </message>
+    <message>
+        <source>%1 · Garrison %2</source>
+        <translation>%1 · 城兵 %2 名</translation>
+    </message>
+    <message>
+        <source>Present: %1</source>
+        <translation>在城人物：%1</translation>
+    </message>
+    <message>
+        <source>Travel to %1</source>
+        <translation>前往%1</translation>
+    </message>
+    <message>
+        <source>Conflicts</source>
+        <translation>戰事</translation>
+    </message>
+    <message>
+        <source>%1 · Commander %2 · %3 troops · %4 periods left</source>
+        <translation>%1 · 主將%2 · 兵力 %3 · 剩 %4 旬</translation>
+    </message>
+    <message>
+        <source>%1 asks for aid. Keep them alive for three turns or defeat the enemy commander.</source>
+        <translation>%1求援。保護友人三回合，或擊敗敵軍主將。</translation>
+    </message>
+    <message>
+        <source>Breaking the siege requires %1 troops and defeating the enemy commander within eight turns.</source>
+        <translation>正面解圍需要 %1 名士兵，並在八回合內擊敗敵軍主將。</translation>
+    </message>
+    <message>
+        <source>Protect and evacuate</source>
+        <translation>護友撤離</translation>
+    </message>
+    <message>
+        <source>Break the siege</source>
+        <translation>正面解圍</translation>
+    </message>
+    <message>
+        <source>At %1</source>
+        <translation>在%1</translation>
+    </message>
+    <message>
+        <source>%1 · %2 · Friendship %3</source>
+        <translation>%1 · %2 · 友好 %3</translation>
+    </message>
+    <message>
+        <source>Troop loans</source>
+        <translation>借兵明細</translation>
+    </message>
+    <message>
+        <source>Chronicle</source>
+        <translation>旬事紀錄</translation>
+    </message>
+    <message>
+        <source>%1 is paused. You can restart from the opening position.</source>
+        <translation>%1已暫停，可從該局開場重開。</translation>
+    </message>
+    <message>
+        <source>City affairs</source>
+        <translation>城務</translation>
+    </message>
+    <message>
+        <source>Tavern</source>
+        <translation>酒家</translation>
+    </message>
+    <message>
+        <source>Generals</source>
+        <translation>武將</translation>
+    </message>
+    <message>
+        <source>Grain escort</source>
+        <translation>護糧委託</translation>
+    </message>
+    <message>
+        <source>%1 → %2 · %3 periods left</source>
+        <translation>%1 → %2 · 剩 %3 旬</translation>
+    </message>
+    <message>
+        <source>%1 → %2 · Deadline: %3 periods from acceptance</source>
+        <translation>%1 → %2 · 接下後限 %3 旬</translation>
+    </message>
+    <message>
+        <source>There are no commissions here.</source>
+        <translation>這裡目前沒有委託。</translation>
+    </message>
+    <message>
+        <source>Last commission: %1</source>
+        <translation>上次委託：%1</translation>
+    </message>
+    <message>
+        <source>Use the strategic map to travel to %1.</source>
+        <translation>請從戰略圖沿路前往%1。</translation>
+    </message>
+    <message>
+        <source>Accept commission</source>
+        <translation>接受委託</translation>
+    </message>
+    <message>
+        <source>Protect the grain convoy</source>
+        <translation>保護運糧隊</translation>
+    </message>
+    <message>
+        <source>No other generals are in this city.</source>
+        <translation>此城目前沒有其他武將。</translation>
+    </message>
+    <message>
+        <source>General in this city</source>
+        <translation>同城武將</translation>
+    </message>
+    <message>
+        <source>Spar with %1</source>
+        <translation>與%1切磋</translation>
+    </message>
+    <message>
+        <source>Play Jink in response to a Slash to cancel its effect.</source>
+        <translation>【閃】可響應【殺】並抵消該次【殺】的效果。</translation>
+    </message>
+    <message>
+        <source>Lead the assault</source>
+        <translation>親征攻城</translation>
     </message>
 </context>
 </TS>
