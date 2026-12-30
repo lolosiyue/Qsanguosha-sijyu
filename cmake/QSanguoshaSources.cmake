@@ -170,6 +170,7 @@ set(QSAN_SOURCES
     src/ui/effects/effects-completion.cpp
     src/ui/effects/effects-policy.cpp
     src/ui/effects/effects-profile.cpp
+    src/ui/home/authorcontentlibrary.cpp
     src/ui/home/boot-cosmos-item.cpp
     src/ui/home/boot-splash.cpp
     src/ui/home/boot-video-item.cpp
@@ -409,6 +410,7 @@ set(QSAN_MOC_HEADERS
     src/ui/easytextpanel.h
     src/ui/card-overview-data.h
     src/ui/effects/effects-completion.h
+    src/ui/home/authorcontentlibrary.h
     src/ui/home/boot-cosmos-item.h
     src/ui/home/boot-splash.h
     src/ui/home/boot-video-item.h
@@ -469,6 +471,25 @@ set(QSAN_FORMS
     src/dialog/mainwindow.ui
     src/dialog/mainwindowserverlist.ui
 )
+
+# Register authoring sources after the shared engine target is declared.
+function(qsan_finalize_author_engine_sources)
+    if(TARGET qsanguosha_engine)
+        target_sources(qsanguosha_engine PRIVATE
+            src/core/author-content-catalog.h
+            src/core/author-content-catalog.cpp
+            src/core/author-content-store.h
+            src/core/author-content-store.cpp
+            src/core/author-session.h
+            src/core/author-session.cpp
+            src/core/author-lua-sandbox.h
+            src/core/author-lua-sandbox.cpp
+            src/core/author-skill-faults.h
+            src/core/author-skill-faults.cpp
+        )
+    endif()
+endfunction()
+cmake_language(DEFER CALL qsan_finalize_author_engine_sources)
 
 # Presentation-neutral client rule runtime. It owns the non-desktop ClientPlayer
 # meta-object and state model used by TUI today and by native/WASM frontends

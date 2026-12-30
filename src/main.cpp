@@ -16,6 +16,7 @@
 #include <qt_windows.h>
 #endif
 
+#include "author-session.h"
 #include "mainwindow.h"
 #include "boot-splash.h"
 #if !defined(QSAN_XP_LEGACY)
@@ -311,6 +312,23 @@ int main(int argc, char *argv[]) {
             || appArgs.contains("--asset-report")
             || (hasTestScenarioArg && appArgs.contains("-h")));
 
+    const QString authorOption = QStringLiteral("--author-standalone-session");
+    const int authorIndex = appArgs.indexOf(authorOption);
+    bool authorRequested = authorIndex >= 0;
+    for (const QString &arg : appArgs)
+        authorRequested |= arg.startsWith(authorOption + QLatin1Char('='));
+    if (authorRequested) {
+#if defined(Q_OS_ANDROID) || defined(QSAN_XP_LEGACY)
+        return 6;
+#else
+        // The parent supplies exactly the desktop entry point and its launch file.
+        if (authorIndex != 0 || appArgs.size() != 2 || appArgs.at(1).startsWith(QLatin1Char('-'))) {
+            fprintf(stderr, "Invalid author standalone arguments\n");
+            return 6;
+        }
+#endif
+    }
+
     // Reject unknown profile names so CI cannot silently run the default profile.
     {
         const EffectsProfileContract::CliOverride effectsCli =
@@ -438,6 +456,14 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    if (authorRequested) {
+        QString error;
+        if (!AuthorSession::initializeFromLaunchFile(appArgs.at(1), &error)) {
+            fprintf(stderr, "%s\n", qPrintable(error));
+            return 6;
+        }
+    }
+
     startupPhase.next("main.arguments_plugins_translations");
     // Print asset resolution and manifest state without starting a game.
     if (appArgs.contains(QStringLiteral("--asset-report"))) {
@@ -548,7 +574,8 @@ int main(int argc, char *argv[]) {
     // The boot animation runs on its own render thread while the engine blocks this one.
     BootSplash *bootSplash = nullptr;
     if (!headlessApp && !uiStartupSmoke && !multimediaSmoke && !effectsSmoke
-        && !replayInspection && !NetworkUiSmokeController::isRequested(appArgs) && BootSplash::wanted(appArgs))
+        && !replayInspection && !authorRequested && !NetworkUiSmokeController::isRequested(appArgs)
+        && BootSplash::wanted(appArgs))
         bootSplash = BootSplash::show();
     // Windows marks a window that stops reading messages for 5 s as hung and may freeze
     // it behind a ghost copy; the Lua extensions alone take longer than that.
@@ -880,6 +907,8 @@ int main(int argc, char *argv[]) {
         bootSplash->cover(main_window);
 #endif
     main_window->show();
+    if (AuthorSession::isActive())
+        QTimer::singleShot(0, main_window, &MainWindow::startAuthorStandaloneGame);
 
     const auto releaseGui = [main_window] {
         // Preserve the Engine lifetime boundary; GUI deletion must not trigger native or Lua teardown through MainWindow children.
