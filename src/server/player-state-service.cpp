@@ -16,6 +16,7 @@
 #include "standard.h"
 
 #include <QJsonDocument>
+#include <QSet>
 #include <QThread>
 
 #include <cstring>
@@ -54,6 +55,30 @@ QString akarinStatusKey(const ServerPlayer *player)
 	return QStringLiteral("inovation_akarin_status_") + player->objectName();
 }
 
+// Pin the exact name list per reader. Membership does not decide which
+// role, skill or private pile the recipient is permitted to see.
+struct ViewerIndex {
+	QStringList snapshot;
+	QSet<QString> names;
+
+	bool matches(const QStringList &viewers) const
+	{
+		return snapshot.size() == viewers.size() && snapshot.constData() == viewers.constData();
+	}
+
+	bool contains(const QStringList &viewers, const QString &name)
+	{
+		if (viewers.size() < 16) return viewers.contains(name);
+		if (!matches(viewers)) {
+			snapshot = viewers;
+			names = QSet<QString>(viewers.cbegin(), viewers.cend());
+		}
+		return names.contains(name);
+	}
+};
+
+thread_local ViewerIndex akarinViewers;
+
 }
 
 PlayerStateService::PlayerStateService(Room &room, RoomRuntime &runtime,
@@ -73,13 +98,37 @@ void PlayerStateService::setPlayerFlag(ServerPlayer *player, const QString &flag
 	broadcastProperty(player, "flags", flag);
 }
 
+void PlayerStateService::updateAkarinViewer(const QString &key, QStringList viewers, const QString &name, bool add)
+{
+	const bool indexed = !viewers.isEmpty() && akarinViewers.matches(viewers);
+	if (indexed) akarinViewers.snapshot = QStringList();
+
+	// Preserve the pre-notification list if a receiver replaced the live tag.
+	// A native QStringList contains no card references.
+	auto *stored = m_room.editTagSnapshot(key, viewers);
+	auto &next = stored ? *stored : viewers;
+	if (add) next.append(name);
+	else if (indexed && akarinViewers.names.size() == next.size() && next.constFirst() == name)
+		next.removeFirst(); // Normal expiration follows the original viewer order.
+	else next.removeAll(name); // Includes duplicate names in externally supplied lists.
+	if (indexed) {
+		if (add) akarinViewers.names.insert(name);
+		else akarinViewers.names.remove(name);
+		akarinViewers.snapshot = next;
+	}
+
+	if (next.isEmpty()) m_room.removeTag(key);
+	else if (stored) m_room.finishTagSet(key, true);
+	else m_room.setTag(key, next);
+}
+
 void PlayerStateService::akarinPlayer(ServerPlayer *player, ServerPlayer *to)
 {
 	if (!player) return;
 
 	const QString tagName = akarinStatusKey(player);
 	QStringList viewers = m_room.getTag(tagName).toStringList();
-	if (to && viewers.contains(to->objectName())) return;
+	if (to && akarinViewers.contains(viewers, to->objectName())) return;
 
 	m_room.setEmotion(player, QStringLiteral("akarin"));
 	LogMessage log;
@@ -88,20 +137,26 @@ void PlayerStateService::akarinPlayer(ServerPlayer *player, ServerPlayer *to)
 	log.from = player;
 
 	QList<ServerPlayer *> recipients;
+	QString name;
 	if (to) {
 		log.to << to;
 		recipients << to;
-		viewers << to->objectName();
+		name = to->objectName();
 	} else {
 		recipients = m_room.getOtherPlayers(player);
-		foreach (ServerPlayer *other, recipients) {
-			if (other && !viewers.contains(other->objectName()))
-				viewers << other->objectName();
+		QSet<QString> seen(viewers.cbegin(), viewers.cend());
+		for (ServerPlayer *other : std::as_const(recipients)) {
+			if (!other) continue;
+			const QString otherName = other->objectName();
+			if (seen.contains(otherName)) continue;
+			seen.insert(otherName);
+			viewers << otherName;
 		}
 	}
 	m_notifier.sendLog(log, to ? recipients : QList<ServerPlayer *>());
 	m_notifier.notifyAkarinVisibility(player, true, recipients);
-	m_room.setTag(tagName, viewers);
+	if (to) updateAkarinViewer(tagName, std::move(viewers), name, true);
+	else m_room.setTag(tagName, viewers);
 }
 
 void PlayerStateService::removeAkarinEffect(ServerPlayer *player, ServerPlayer *to)
@@ -109,11 +164,14 @@ void PlayerStateService::removeAkarinEffect(ServerPlayer *player, ServerPlayer *
 	if (!player) return;
 
 	const QString tagName = akarinStatusKey(player);
-	const QVariant stored = m_room.getTag(tagName);
-	if (!stored.isValid()) return;
-
-	QStringList viewers = stored.toStringList();
-	if (to && !viewers.contains(to->objectName())) return;
+	QStringList viewers;
+	{
+		const QVariant stored = m_room.getTag(tagName);
+		if (!stored.isValid()) return;
+		viewers = stored.toStringList();
+	}
+	const QString name = to ? to->objectName() : QString();
+	if (to && !akarinViewers.contains(viewers, name)) return;
 
 	LogMessage log;
 	log.type = to ? QStringLiteral("$RemoveAkarin")
@@ -123,25 +181,20 @@ void PlayerStateService::removeAkarinEffect(ServerPlayer *player, ServerPlayer *
 	if (to) {
 		log.to << to;
 		recipients << to;
-		viewers.removeAll(to->objectName());
 	} else {
 		recipients = m_room.getOtherPlayers(player);
-		viewers.clear();
 	}
 	m_notifier.sendLog(log, to ? recipients : QList<ServerPlayer *>());
 	m_notifier.notifyAkarinVisibility(player, false, recipients);
 
-	if (viewers.isEmpty())
-		m_room.removeTag(tagName);
-	else
-		m_room.setTag(tagName, viewers);
+	if (to) updateAkarinViewer(tagName, std::move(viewers), name, false);
+	else m_room.removeTag(tagName);
 }
 
 bool PlayerStateService::isAkarin(ServerPlayer *player, ServerPlayer *to) const
 {
 	if (!player || !to) return false;
-	return m_room.getTag(akarinStatusKey(player)).toStringList()
-		.contains(to->objectName());
+	return akarinViewers.contains(m_room.getTag(akarinStatusKey(player)).toStringList(), to->objectName());
 }
 
 bool PlayerStateService::isRoleRevealed(const ServerPlayer *player) const
@@ -155,9 +208,23 @@ bool PlayerStateService::canSeeRole(const ServerPlayer *viewer, const ServerPlay
 		return false;
 	if (viewer == target || isRoleRevealed(target)) return true;
 	// JSON-safe private state survives takeover; a grant applies to one identity only.
-	const QVariantMap grant = target->property("_role_visibility").toMap();
-	return grant.value("role").toString() == target->getRole()
-		&& grant.value("viewers").toStringList().contains(viewer->objectName());
+	const QVariant visibility = target->property("_role_visibility");
+	if (!visibility.isValid()) return false;
+	const QVariantMap grant = visibility.toMap();
+	if (grant.value(QStringLiteral("role")).toString() != target->getRole()) return false;
+	const auto viewers = grant.value(QStringLiteral("viewers")).toStringList();
+	if (viewers.size() < 16) return viewers.contains(viewer->objectName());
+
+	// World projections alternate targets on every observer. Preserve each
+	// target's exact list, but recheck its live role and grant on every read.
+	static thread_local QList<ServerPlayer *> roster;
+	static thread_local QHash<const ServerPlayer *, ViewerIndex> grants;
+	const auto players = m_room.getPlayers();
+	if (roster.size() != players.size() || roster.constData() != players.constData()) {
+		roster = players;
+		grants.clear();
+	}
+	return grants[target].contains(viewers, viewer->objectName());
 }
 
 void PlayerStateService::grantRoleVisibility(ServerPlayer *viewer, const ServerPlayer *target)
@@ -392,7 +459,8 @@ bool PlayerStateService::setPlayerMarkWithReceipt(ServerPlayer *player, const QS
     const std::function<void(const QString &, int, int)> &committed,
     QList<ServerPlayer *> onlyViewers)
 {
-	if (value == player->getMark(mark)) return false;
+	const int original = player->getMark(mark);
+	if (value == original) return false;
 
 	if (mark.endsWith("Clear") && value != 0 && !m_room.current) return false;
 
@@ -405,15 +473,16 @@ bool PlayerStateService::setPlayerMarkWithReceipt(ServerPlayer *player, const QS
 	markStruct.who = player;
 	markStruct.name = mark;
 	markStruct.count = value;
-	markStruct.gain = value - player->getMark(mark);
-	QVariant data = QVariant::fromValue(markStruct);
+	QVariant data;
 	if (trigger) {
+		markStruct.gain = value - original;
+		data = QVariant::fromValue(markStruct);
 		if (m_eventDispatcher.dispatch(MarkChange, player, data))
 			return false;
 		markStruct = data.value<MarkStruct>();
 	}
     // Re-read after MarkChange: nested commits may have changed the same mark.
-    const int before = player->getMark(markStruct.name);
+    const int before = trigger ? player->getMark(markStruct.name) : original;
     if (before == markStruct.count
         || (canCommit && !canCommit(markStruct.name, before, markStruct.count))) return false;
 	if (Config.EnableHegemony && onlyViewers.isEmpty()) {
@@ -606,11 +675,11 @@ bool PlayerStateService::broadcastProperty(ServerPlayer *owner,
 			{QStringLiteral("add"), pile.value(QStringLiteral("add"))}};
 		// The old packet's open_players is a server-side audience boundary. Do
 		// not discard it when normalizing the event into the shared protocol.
+		ViewerIndex audience;
+		const QStringList hidden(names.size(), QStringLiteral("unknown"));
 		for (ServerPlayer *receiver : m_room.getPlayers()) {
-			QStringList projected = names;
-			if (receiver != owner && !viewers.contains(receiver->objectName()))
-				for (QString &name : projected) name = QStringLiteral("unknown");
-			arg[QStringLiteral("general_names")] = projected;
+			const bool visible = receiver == owner || audience.contains(viewers, receiver->objectName());
+			arg[QStringLiteral("general_names")] = visible ? names : hidden;
 			m_notifier.doNotify(receiver, S_COMMAND_SET_PROPERTY, arg);
 		}
 		return true;

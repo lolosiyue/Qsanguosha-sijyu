@@ -133,6 +133,8 @@ QVariantMap DamageResolutionService::queryCardUseDamage(qint64 useEventId) const
 
 void DamageResolutionService::recordAppliedDamage(const DamageStruct &damage, int absorbed, int hpLoss)
 {
+    if (absorbed > 0 || hpLoss > 0)
+        m_room.recordPersonalStyleSlash(damage);
     if (!m_room.historyRecordingEnabled()) return;
     const QVariantMap event = m_room.m_resolutionHistory.findParent(
         m_room.currentHistoryEventId(), QStringLiteral("damage"), true);
@@ -155,13 +157,17 @@ void DamageResolutionService::recordAppliedDamage(const DamageStruct &damage, in
     m_room.m_resolutionHistory.updateEvent(id, {{QStringLiteral("applied"), true}});
 }
 
-void DamageResolutionService::applyDamageHp(ServerPlayer *player, const DamageStruct &damage, int absorbed, int hpLoss)
+int DamageResolutionService::applyDamageHp(ServerPlayer *player, const DamageStruct &damage, int absorbed, int hpLoss)
 {
-    m_room.m_playerState->setPlayerProperty(player, "hp", player->getHp() - hpLoss,
-        [this, damage, absorbed, hpLoss]() {
-            recordDamageComponent(damage, QStringLiteral("hp"), hpLoss);
-            recordAppliedDamage(damage, absorbed, hpLoss);
+    const int hpBefore = player->getHp();
+    int committed = 0;
+    m_room.m_playerState->setPlayerProperty(player, "hp", hpBefore - hpLoss,
+        [this, player, hpBefore, damage, absorbed, &committed]() {
+            committed = qMax(0, hpBefore - player->getHp());
+            recordDamageComponent(damage, QStringLiteral("hp"), committed);
+            recordAppliedDamage(damage, absorbed, committed);
         });
+    return committed;
 }
 
 void DamageResolutionService::recordDamageComponent(const DamageStruct &damage, const QString &component, int amount)
@@ -584,6 +590,7 @@ void DamageResolutionService::recover(ServerPlayer*player, const RecoverStruct&r
 	}
 
 	RecoverStruct recover_struct = data.value<RecoverStruct>();
+	recover_struct.actualRecover = 0;
 	recover_struct.recover = qMin(player->getMaxHp() - player->getHp(), recover_struct.recover);
 
 	m_room.setEmotion(player, "recover_hp");
@@ -603,13 +610,15 @@ void DamageResolutionService::recover(ServerPlayer*player, const RecoverStruct&r
 	recoverFact.insert(QStringLiteral("card"), m_room.historyCardSnapshot(recover_struct.card));
 	const qint64 recoverEventId = recoverHistory.id();
 	m_room.m_playerState->setPlayerProperty(player, "hp", qMin(hpBefore + recover_struct.recover, player->getMaxHp()),
-		[this, player, hpBefore, recoverEventId, recoverFact]() mutable {
+		[this, player, hpBefore, recoverEventId, recoverFact, &recover_struct]() mutable {
 			const int hpAfter = player->getHp();
-			if (!recoverEventId || hpAfter <= hpBefore) return;
+			recover_struct.actualRecover = qMax(0, hpAfter - hpBefore);
+			m_room.recordPersonalStylePeach(recover_struct, player, hpBefore, hpAfter);
+			if (!recoverEventId || recover_struct.actualRecover == 0) return;
 			// Freeze only this committed HP increase, before HpChanged may recover or damage again.
 			recoverFact.insert(QStringLiteral("hp_before"), hpBefore);
 			recoverFact.insert(QStringLiteral("hp_after"), hpAfter);
-			recoverFact.insert(QStringLiteral("amount"), hpAfter - hpBefore);
+			recoverFact.insert(QStringLiteral("amount"), recover_struct.actualRecover);
 			m_room.m_resolutionHistory.appendFact(recoverEventId, QStringLiteral("actual_recover"), recoverFact);
 		});
 
@@ -623,6 +632,9 @@ void DamageResolutionService::recover(ServerPlayer*player, const RecoverStruct&r
 		m_room.setTag("CurrentDying", currentdying);
 	}*/
 
+	auto committed = data.value<RecoverStruct>();
+	committed.actualRecover = recover_struct.actualRecover;
+	data.setValue(committed);
 	m_room.thread->trigger(HpRecover, &m_room, player, data);
 	recoverHistory.finish(QStringLiteral("completed"));
 }
@@ -641,6 +653,7 @@ ServerPlayer*DamageResolutionService::getSaver(ServerPlayer*player) const
 void DamageResolutionService::resolveDamage(DamageStruct damage)
 {
 	if (damage.damage<1 || !damage.to->isAlive()) return;
+	damage.actualDamage = 0;
 	Room::ResolutionScope resolution(m_room, QStringLiteral("damage"), damage.to, damage.from, damage.to);
 	ResolutionHistoryEventGuard damageHistory(m_room.m_resolutionHistory, QStringLiteral("damage"),
 		{{QStringLiteral("from"), damage.from ? damage.from->objectName() : QString()},
@@ -682,12 +695,26 @@ void DamageResolutionService::resolveDamage(DamageStruct damage)
 				break;
 			damage = data.value<DamageStruct>();
 
+			// Keep PreDamageDone disabled for the ordinary trigger stream. The
+			// expedition bonus belongs to the committed hit, after prevention
+			// and redirection, but before its amount is recorded or absorbed.
+			if (m_room.expeditionTacticsEnabled() && damage.from && damage.to && damage.to->isAlive()
+				&& damage.damage > 0
+				&& damage.by_user && !damage.chain && !damage.transfer) {
+				const QString skillName = QStringLiteral("expedition_tempered_edge");
+				QList<SkillInstanceRef> sources;
+				for (int id : damage.from->getValidSkillInstanceIds(skillName))
+					sources << SkillInstanceRef(damage.from->objectName(), SkillInstanceKey(skillName, id));
+				if (!sources.isEmpty()) {
+					m_room.thread->triggerSkillSources(PreDamageDone, &m_room, damage.from, data, sources);
+					damage = data.value<DamageStruct>();
+				}
+			}
+
 			prevented = false;
 			resolution.update(damage.from, damage.to);
 			m_room.m_damageStack.push_back(damage);
 			m_room.setTag("CurrentDamageStruct", data);
-
-			//m_room.thread->trigger(PreDamageDone, &m_room, damage.to, data);
 
 			if (damage.from){
 				m_room.doAnimate(1,damage.from->objectName(),damage.to->objectName());

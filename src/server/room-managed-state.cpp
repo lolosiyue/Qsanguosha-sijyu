@@ -1268,6 +1268,8 @@ bool RoomManagedState::publish(Candidate &&candidate, QString *error)
         auto *player = seat.player.data();
         std::swap(player->hp, seat.hp); std::swap(player->max_hp, seat.maxHp);
         std::swap(player->phase, seat.phase); player->marks.swap(seat.marks);
+        ++player->m_markGeneration;
+        player->invalidatePositiveMarks();
         if(m_running) {
             player->tag.swap(seat.rawTags);
             seat.stagedCombo->card=seat.liveCombo.data();
@@ -1277,7 +1279,8 @@ bool RoomManagedState::publish(Candidate &&candidate, QString *error)
         // pure derived cache without emitting skill/mark/HP signals.
         player->m_skillValidityCache.clear();
     }
-    // Swapped skill instances must also invalidate room-wide holder caches.
+    // Raw swaps bypass Player's individual setters.
+    Player::invalidateTagPresence();
     SkillSet::bump();
     if(m_running) m_room.tag.swap(data.native->rawRoomTags);
     else m_room.tag.swap(data.native->roomTags);
@@ -1335,4 +1338,7 @@ void RoomManagedState::publishRunning(NativeSlice &native) noexcept
     std::swap(m_room.m_numericStateHistoryStarted,native.numericHistory);std::swap(m_room._m_lastMovementId,native.movementId);
     auto &ai=*m_room.m_aiDecisions;ai.m_events.swap(native.aiEvents);std::swap(ai.m_eventSequence,native.aiSequence);
     ai.m_markViewers.swap(native.markViewers);ai.m_publicBoardValid=false;ai.m_distanceCacheValid=false;
+    // A swap can replace both visibility and history at the same sequence.
+    ++ai.m_markVisibilityVersion;
+    ai.m_publicEventsReady = false;
 }

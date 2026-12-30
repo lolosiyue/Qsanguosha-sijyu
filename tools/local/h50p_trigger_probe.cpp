@@ -32,16 +32,20 @@ struct RoomTestAccess {
         thread.event_stack << EventTriplet(GameReady, &room, nullptr)
                            << EventTriplet(CardsMoveOneTime, &room, nullptr);
     }
-    static void dispatch(RoomThread &thread, Room *room, TriggerSkill *skill) {
+    static void bind(RoomThread &thread, Room &room, TriggerSkill *skill) {
+        // Deferred rooms have no worker. Register once, outside the dispatch timer.
+        room.thread = &thread;
+        thread.addTriggerSkill(skill);
+    }
+    static void dispatch(RoomThread &thread, Room *room) {
         QVariant data;
-        QList<TriggerSkill *> skills{skill};
-        thread.triggerV2Skills(GameReady, room, nullptr, data, &skills);
+        thread.dispatchTrigger(GameReady, room, nullptr, data);
     }
 };
 
 class RecordProbe : public TriggerSkillV2 {
 public:
-    RecordProbe() : TriggerSkillV2("h50p_record_probe") {}
+    RecordProbe() : TriggerSkillV2("h50p_record_probe") { events << GameReady; }
     bool collectTriggerContexts(TriggerEvent, Room *, ServerPlayer *, QVariant &,
                                 QList<SkillContext> &) const override { return true; }
     void record(TriggerEvent, Room *, ServerPlayer *, SkillContext &ctx) const override {
@@ -86,7 +90,7 @@ int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     QString error;
-    check(QSanRuntimePaths::resolve(app.arguments(), &error), qPrintable(error));
+    if (!QSanRuntimePaths::resolve(app.arguments(), &error)) check(false, qPrintable(error));
     Engine engine;
     auto *room = new Room(nullptr, "50p", GameSessionConfig(26092924),
                           Room::RuntimeInitializationPolicy::Deferred);
@@ -134,9 +138,10 @@ int main(int argc, char **argv)
     printf("PASS: actual Engine invalidity gates: live marks/flags/attachment/death/revival, self exclusion, first flag, unconfigured fallback\n");
     {
         LuaRuntime lua(LuaRuntime::Auxiliary);
-        check(lua.initialize(&error), qPrintable(error));
+        if (!lua.initialize(&error)) check(false, qPrintable(error));
         LuaRuntime::Binding binding(lua);
-        check(lua.loadScript("lua/utilities.lua", &error), qPrintable(error));
+        if (!lua.addPackagePath("lua/lib/?.lua", &error)
+            || !lua.loadScript("lua/utilities.lua", &error)) check(false, qPrintable(error));
         QFile source("extensions/sijyuoffline.lua");
         check(source.open(QIODevice::ReadOnly), "open real offline callbacks");
         const QByteArray code = source.readAll();
@@ -211,30 +216,31 @@ int main(int argc, char **argv)
     const QString name = skill->objectName();
     players[0]->createSkillInstance(name, SourceAcquired);
     const int removed = players[40]->createSkillInstance(name, SourceAcquired);
+    RoomTestAccess::bind(thread, *room, skill);
     skill->callback = [&](SkillContext &ctx) {
         if (ctx.owner == players[0]) {
             players[30]->createSkillInstance(name, SourceAcquired);
             players[40]->removeSkillInstance(name, removed);
         }
     };
-    RoomTestAccess::dispatch(thread, room, skill);
+    RoomTestAccess::dispatch(thread, room);
     check(skill->seen == QStringList({"p0#1", "p30#1"}), "live additions and removals during record");
     skill->callback = {};
     skill->seen.clear();
     players[0]->createSkillInstance(name, SourceAcquired);
-    RoomTestAccess::dispatch(thread, room, skill);
+    RoomTestAccess::dispatch(thread, room);
     check(skill->seen == QStringList({"p0#1", "p0#2", "p30#1"}), "multiple instances and generation invalidation");
     skill->seen.clear();
-    RoomTestAccess::dispatch(thread, room, skill);
+    RoomTestAccess::dispatch(thread, room);
     check(skill->seen == QStringList({"p0#1", "p0#2", "p30#1"}), "cached positive IDs retain order");
     players[0]->removeSkillInstance(name, 1);
     players[0]->removeSkillInstance(name, 2);
     players[30]->removeSkillInstance(name, 1);
     skill->seen.clear();
-    RoomTestAccess::dispatch(thread, room, skill);
+    RoomTestAccess::dispatch(thread, room);
     check(skill->seen.isEmpty(), "empty ownership after detach");
     players[49]->createSkillInstance(name, SourceAcquired);
-    RoomTestAccess::dispatch(thread, room, skill);
+    RoomTestAccess::dispatch(thread, room);
     check(skill->seen == QStringList({"p49#1"}), "attachment after cached empty ownership");
     auto *nestedRoom = new Room(nullptr, "02p", GameSessionConfig(26092925),
                                 Room::RuntimeInitializationPolicy::Deferred);
@@ -245,12 +251,13 @@ int main(int argc, char **argv)
     nestedRoom->roomRuntime()->addSkills({nestedSkill});
     nestedPlayer->createSkillInstance(name, SourceAcquired);
     RoomThread nestedThread(nestedRoom);
+    RoomTestAccess::bind(nestedThread, *nestedRoom, nestedSkill);
     players[0]->createSkillInstance(name, SourceAcquired);
     skill->seen.clear();
     skill->callback = [&](SkillContext &ctx) {
-        if (ctx.owner == players[0]) RoomTestAccess::dispatch(nestedThread, nestedRoom, nestedSkill);
+        if (ctx.owner == players[0]) RoomTestAccess::dispatch(nestedThread, nestedRoom);
     };
-    RoomTestAccess::dispatch(thread, room, skill);
+    RoomTestAccess::dispatch(thread, room);
     check(skill->seen == QStringList({"p0#3", "p49#1"}), "outer ownership survives nested room dispatch");
     check(nestedSkill->seen == QStringList({"nested#1"}), "nested room uses its own owners");
     skill->callback = {};
@@ -268,7 +275,7 @@ int main(int argc, char **argv)
     check(ai->calls == 2 && board->calls == 0, "startup legacy route avoids snapshot build");
     QElapsedTimer timer;
     timer.start();
-    for (int i = 0; i < 1000; ++i) RoomTestAccess::dispatch(thread, room, skill);
+    for (int i = 0; i < 1000; ++i) RoomTestAccess::dispatch(thread, room);
     printf("PASS: roster mutation, alive flags, V2 live record mutations, multiple instances, empty ownership, nested rooms, startup consent without snapshot; 1000 dispatches %.3f ms\n", timer.nsecsElapsed()/1e6);
     std::fflush(stdout);
     std::_Exit(0); // Native fixture deliberately does not exercise worker shutdown.

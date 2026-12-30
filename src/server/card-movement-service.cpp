@@ -9,13 +9,16 @@
 #include "standard.h"
 
 #include <QScopeGuard>
+#include <QScopedValueRollback>
 #include <QSet>
 #include <QDebug>
 #include <QElapsedTimer>
+#include <QJsonDocument>
 
 #include <algorithm>
 #include <functional>
 #include <vector>
+#include <utility>
 
 using namespace QSanProtocol;
 
@@ -122,6 +125,11 @@ void retainMoveOrigin(CardsMoveOneTimeStruct &move, const QMap<int, CardsMoveStr
 
 QList<CardsMoveOneTimeStruct> moveDataItems(const QVariant &data)
 {
+    if (data.userType() == qMetaTypeId<CardsMoveOneTimeStruct>()) {
+        const auto &move = *static_cast<const CardsMoveOneTimeStruct *>(data.constData());
+        if (move.card_ids.isEmpty()) return {};
+        return {move};
+    }
     QList<CardsMoveOneTimeStruct> result;
     // Accept both native events and batch callbacks, including an empty batch.
     const QVariantList values = data.canConvert<CardsMoveOneTimeStruct>()
@@ -203,21 +211,8 @@ void appendMoveHistoryFacts(Room &room, ResolutionHistoryEventGuard &guard,
     }
 }
 
-bool compareByActionOrderOneTime(CardsMoveOneTimeStruct move1,
-                                 CardsMoveOneTimeStruct move2)
-{
-    Player *a = move1.from;
-    Player *b = move2.from;
-    if (a == nullptr) a = move1.to;
-    if (b == nullptr) b = move2.to;
-
-    if (a == nullptr || b == nullptr) return a != nullptr;
-    if (a == b) return false;
-    ServerPlayer *sa = static_cast<ServerPlayer *>(a);
-    return sa->getRoom()->getFront(sa, static_cast<ServerPlayer *>(b)) == sa;
-}
-
-bool compareByActionOrder(CardsMoveStruct move1, CardsMoveStruct move2)
+template<typename Move>
+bool compareByActionOrder(const Move &move1, const Move &move2)
 {
     Player *a = move1.from;
     Player *b = move2.from;
@@ -634,6 +629,8 @@ void CardMovementService::drawCards(QList<ServerPlayer *> players, QList<int> nL
         request.visible = visible;
         histories.emplace_back(new DrawHistoryEntry(m_room, request));
     }
+    const bool initial = reason == QLatin1String("InitialHandCards");
+    RoomThread::SeatBroadcast drawing(m_room.getThread(), DrawNCards, initial ? players.size() : 0);
     for (const auto &history : histories) {
         DrawStruct &draw = history->draw;
         // A skipped seat is complete before later seats' callbacks can abort the batch.
@@ -646,7 +643,7 @@ void CardMovementService::drawCards(QList<ServerPlayer *> players, QList<int> nL
             continue;
         }
         QVariant data = QVariant::fromValue(draw);
-        m_room.getThread()->trigger(DrawNCards, &m_room, draw.who, data);
+        drawing.notify(draw.who, data);
         draw = data.value<DrawStruct>();
         draw.historyEventId = history->event.id();
         history->prepared = true;
@@ -669,21 +666,34 @@ void CardMovementService::drawCards(QList<ServerPlayer *> players, QList<int> nL
         movedHistories << history.get();
         datas << QVariant::fromValue(draw);
     }
-    moveCardsAtomic(moves, visible, false);
+    {
+        // Nested draws must never acknowledge the outer draw's submissions.
+        const auto *thread = m_room.getThread();
+        const auto *opening = thread && thread->m_sampleOpening && moves.size() > 1
+            && reason == QLatin1String("InitialHandCards") ? &moves : nullptr;
+        QScopedValueRollback<const QList<CardsMoveStruct> *> scope(m_openingSubmissions, opening);
+        moveCardsAtomic(moves, visible, false);
+    }
 
     for (DrawHistoryEntry *history : movedHistories)
         history->recordResult("completed");
+    RoomThread::SeatBroadcast drawn(m_room.getThread(), AfterDrawNCards, initial ? moves.size() : 0);
     for (int i = 0; i < moves.length(); ++i) {
         const qint64 eventId = movedHistories[i]->event.id();
         {
             ResolutionHistoryContextGuard context(m_room.resolutionHistory(), eventId);
-            m_room.getThread()->trigger(AfterDrawNCards, &m_room,
-                                        static_cast<ServerPlayer *>(moves[i].to), datas[i]);
+            drawn.notify(static_cast<ServerPlayer *>(moves[i].to), datas[i]);
             DrawStruct after = datas[i].value<DrawStruct>();
             after.historyEventId = eventId;
             datas[i] = QVariant::fromValue(after);
         }
         movedHistories[i]->event.finish();
+        RoomThread *thread = m_room.getThread();
+        if (thread->m_sampleOpening && reason == QLatin1String("InitialHandCards")
+            && moves.size() > 1 && (i == 0 || (i + 1) % 100 == 0 || i + 1 == moves.size())
+            && !thread->suppressOptionalDispatch() && !thread->isCascadeCancelled())
+            qInfo() << "OPENING_AFTER_DRAW" << i + 1 << "of" << moves.size()
+                    << "steps" << thread->m_dispatchBudget.steps();
     }
 }
 
@@ -1089,22 +1099,25 @@ void CardMovementService::fillMoveInfo(CardsMoveStruct &move, int id) const
 QList<CardsMoveStruct> CardMovementService::normalizeMoves(
     QList<CardsMoveStruct> cardsMoves)
 {
-    QList<int> ids;
+    QSet<int> ids;
+    ids.reserve(cardsMoves.size());
     QList<CardsMoveStruct> allSubMoves;
+    allSubMoves.reserve(cardsMoves.size());
     foreach (CardsMoveStruct move, cardsMoves) {
         QMap<_MoveSourceClassifier, QList<int>> moveMap;
         foreach (int id, move.card_ids) {
-            if (ids.contains(id)) continue;
+            const auto previous = ids.size();
+            ids.insert(id);
+            if (ids.size() == previous) continue;
             fillMoveInfo(move, id);
             moveMap[_MoveSourceClassifier(move)] << id;
-            ids << id;
         }
-        foreach (_MoveSourceClassifier classifier, moveMap.keys()) {
-            classifier.copyTo(move);
+        for (auto it = moveMap.cbegin(); it != moveMap.cend(); ++it) {
+            it.key().copyTo(move);
             if (move.from != move.to
                 || move.from_place != move.to_place
                 || move.from_pile_name != move.to_pile_name) {
-                move.card_ids = moveMap[classifier];
+                move.card_ids = it.value();
                 allSubMoves << move;
             }
         }
@@ -1113,49 +1126,53 @@ QList<CardsMoveStruct> CardMovementService::normalizeMoves(
 }
 
 QList<CardsMoveOneTimeStruct> CardMovementService::mergeMoves(
-    QList<CardsMoveStruct> cardsMoves)
+    const QList<CardsMoveStruct> &cardsMoves)
 {
+    // Accumulate each classifier directly. The original insertion order
+    // within a group and the final move's last-hand flag are both observable.
+    QMap<_MoveMergeClassifier, CardsMoveOneTimeStruct> moveMap;
+    for (const CardsMoveStruct &move : cardsMoves) {
+        auto &group = moveMap[_MoveMergeClassifier(move)];
+        group.card_ids.append(move.card_ids);
+        group.last_hand_suits << move.last_hand_suits;
+        group.is_last_handcard = move.is_last_handcard;
+        for (qsizetype i = 0; i < move.card_ids.size(); ++i) {
+            group.from_places.append(move.from_place);
+            group.from_pile_names.append(move.from_pile_name);
+            group.open.append(move.open);
+        }
+    }
     QList<CardsMoveOneTimeStruct> result;
-    QMap<_MoveMergeClassifier, QList<CardsMoveStruct>> moveMap;
-    foreach (CardsMoveStruct move, cardsMoves)
-        moveMap[_MoveMergeClassifier(move)].append(move);
-
-    foreach (_MoveMergeClassifier classifier, moveMap.keys()) {
-        CardsMoveOneTimeStruct moveOneTime;
+    result.reserve(moveMap.size());
+    for (auto it = moveMap.begin(); it != moveMap.end(); ++it) {
+        const auto &classifier = it.key();
+        auto &moveOneTime = it.value();
         moveOneTime.from = classifier.m_from;
         moveOneTime.to = classifier.m_to;
         moveOneTime.reason = classifier.m_reason;
         moveOneTime.to_place = classifier.m_to_place;
         moveOneTime.to_pile_name = classifier.m_to_pile_name;
-        foreach (CardsMoveStruct move, moveMap[classifier]) {
-            moveOneTime.card_ids.append(move.card_ids);
-            moveOneTime.last_hand_suits << move.last_hand_suits;
-            moveOneTime.is_last_handcard = move.is_last_handcard;
-            for (int i = 0; i < move.card_ids.length(); ++i) {
-                moveOneTime.from_places.append(move.from_place);
-                moveOneTime.from_pile_names.append(move.from_pile_name);
-                moveOneTime.open.append(move.open);
-            }
-        }
         result.append(moveOneTime);
     }
     if (result.length() > 1)
-        std::sort(result.begin(), result.end(), compareByActionOrderOneTime);
+        std::sort(result.begin(), result.end(), compareByActionOrder<CardsMoveOneTimeStruct>);
     return result;
 }
 
 QList<CardsMoveStruct> CardMovementService::splitMoves(
-    QList<CardsMoveOneTimeStruct> moveOneTimes)
+    const QList<CardsMoveOneTimeStruct> &moveOneTimes)
 {
     QList<CardsMoveStruct> cardMoves;
     QMap<_MoveSeparateClassifier, QList<int>> moveMap;
-    foreach (CardsMoveOneTimeStruct moveOneTime, moveOneTimes) {
+    for (const CardsMoveOneTimeStruct &moveOneTime : moveOneTimes) {
         for (int i = 0; i < moveOneTime.card_ids.length(); ++i)
             moveMap[_MoveSeparateClassifier(moveOneTime, i)] << moveOneTime.card_ids[i];
     }
 
-    foreach (_MoveSeparateClassifier classifier, moveMap.keys()) {
-        CardsMoveStruct cardMove(moveMap[classifier], classifier.m_from,
+    cardMoves.reserve(moveMap.size());
+    for (auto it = moveMap.cbegin(); it != moveMap.cend(); ++it) {
+        const auto &classifier = it.key();
+        CardsMoveStruct cardMove(it.value(), classifier.m_from,
                                  classifier.m_to, classifier.m_from_place,
                                  classifier.m_to_place, classifier.m_reason);
         if (classifier.m_from)
@@ -1185,7 +1202,7 @@ QList<CardsMoveStruct> CardMovementService::splitMoves(
         cardMoves.append(cardMove);
     }
     if (cardMoves.length() > 1)
-        std::sort(cardMoves.begin(), cardMoves.end(), compareByActionOrder);
+        std::sort(cardMoves.begin(), cardMoves.end(), compareByActionOrder<CardsMoveStruct>);
     return cardMoves;
 }
 
@@ -1226,8 +1243,10 @@ QList<CardsMoveOneTimeStruct> CardMovementService::triggerMoveBatch(
 {
     if (moves.isEmpty()) return {};
     QVariant data = moveDataValue(moves);
-    for (ServerPlayer *player : m_room.getAllPlayers()) {
-        const bool stopped = m_room.getThread()->trigger(event, &m_room, player, data);
+    const auto players = m_room.getAllPlayers();
+    RoomThread::SeatBroadcast batch(m_room.getThread(), event, players.size());
+    for (ServerPlayer *player : players) {
+        const bool stopped = batch.notify(player, data);
         if (event == BeforeCardsMoveBatch && stopped) return {};
     }
     return moveDataItems(data);
@@ -1236,29 +1255,132 @@ QList<CardsMoveOneTimeStruct> CardMovementService::triggerMoveBatch(
 QList<CardsMoveOneTimeStruct> CardMovementService::triggerSingleMoves(
     TriggerEvent event, const QList<CardsMoveOneTimeStruct> &moves)
 {
+    if (moves.isEmpty()) return {};
+    // Only the first native opening batch in each direction is eligible.
+    // Reserve it before callbacks, so nested draws cannot claim the same pass.
+    bool &dispatched = event == BeforeCardsMove ? m_initialBeforeDispatched : m_initialAfterDispatched;
+    RoomThread *thread = m_room.getThread();
+    const bool shareOpeningCharge = m_room.getMode() == QLatin1String("1000p");
+    const bool opening = !dispatched && moves.size() > 1 && moves.size() <= 1000
+        && (shareOpeningCharge || thread->m_sampleOpening)
+        && std::all_of(moves.cbegin(), moves.cend(), [](const CardsMoveOneTimeStruct &move) {
+            return !move.from && move.to && move.to_place == Player::PlaceHand
+                && move.reason.m_reason == CardMoveReason::S_REASON_DRAW
+                && move.reason.m_skillName == QStringLiteral("InitialHandCards");
+        });
+    if (opening) dispatched = true;
+    const bool startup = !thread->event_stack.isEmpty() && thread->event_stack.constFirst().event() == GameReady
+        && !thread->m_settlementOwner;
+    const bool rootDeal = opening && startup && thread->event_stack.size() == 1;
+    // Only the native initial batch shares its event charge. Other native
+    // moves during startup and turns may share their fixed scan only.
+    QScopedValueRollback<quint64> openingScope(thread->m_openingMoveCascade);
+    if (rootDeal && shareOpeningCharge) thread->m_openingMoveCascade = thread->cascadeId();
+    const bool sample = rootDeal && thread->m_sampleOpening;
+    RoomThread::MoveSample timings;
+    QScopedValueRollback<RoomThread::MoveSample *> batchScope(thread->m_openingBatch);
+    if (sample) thread->m_openingBatch = &timings;
+    int moveNumber = 0;
+    QElapsedTimer clock;
+    if (sample) {
+        qInfo() << "OPENING_MOVE_BEGIN" << int(event) << moves.size();
+        clock.start();
+    }
     QList<CardsMoveOneTimeStruct> result;
+    result.reserve(moves.size());
     for (const CardsMoveOneTimeStruct &move : moves) {
-        QList<CardsMoveOneTimeStruct> parts{move};
-        for (ServerPlayer *player : m_room.getAllPlayers()) {
+        ++moveNumber;
+        // A single typed move can be handed to the next seat directly, including
+        // in-place edits. Keep the same seat snapshot as the original loop.
+        const auto players = m_room.getAllPlayers();
+        QVariant data = QVariant::fromValue(move);
+        RoomThread::SeatBroadcast broadcast(thread, event, players.size());
+        const int sampleSeat = sample && !players.isEmpty() ? (moveNumber * 137) % players.size() : -1;
+        int seat = 0;
+        for (; seat < players.size(); ++seat) {
+            if (seat == sampleSeat) {
+                timings.depth = thread->event_stack.size() + 1;
+                QScopedValueRollback<RoomThread::MoveSample *> sampling(thread->m_moveSample, &timings);
+                broadcast.notify(players.at(seat), data);
+            } else {
+                broadcast.notify(players.at(seat), data);
+            }
+            if (data.userType() != qMetaTypeId<CardsMoveOneTimeStruct>()) {
+                ++seat;
+                break;
+            }
+            const auto &current = *static_cast<const CardsMoveOneTimeStruct *>(data.constData());
+            if (current.card_ids.isEmpty()) break;
+            if (event == CardsMoveOneTime && (!move.m_equipmentSourcesBefore.isEmpty()
+                                              || !current.m_equipmentSourcesBefore.isEmpty())) {
+                ++seat;
+                break;
+            }
+        }
+        QList<CardsMoveOneTimeStruct> parts = moveDataItems(data);
+        // Splits, cancellations and physical equipment receipts retain the
+        // per-part path. Rebuild provenance from the admitted move only.
+        const auto restoreSources = [&move, event](QList<CardsMoveOneTimeStruct> &items) {
+            if (event != CardsMoveOneTime) return;
+            for (auto &item : items) {
+                item.m_equipmentSourcesBefore.clear();
+                for (int id : item.card_ids)
+                    if (move.m_equipmentSourcesBefore.contains(id))
+                        item.m_equipmentSourcesBefore.insert(id, move.m_equipmentSourcesBefore.value(id));
+            }
+        };
+        restoreSources(parts);
+        for (; seat < players.size() && !parts.isEmpty(); ++seat) {
             QList<CardsMoveOneTimeStruct> updated;
             for (const CardsMoveOneTimeStruct &part : parts) {
-                QVariant data = QVariant::fromValue(part);
-                m_room.getThread()->trigger(event, &m_room, player, data);
-                // A replacement can split or cancel a move. Subsequent player
-                // dispatches receive typed moves, never a list or empty shell.
-                updated << moveDataItems(data);
+                QVariant partData = QVariant::fromValue(part);
+                m_room.getThread()->trigger(event, &m_room, players.at(seat), partData);
+                updated << moveDataItems(partData);
             }
-            if (event == CardsMoveOneTime) {
-                for (CardsMoveOneTimeStruct &updatedMove : updated) {
-                    updatedMove.m_equipmentSourcesBefore.clear();
-                    for (int id : updatedMove.card_ids)
-                        if (move.m_equipmentSourcesBefore.contains(id))
-                            updatedMove.m_equipmentSourcesBefore.insert(id, move.m_equipmentSourcesBefore.value(id));
-                }
-            }
-            parts = updated;
+            restoreSources(updated);
+            parts = std::move(updated);
         }
         result << parts;
+        if (sample && !thread->suppressOptionalDispatch()
+            && (moveNumber == 1 || moveNumber % 25 == 0 || moveNumber == moves.size())) {
+            const auto top = [](const auto &times, int count, int divisor) {
+                auto definitions = times.keys();
+                std::sort(definitions.begin(), definitions.end(), [&](auto *a, auto *b) {
+                    return times.value(a) > times.value(b);
+                });
+                QStringList items;
+                for (const auto *skill : std::as_const(definitions)) {
+                    if (items.size() == count) break;
+                    items << skill->objectName() + '=' + QString::number(times.value(skill) / divisor);
+                }
+                return items.join(',');
+            };
+            qInfo().noquote() << "OPENING_MOVE_PROFILE" << int(event) << moveNumber
+                << "ms" << clock.elapsed() << "events" << thread->m_dispatchBudget.events()
+                << "steps" << thread->m_dispatchBudget.steps()
+                << "record_us" << top(timings.records, 8, 1000) << "candidate_us" << top(timings.candidates, 8, 1000);
+            qInfo().noquote() << "OPENING_MOVE_PHASES" << int(event) << moveNumber
+                << "sort_us" << timings.sortNs / 1000 << "sync_us" << timings.syncNs / 1000
+                << "v2_us" << timings.v2Ns / 1000 << "main_us" << timings.mainNs / 1000
+                << "event_us" << timings.eventNs / 1000 << "filter_us" << timings.filterNs / 1000
+                << "selections" << top(timings.selected, 16, 1);
+            if (event == CardsMoveOneTime)
+                qInfo().noquote() << "OPENING_AI_MOVES" << moveNumber
+                    << "recipient_ms" << timings.recipientNs / 1000000 << "recipients" << timings.recipientCalls
+                    << "observer_ms" << timings.observerNs / 1000000 << "observers" << timings.observerCalls;
+            if (moveNumber == 1 || moveNumber % 100 == 0 || moveNumber == 25 || moveNumber == moves.size()) {
+                QStringList steps;
+                for (int index = 0; index < NumOfEvents; ++index) {
+                    const auto value = thread->m_openingSteps[index];
+                    if (value) steps << QString::number(index) + '=' + QString::number(value);
+                }
+                qInfo().noquote() << "OPENING_EVENT_STEPS" << int(event) << moveNumber << steps.join(',');
+            }
+            if (moveNumber == 25) {
+                qInfo().noquote() << "OPENING_MOVE_RECORDS" << int(event) << top(timings.records, 128, 1000);
+                qInfo().noquote() << "OPENING_MOVE_CANDIDATES" << int(event) << top(timings.candidates, 256, 1000);
+            }
+        }
     }
     return result;
 }
@@ -1274,23 +1396,33 @@ QList<CardsMoveOneTimeStruct> CardMovementService::beforeMoves(
     return result;
 }
 
+static bool hasPendingPile(const QList<CardsMoveOneTimeStruct> &moves)
+{
+    return std::any_of(moves.cbegin(), moves.cend(), [](const auto &move) {
+        return move.to && move.to_place == Player::PlaceSpecial && !move.to_pile_name.isEmpty();
+    });
+}
+
 void CardMovementService::reconcilePendingPiles(
     const QList<CardsMoveOneTimeStruct> &before,
     const QList<CardsMoveOneTimeStruct> &after)
 {
+    // Most moves never reserve a private pile. For the ones that do, match
+    // the exact (destination, pile, id) rather than rescanning all replacements.
+    if (!hasPendingPile(before)) return;
+    QHash<QPair<Player *, QString>, QSet<int>> retained;
+    for (const auto &replacement : after) {
+        if (!replacement.to || replacement.to_place != Player::PlaceSpecial
+            || replacement.to_pile_name.isEmpty()) continue;
+        auto &ids = retained[qMakePair(replacement.to, replacement.to_pile_name)];
+        for (int id : replacement.card_ids) ids.insert(id);
+    }
     for (const CardsMoveOneTimeStruct &move : before) {
         if (!move.to || move.to_place != Player::PlaceSpecial || move.to_pile_name.isEmpty()) continue;
+        const auto kept = retained.constFind(qMakePair(move.to, move.to_pile_name));
         for (int i = 0; i < move.card_ids.size(); ++i) {
             const int id = move.card_ids[i];
-            bool retained = false;
-            for (const CardsMoveOneTimeStruct &replacement : after) {
-                if (replacement.to == move.to && replacement.to_place == Player::PlaceSpecial
-                    && replacement.to_pile_name == move.to_pile_name && replacement.card_ids.contains(id)) {
-                    retained = true;
-                    break;
-                }
-            }
-            if (retained) continue;
+            if (kept != retained.cend() && kept->contains(id)) continue;
             // Never erase a real private-pile card moved by a nested callback.
             // A pre-reserved second pile is distinguished from its source pile.
             if (getCardOwner(id) == move.to && getCardPlace(id) == Player::PlaceSpecial) {
@@ -1305,13 +1437,24 @@ void CardMovementService::reconcilePendingPiles(
     }
 }
 
-QVariant CardMovementService::afterMoves(QList<CardsMoveOneTimeStruct> moves)
+QVariant CardMovementService::afterMoves(QList<CardsMoveOneTimeStruct> moves, const QElapsedTimer *initialHandTimer)
 {
+    // The existing room profiler is cumulative. Bracket just the initial hand
+    // so startup and subsequent AI decisions can be excluded from the counts.
+    const bool traceDispatch = initialHandTimer && Config.value("RoomThreadPerfTrace", false).toBool();
+    const auto logDispatch = [&](const char *boundary) {
+        const auto profile = m_room.getThread()->triggerDispatchProfile();
+        qWarning().noquote() << "[INITIAL_HAND_DISPATCH]" << boundary
+            << QJsonDocument::fromVariant(profile).toJson(QJsonDocument::Compact);
+    };
+    if (traceDispatch) logDispatch("begin");
     QMap<int, EquipmentMoveSource> equipmentSourcesBefore;
     for (const CardsMoveOneTimeStruct &move : moves)
         for (auto it = move.m_equipmentSourcesBefore.cbegin(); it != move.m_equipmentSourcesBefore.cend(); ++it)
             equipmentSourcesBefore.insert(it.key(), it.value());
+    const qint64 preStart = initialHandTimer ? initialHandTimer->nsecsElapsed() : 0;
     moves = triggerMoveBatch(PreCardsMoveBatch, moves);
+    const qint64 preEnd = initialHandTimer ? initialHandTimer->nsecsElapsed() : 0;
     // Batch observers may rebuild the payload; committed provenance is native.
     for (CardsMoveOneTimeStruct &move : moves) {
         move.m_equipmentSourcesBefore.clear();
@@ -1319,8 +1462,19 @@ QVariant CardMovementService::afterMoves(QList<CardsMoveOneTimeStruct> moves)
             if (equipmentSourcesBefore.contains(id))
                 move.m_equipmentSourcesBefore.insert(id, equipmentSourcesBefore.value(id));
     }
+    const auto groups = moves.size();
+    const qint64 singleStart = initialHandTimer ? initialHandTimer->nsecsElapsed() : 0;
     moves = triggerSingleMoves(CardsMoveOneTime, moves);
-    return moveDataValue(triggerMoveBatch(CardsMoveBatch, moves));
+    const qint64 singleEnd = initialHandTimer ? initialHandTimer->nsecsElapsed() : 0;
+    QVariant result = moveDataValue(triggerMoveBatch(CardsMoveBatch, moves));
+    if (initialHandTimer) {
+        const qint64 batchEnd = initialHandTimer->nsecsElapsed();
+        qWarning().noquote() << "[INITIAL_HAND_STAGES] groups" << groups
+            << "pre_batch_ns" << preEnd - preStart << "single_ns" << singleEnd - singleStart
+            << "post_batch_ns" << batchEnd - singleEnd;
+        if (traceDispatch) logDispatch("end");
+    }
+    return result;
 }
 
 QVariant CardMovementService::moveCardsSub(QList<CardsMoveStruct> cardsMoves,
@@ -1328,38 +1482,19 @@ QVariant CardMovementService::moveCardsSub(QList<CardsMoveStruct> cardsMoves,
 {
     cardsMoves = normalizeMoves(cardsMoves);
     if (cardsMoves.isEmpty()) return QVariantList();
-    const QList<CardsMoveOneTimeStruct> requestedMoves = mergeMoves(cardsMoves);
-
-    QList<CardsMoveStruct> filteredMoves;
-    foreach (CardsMoveStruct move, cardsMoves) {
-        CardsMoveStruct filteredMove = move;
-        filteredMove.card_ids.clear();
-        foreach (int id, move.card_ids) {
-            if (!move.from) {
-                filteredMove.card_ids << id;
-                continue;
-            }
-            bool allowed = true;
-            switch (move.to_place) {
-            case Player::PlaceHand:
-                allowed = move.from->canGet(move.from, id);
-                break;
-            case Player::PlaceEquip:
-            case Player::PlaceDelayedTrick:
-            case Player::PlaceJudge:
-                allowed = move.from->canMove(move.from, id);
-                break;
-            default:
-                break;
-            }
-            if (!allowed) continue;
-            filteredMove.card_ids << id;
-        }
-        if (!filteredMove.card_ids.isEmpty())
-            filteredMoves << filteredMove;
+    // The permission filter never removes PlaceSpecial reservations. The first
+    // operation that may change them is beforeMoves(), which reconciles them
+    // even on cancellation. Avoid two extra merges just to compare identical piles.
+    for (CardsMoveStruct &move : cardsMoves) {
+        if (!move.from) continue;
+        const bool take = move.to_place == Player::PlaceHand;
+        if (!take && move.to_place != Player::PlaceEquip && move.to_place != Player::PlaceDelayedTrick
+            && move.to_place != Player::PlaceJudge) continue;
+        move.card_ids.removeIf([&](int id) {
+            return take ? !move.from->canGet(move.from, id) : !move.from->canMove(move.from, id);
+        });
     }
-    cardsMoves = filteredMoves;
-    reconcilePendingPiles(requestedMoves, mergeMoves(cardsMoves));
+    cardsMoves.removeIf([](const CardsMoveStruct &move) { return move.card_ids.isEmpty(); });
     if (cardsMoves.isEmpty()) return QVariantList();
 
     ResolutionHistoryEventGuard historyGuard(
@@ -1554,7 +1689,7 @@ QVariant CardMovementService::commitMovesInternal(QList<CardsMoveStruct> cardsMo
                              << lagTimer.elapsed() << "ms";
 
     QList<int> selectedToDiscard;
-    QList<int> processedIds;
+    QSet<int> processedIds;
     QList<CardsMoveStruct> invalidEquipMoves;
     foreach (CardsMoveStruct move, cardsMoves) {
         if (move.to_place != Player::PlaceEquip || !move.to) continue;
@@ -1581,7 +1716,7 @@ QVariant CardMovementService::commitMovesInternal(QList<CardsMoveStruct> cardsMo
                     appendMoveHistoryFacts(m_room, historyGuard,
                                            QList<CardsMoveStruct>()
                                            << invalidEquipMoves.last(), removalBefore);
-                    processedIds.append(id);
+                    processedIds.insert(id);
                     break;
                 }
 
@@ -1614,7 +1749,7 @@ QVariant CardMovementService::commitMovesInternal(QList<CardsMoveStruct> cardsMo
                     appendMoveHistoryFacts(m_room, historyGuard,
                                            QList<CardsMoveStruct>()
                                            << invalidEquipMoves.last(), removalBefore);
-                    processedIds.append(id);
+                    processedIds.insert(id);
                 } else if (equipIds.length() == 1) {
                     const int cardId = equipIds.first();
                     selectedToDiscard.append(cardId);
@@ -1695,14 +1830,45 @@ QVariant CardMovementService::commitMovesInternal(QList<CardsMoveStruct> cardsMo
     }
 
     m_room.m_runtime->advanceStateRevision(RoomRuntime::CardsMoved);
+    // Check the submitted IDs before any post-move skill can transfer cards.
+    // Emit only counts. Later transfers must not rewrite this observation.
+    if (m_openingSubmissions && m_room.getThread()->event_stack.size() == 1
+        && m_room.getThread()->event_stack.constFirst().event() == GameReady
+        && !m_room.getThread()->suppressOptionalDispatch() && !m_room.getThread()->isCascadeCancelled()) {
+        QSet<const Player *> seats;
+        QSet<int> unique;
+        int submitted = 0, matched = 0, exact = 0;
+        for (const auto &move : *m_openingSubmissions) {
+            const auto *seat = static_cast<const ServerPlayer *>(move.to);
+            if (!seat) continue;
+            seats.insert(seat);
+            const auto hand = seat->handCards();
+            int owned = 0;
+            for (int id : move.card_ids) {
+                ++submitted;
+                unique.insert(id);
+                if (m_room.getCardOwner(id) == seat && m_room.getCardPlace(id) == Player::PlaceHand
+                    && hand.contains(id)) ++owned;
+            }
+            matched += owned;
+            if (owned > 0 && owned == move.card_ids.size() && owned == hand.size()) ++exact;
+        }
+        qInfo() << "OPENING_COMMIT" << seats.size() << "groups" << m_openingSubmissions->size()
+                << "submitted" << submitted << "unique" << unique.size()
+                << "owned" << matched << "exact" << exact;
+        m_room.getThread()->profileOpeningHistory("commit");
+    }
+    const qint64 mergeStart = lagProbe ? lagTimer.nsecsElapsed() : 0;
     QList<CardsMoveOneTimeStruct> moveOneTimes = mergeMoves(cardsMoves);
+    if (lagProbe)
+        qWarning().noquote() << "[INITIAL_HAND_STAGES] merge_ns" << lagTimer.nsecsElapsed() - mergeStart;
     for (CardsMoveOneTimeStruct &moveOneTime : moveOneTimes) {
         if (origins) retainMoveOrigin(moveOneTime, *origins);
         for (int id : moveOneTime.card_ids)
             if (equipmentSourcesBefore.contains(id))
                 moveOneTime.m_equipmentSourcesBefore.insert(id, equipmentSourcesBefore.value(id));
     }
-    return afterMoves(moveOneTimes);
+    return afterMoves(moveOneTimes, lagProbe ? &lagTimer : nullptr);
 }
 
 void CardMovementService::moveCards(QList<CardsMoveStruct> cardsMoves,
@@ -1877,11 +2043,9 @@ void CardMovementService::moveCards(QList<CardsMoveStruct> cardsMoves,
     QList<CardsMoveStruct> gains;
     for (CardsMoveStruct move : cardsMoves) {
         // Loss triggers may already have obtained a card. Do not steal it back.
-        const QList<int> ids = move.card_ids;
-        move.card_ids.clear();
-        for (int id : ids)
-            if (!getCardOwner(id) && getCardPlace(id) == Player::PlaceTable)
-                move.card_ids << id;
+        move.card_ids.removeIf([&](int id) {
+            return getCardOwner(id) || getCardPlace(id) != Player::PlaceTable;
+        });
         if (move.card_ids.isEmpty()) continue;
         move.from_place = Player::PlaceTable;
         move.from_pile_name.clear();
@@ -1893,7 +2057,10 @@ void CardMovementService::moveCards(QList<CardsMoveStruct> cardsMoves,
         }
         gains << move;
     }
-    reconcilePendingPiles(prepared, mergeMoves(gains));
+    // Only a reservation needs a preview. Cancellation can notify observers,
+    // so the gain event still takes its action order after that notification.
+    if (hasPendingPile(prepared))
+        reconcilePendingPiles(prepared, mergeMoves(gains));
     oneTimes = mergeMoves(gains);
     for (CardsMoveOneTimeStruct &move : oneTimes) {
         retainMoveOrigin(move, origins);

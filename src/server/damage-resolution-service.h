@@ -40,7 +40,7 @@ public:
     QVariantMap queryActualDamage(const QVariantMap &filter) const;
     QVariantMap queryCardUseDamage(qint64 useEventId) const;
     void recordAppliedDamage(const DamageStruct &damage, int absorbed, int hpLoss);
-    void applyDamageHp(ServerPlayer *player, const DamageStruct &damage, int absorbed, int hpLoss);
+    int applyDamageHp(ServerPlayer *player, const DamageStruct &damage, int absorbed, int hpLoss);
     void recordDamageComponent(const DamageStruct &damage, const QString &component, int amount);
 
     void enterDying(ServerPlayer *player, DamageStruct *reason, HpLostStruct *hpLost);

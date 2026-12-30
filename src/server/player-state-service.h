@@ -2,6 +2,7 @@
 #define PLAYER_STATE_SERVICE_H
 
 #include <QList>
+#include <QStringList>
 #include <QString>
 #include <QVariant>
 
@@ -72,6 +73,8 @@ private:
 
 	friend class Room;
 	friend class DamageResolutionService;
+
+	void updateAkarinViewer(const QString &key, QStringList viewers, const QString &name, bool add);
 
 	Room &m_room;
 	RoomRuntime &m_runtime;

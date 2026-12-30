@@ -1,9 +1,10 @@
 #ifndef ROOM_ROSTER_H
 #define ROOM_ROSTER_H
 
+#include <QHash>
 #include <QList>
-#include <QSet>
 #include <QString>
+#include <QStringList>
 
 class ServerPlayer;
 
@@ -18,10 +19,24 @@ public:
     QList<ServerPlayer *> players() const;
     QList<ServerPlayer *> alivePlayers() const;
     int aliveCount() const;
+    bool hasAlivePlayerMark(const QString &mark) const;
 
     QList<ServerPlayer *> orderedFrom(ServerPlayer *current, bool includeDead) const;
+    enum class MarkTest { Positive, Nonzero };
+    static ServerPlayer *firstMarked(const QList<ServerPlayer *> &seats, const QString &mark, MarkTest test);
+    enum class Order { Seats, CardTargets };
+    static const QHash<ServerPlayer *, qsizetype> &actionOrder(const QList<ServerPlayer *> &seats,
+                                                             Order order = Order::Seats);
+    static QStringList targetNames(const QList<ServerPlayer *> &targets);
+    static int seatCountBetween(const QList<ServerPlayer *> &alive, int from, int to);
+    static QStringList namesBetweenSeats(const QList<ServerPlayer *> &alive, int from, int to);
+    // Duplicate names map to null. The next lookup can replace the index.
+    static const QHash<QString, ServerPlayer *> &playersByName(const QList<ServerPlayer *> &players);
+    static QList<ServerPlayer *> playersWithTag(const QList<ServerPlayer *> &seats,
+                                               const QString &prefix, const QString &key);
     QList<ServerPlayer *> otherPlayers(ServerPlayer *current, ServerPlayer *except, bool includeDead) const;
 
+    ServerPlayer *findByFlag(const QString &flag, ServerPlayer *current, bool partial) const;
     ServerPlayer *findByGeneral(const QString &generalName, bool includeDead) const;
     ServerPlayer *findByObjectName(const QString &objectName, ServerPlayer *current, bool includeDead) const;
     QList<ServerPlayer *> findBySkill(const QString &skillName, ServerPlayer *current) const;
@@ -47,19 +62,28 @@ public:
 
 private:
     void relinkPlayers();
-    bool skillPresent(const QString &skillName) const;
-    void invalidateSkillPresence();
+    void invalidateMembership();
 
     QList<ServerPlayer *> m_players;
     QList<ServerPlayer *> m_alivePlayers;
-    // Only includeDead order is cached: alive flags can change independently.
+    // Seat changes replace the source order. Life changes also invalidate the living subset.
     mutable QList<ServerPlayer *> m_orderedSource;
     mutable QList<ServerPlayer *> m_orderedPlayers;
+    mutable QList<ServerPlayer *> m_orderedLiving;
+    mutable quint64 m_orderedLifeGeneration = 0;
+    mutable QList<ServerPlayer *> m_flagLookupSeats;
+    mutable quint64 m_flagLookupGeneration = 0;
+    struct MarkLookup {
+        struct Entry { quint64 version; ServerPlayer *first; };
+        QList<ServerPlayer *> seats;
+        QHash<QString, Entry> entries;
+        ServerPlayer *find(const QList<ServerPlayer *> &order, const QString &mark, MarkTest test);
+    };
+    mutable MarkLookup m_aliveMarks;
+    mutable QHash<QString, ServerPlayer *> m_exactFlags;
+    mutable QHash<QString, ServerPlayer *> m_partialFlags;
     mutable ServerPlayer *m_orderedCurrent = nullptr;
     bool m_playOrderReversed = false;
-    mutable bool m_skillPresenceDirty = true;
-    mutable quint64 m_skillPresenceGeneration = 0;
-    mutable QSet<QString> m_skillPresence;
 };
 
 #endif

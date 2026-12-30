@@ -4,6 +4,7 @@
 #include <QScopedValueRollback>
 #include <QSet>
 #include "room.h"
+#include "player-decision-service.h"
 #include "engine.h"
 #include "structs.h"
 #include "settings.h"
@@ -439,13 +440,23 @@ void GameRule::onPhaseProceed(ServerPlayer *player,Room *room) const
         break;
     }
     case Player::Play: {
+        const bool sample = room->getThread() && room->getThread()->m_sampleOpening;
+        if (sample) qInfo() << "OPENING_PLAY_BEGIN" << player->getSeat();
 		player->removeTag("AI_FailedUse");
 		for (int i = 0; i < 9; i++){// Prevent unbounded prompting.
             if(!player->isAlive()) break;
 			CardUseStruct card_use;
-            room->activate(player,card_use);
+            bool personalSlash = false;
+            room->m_playerDecisions->activate(player, card_use, &personalSlash);
+            if (sample) qInfo() << "OPENING_ACTIVATE" << player->getSeat() << "selected" << bool(card_use.card);
             if(card_use.card==nullptr) break;
+            Room::PersonalStyleUse styleUse;
+            if (personalSlash)
+                styleUse = {player, card_use.card->getRealCard(), card_use.to};
+            QScopedValueRollback<Room::PersonalStyleUse *> styleScope(room->m_personalStyleSlash,
+                personalSlash ? &styleUse : nullptr);
 			if(room->useCard(card_use,true)) {
+                if (sample) qInfo() << "OPENING_USE_RETURNED" << player->getSeat();
 				i = 0;
 			} else {
 				// Activate supplies only turnUse[0]; if areCardTargetsLegal/validate rejects it, retries waste nine attempts before discarding.
@@ -461,6 +472,7 @@ void GameRule::onPhaseProceed(ServerPlayer *player,Room *room) const
 			room->flushHegemonyReveals();
 		}
 		player->removeTag("AI_FailedUse");
+        if (sample) qInfo() << "OPENING_PLAY_END" << player->getSeat();
         break;
     }
     case Player::Discard: {
@@ -664,8 +676,16 @@ bool GameRule::trigger(TriggerEvent triggerEvent,Room *room,ServerPlayer *player
 			i++;
 		}*/
 		room->setTag("FirstRound",false);
-		foreach(ServerPlayer *p,room->getAllPlayers()){
-			room->getThread()->trigger(GameStart,room,p);
+        int started = 0;
+        const auto startingSeats = room->getAllPlayers();
+        auto *thread = room->getThread();
+        RoomThread::SeatBroadcast start(thread, GameStart, startingSeats.size());
+        for (ServerPlayer *p : startingSeats) {
+            QVariant startData;
+            start.notify(p, startData);
+            if (thread->m_sampleOpening && !thread->suppressOptionalDispatch() && !thread->isCascadeCancelled()
+                && (++started == 1 || started % 50 == 0))
+                qInfo() << "OPENING_GAME_START" << started << "steps" << thread->m_dispatchBudget.steps();
             QString activeSkills = p->property("preselection_active_skills").toString();
             if (!activeSkills.isEmpty()) {
                 foreach (QString skName, activeSkills.split(",")) {
@@ -991,10 +1011,7 @@ bool GameRule::trigger(TriggerEvent triggerEvent,Room *room,ServerPlayer *player
 				card_use.from->setTag("Jink_"+card_use.card->toString(), jink_list);
 			}
 			room->getThread()->trigger(TargetSpecified,room,card_use.from,data);
-			foreach(ServerPlayer *p,room->getAllPlayers())
-				room->getThread()->trigger(TargetConfirmed,room,p,data);/*
-			foreach(ServerPlayer *p,card_use.to)
-				room->getThread()->trigger(TargetConfirmed,room,p,data);*/
+			room->getThread()->broadcastTargetConfirmed(room, data);
 			card_use = data.value<CardUseStruct>();
 		}
 		room->setTag("UseHistory"+card_use.card->toString(),data);
@@ -1174,11 +1191,15 @@ bool GameRule::trigger(TriggerEvent triggerEvent,Room *room,ServerPlayer *player
         while (dying.who->hasFlag("Global_Dying")) {
             room->getThread()->settlementStepCheckpoint(dying.who);
             //room->getThread()->trigger(PreventPeach,room,player,data);
-			const Card *peach = room->askForSinglePeach(player,dying.who);
+			bool personalPeach = false;
+			const Card *peach = room->m_playerDecisions->askForSinglePeach(player, dying.who, &personalPeach);
             //room->getThread()->trigger(AfterPreventPeach,room,player,data);
             if(!peach) break;
             const QString key = peach->toString();
             if (failedPeaches.contains(key)) break;
+            Room::PersonalStyleUse styleUse{player, peach->getRealCard(), {dying.who}};
+            QScopedValueRollback<Room::PersonalStyleUse *> styleScope(room->m_personalStylePeach,
+                personalPeach ? &styleUse : nullptr);
             if (!room->useCard(CardUseStruct(peach,player,dying.who)))
                 failedPeaches.insert(key);
         }
@@ -1330,12 +1351,15 @@ bool GameRule::trigger(TriggerEvent triggerEvent,Room *room,ServerPlayer *player
         arg << damage.to->objectName() << -damage.damage << damage.nature << hujia;
         room->doBroadcastNotify(QSanProtocol::S_COMMAND_CHANGE_HP,arg);
 
+		int actualHpLoss = 0;
 		if(hpLoss>0){
 		    room->setTag("HpChangedData",data);
             // Commit the authoritative damage fact inside the hp mutation,
             // before PlayerStateService dispatches HpChanged observers.
-			room->applyDamageHp(damage.to, damage, actualAbsorbed, hpLoss);
+			actualHpLoss = room->applyDamageHp(damage.to, damage, actualAbsorbed, hpLoss);
 		}
+		damage.actualDamage = actualAbsorbed + actualHpLoss;
+		data.setValue(damage);
         room->getThread()->delay(Config.AIDelay/3);
         break;
     }
@@ -1445,6 +1469,11 @@ bool GameRule::trigger(TriggerEvent triggerEvent,Room *room,ServerPlayer *player
 		for (int i=0;i<=effect.extra_effect;i++){
 			if(effect.to->isAlive()) {
 				if (!skipThisTarget) {
+					const Room::PersonalStyleUse *styleUse = room->m_personalStyleSlash;
+					const bool tracked = styleUse && styleUse->payer == effect.from
+						&& styleUse->card == effect.card->getRealCard() && styleUse->selectedTargets.contains(effect.to);
+					QScopedValueRollback<ServerPlayer *> styleTarget(room->m_personalStyleSlashTarget,
+						tracked ? effect.to : nullptr);
 					effect.card->onEffect(effect);
 				}
 			} else

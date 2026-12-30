@@ -24,6 +24,8 @@ public:
     SkillInstanceRef attachSkillToPlayer(ServerPlayer *player, const QString &skillName,
                                          const SkillInstanceRef &parentRef, bool visible);
     bool detachAttachedSkill(const SkillInstanceRef &ref);
+    void syncAttachedChildren(const QString &parent, const QString &child, bool lordOnly);
+    void syncSharedLordSkills(const Skill *definition);
     SkillInstanceRef beginAcceptedViewAsEffect(ServerPlayer *player, const QString &skillName,
                                                const SkillContext &accepted);
     void endAcceptedViewAsEffect(const SkillInstanceRef &ref);
@@ -115,6 +117,21 @@ private:
     bool removeSkillInstanceFromPlayer(ServerPlayer *owner, const QString &skillName,
                                        int instanceId, bool isEquip, bool eventAndLog);
 
+    struct AttachmentSync {
+        QList<SkillInstanceRef> parents;
+        QList<ServerPlayer *> seats;
+        quint64 skills;
+        quint64 links;
+        quint64 life;
+        quint64 names;
+    };
+    QMap<QPair<QString, QString>, AttachmentSync> m_attachmentSync;
+    struct LordSkillSeats {
+        quint64 generation = 0;
+        QList<ServerPlayer *> seats;
+        QList<int> candidates;
+    };
+    QHash<QString, LordSkillSeats> m_lordSkillSeats;
     Room &m_room;
     QMap<QString, SkillInstanceRef> m_acceptedViewAsEffects;
     QSet<QString> m_changingSkillAmounts;

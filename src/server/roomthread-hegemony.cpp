@@ -1,6 +1,7 @@
 #include "roomthread-hegemony.h"
 
 #include "banpair.h"
+#include "ai-decision-coordinator.h"
 #include "engine.h"
 #include "engine-runtime-context.h"
 #include "game-session-controller.h"
@@ -159,8 +160,14 @@ void RoomThreadHegemony::chooseGenerals(Room *room)
             && freeHead->canPairForHegemony(Sanguosha->getGeneral(proposed.last()))
             && (seat != forcedSeat || forcedHead.isEmpty() || proposed.first() == forcedHead)
             && (seat != forcedSeat || forcedDeputy.isEmpty() || proposed.last() == forcedDeputy);
-        if (!legalPairs.at(seat).contains(reply) && !freePair)
-            reply = legalPairs.at(seat).first();
+        if (!legalPairs.at(seat).contains(reply) && !freePair) {
+            QStringList selection;
+            if (!player->isOnline() && room->m_aiDecisions->decidePersonaGeneralDraft(
+                player, legalPairs.at(seat), QStringLiteral("for_hegemony_pair"), 1, selection))
+                reply = selection.first();
+            else
+                reply = legalPairs.at(seat).first();
+        }
         const QStringList names = reply.split('+');
         if (names.size() != 2) {
             session->abort(GameSessionController::TerminationCause::InitializationFailure,

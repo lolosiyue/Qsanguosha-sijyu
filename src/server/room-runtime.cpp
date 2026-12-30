@@ -1,3 +1,5 @@
+#include "author-lua-sandbox.h"
+#include "author-session.h"
 #include "room-runtime.h"
 
 #include "engine.h"
@@ -534,6 +536,11 @@ void RoomRuntime::logInitializationPhase(const char *phase, const char *event, q
 
 bool RoomRuntime::initialize(QString *error)
 {
+    if (AuthorSession::isActive() != m_room->isAuthorStandalone()) {
+        if (error)
+            *error = QStringLiteral("Author content requires the private standalone room");
+        return false;
+    }
     if (shutdownState() != ShutdownState::Running) {
         if (error)
             *error = QStringLiteral("Room runtime is closing");
@@ -563,7 +570,8 @@ bool RoomRuntime::initialize(QString *error)
     EngineRuntimeContextScope contextScope(*Sanguosha, this);
     m_loadingDefinitions = true;
     const bool loaded = m_lua.loadScript(QStringLiteral("lua/config.lua"), error)
-        && m_lua.loadScript(QStringLiteral("lua/sanguosha.lua"), error);
+        && m_lua.loadScript(QStringLiteral("lua/sanguosha.lua"), error)
+        && AuthorLuaSandbox::loadEnabledAuthorExtensions(m_lua.rawState(), true, error);
     m_loadingDefinitions = false;
     if (!loaded)
         return failPhase();

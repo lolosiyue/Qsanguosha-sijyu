@@ -1,4 +1,5 @@
 #include "roomthreadxmode.h"
+#include "ai-decision-coordinator.h"
 #include "room.h"
 #include "engine.h"
 #include "settings.h"
@@ -89,10 +90,15 @@ void RoomThreadXMode::startArrange(QList<ServerPlayer *> players, QList<QStringL
             online << player;
             online_index << i;
         } else {
-            // @todo: AI
-            QStringList mutable_to_arrange = to_arrange.at(i);
-            qsanShuffle(mutable_to_arrange);
-            arrange(player, mutable_to_arrange.mid(0, 3));
+            const QString reason = player->hasFlag("Global_XModeGeneralSelected")
+                ? QStringLiteral("for_xmode_backup") : QStringLiteral("for_xmode_arrange");
+            QStringList selection;
+            if (!room->m_aiDecisions->decidePersonaGeneralDraft(player, to_arrange.at(i), reason, 3, selection)) {
+                selection = to_arrange.at(i);
+                qsanShuffle(selection);
+                selection = selection.mid(0, 3);
+            }
+            arrange(player, selection);
         }
     }
     if (online.isEmpty()) return;

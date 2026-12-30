@@ -1,9 +1,12 @@
 #include "roomthread.h"
+#include "ai.h"
 #include "managed-rewind-lab.h"
 #include <QScopedValueRollback>
 #include "card-lifetime-manager.h"
 #include "lua.hpp"
+#include "lua-wrapper.h"
 #include "room.h"
+#include "room-roster.h"
 #include "room-managed-state.h"
 #include "request-coordinator.h"
 #include "engine.h"
@@ -12,15 +15,19 @@
 #include "standard.h"
 #include "skill-instance-utils.h"
 #include "skill-set-generation.h"
-#include "v2-record-owner-index.h"
+#include "skill-owner-index.h"
 #include "crashhandler.h"
 #include "player-lifecycle-service.h"
 #include "../core/resolution-history.h"
+#include "snapshot-json-writer.h"
+#include <QCryptographicHash>
 #include <QDebug>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QBitArray>
 #include <QScopeGuard>
+#include <QVarLengthArray>
 
 #include <algorithm>
 #include <chrono>
@@ -35,12 +42,265 @@
 #include <cstdio>
 #include <exception>
 #include <memory>
+#include <utility>
 
 #ifdef QSAN_UI_LIBRARY_AVAILABLE
 #pragma message WARN("UI elements detected in server side!!!")
 #endif
 
 using namespace QSanProtocol;
+
+struct V2TriggerAdmission
+{
+    static std::shared_ptr<const V2TriggerAdmission> read(const TriggerSkill &skill);
+    bool rejects(TriggerEvent event, Room &room, const ServerPlayer *target, const QVariant &data,
+                 const TriggerSkill &definition) const;
+    bool rejectsRecord(TriggerEvent event, const ServerPlayer *target, const QVariant &data) const;
+
+    QBitArray events;
+    QBitArray recordEvents;
+    QString package;
+    QString recordPackage;
+    bool targetOwned = false;
+    bool triggerMoveSource = false;
+    bool moveActiveTarget = false;
+    QStringList moveTargetMarks;
+    bool triggerMoveEndpoint = false;
+    bool triggerMoveEndpointOrDiscard = false;
+    bool recordMoveEndpoint = false;
+    bool recordMoveSource = false;
+    int recordMoveFrom = -1;
+    int recordMoveTo = -1;
+    bool rejectsMoveRecord(const QVariant &data) const;
+    QByteArray moveCardProperty;
+    QString requiredSkill;
+    int requiredInstance = 0;
+    QString requiredRoomTag;
+    QString requiredFlag;
+    QString partialFlag;
+    QString partialFlagReady;
+    QString recordMoveTag;
+    QStringList markNames;
+    QString recordMoveMark;
+    QString ownerTargetAfter;
+    QString recordUnlessTag;
+    QString recordUnlessPrefix;
+    QString recordAfterTag;
+    QString recordMoveSkill;
+    QString beforeExceptSkill;
+    bool recordBeforeRecipient = false;
+    int beforeMoveFrom = -1;
+    int moveFrom = -1;
+    int moveTo = -1;
+    QString moveFromPile;
+};
+
+std::shared_ptr<const V2TriggerAdmission> V2TriggerAdmission::read(const TriggerSkill &skill)
+{
+    const QVariant events = skill.property("V2TriggerableEvents");
+    const QVariant package = skill.property("V2TriggerablePackage");
+    const QVariant recordPackage = skill.property("V2RecordPackage");
+    const QVariant recordEvents = skill.property("V2RecordEvents");
+    const QVariant targetOwned = skill.property("V2TriggerableTargetOwned");
+    const QVariant moveActiveTarget = skill.property("V2TriggerableMoveActiveTarget");
+    const QVariant moveTargetMarks = skill.property("V2TriggerableMoveTargetMarks");
+    const QVariant triggerMoveSource = skill.property("V2TriggerableMoveSource");
+    const QVariant triggerMoveEndpoint = skill.property("V2TriggerableMoveEndpoint");
+    const QVariant triggerMoveEndpointOrDiscard = skill.property("V2TriggerableMoveEndpointOrDiscard");
+    const QVariant recordMoveEndpoint = skill.property("V2RecordMoveEndpoint");
+    const QVariant moveCardProperty = skill.property("V2TriggerableMoveCardProperty");
+    const QVariant required = skill.property("V2TriggerableAnyOwned");
+    const QVariant requiredRoomTag = skill.property("V2TriggerableRoomTag");
+    const QVariant requiredFlag = skill.property("V2TriggerableAnyFlag");
+    const QVariant partialFlag = skill.property("V2TriggerablePartialFlag");
+    const QVariant partialFlagReady = skill.property("V2TriggerablePartialFlagReady");
+    const QVariant recordMoveTag = skill.property("V2RecordMoveTag");
+    const QVariant markNames = skill.property("V2TriggerableMarkNames");
+    const QVariant recordMoveMark = skill.property("V2RecordMoveAnyMark");
+    const QVariant ownerTargetAfter = skill.property("V2RecordOwnerTargetAfter");
+    const QVariant recordUnlessTag = skill.property("V2RecordUnlessRoomTag");
+    const QVariant recordUnlessPrefix = skill.property("V2RecordUnlessSkillTagPrefix");
+    const QVariant recordAfterTag = skill.property("V2RecordAfterRoomTag");
+    const QVariant recordMoveSkill = skill.property("V2RecordMoveSkill");
+    const QVariant recordBeforeRecipient = skill.property("V2RecordBeforeRecipient");
+    const QVariant beforeExceptSkill = skill.property("V2TriggerableBeforeExceptSkill");
+    const QVariant beforeMoveFrom = skill.property("V2TriggerableBeforeMoveFrom");
+    const QVariant recordFrom = skill.property("V2RecordMoveFrom");
+    const QVariant recordTo = skill.property("V2RecordMoveTo");
+    const QVariant recordSource = skill.property("V2RecordMoveSource");
+    const QVariant moveFrom = skill.property("V2TriggerableMoveFrom");
+    const QVariant moveTo = skill.property("V2TriggerableMoveTo");
+    const QVariant moveFromPile = skill.property("V2TriggerableMoveFromPile");
+    if (!requiredRoomTag.isValid() && !partialFlag.isValid() && !recordMoveTag.isValid()
+        && !recordUnlessPrefix.isValid() && !recordAfterTag.isValid() && !recordMoveSkill.isValid()
+        && !moveActiveTarget.isValid() && !moveTargetMarks.isValid()
+        && !beforeExceptSkill.isValid() && !recordBeforeRecipient.isValid()
+        && !beforeMoveFrom.isValid() && !recordUnlessTag.isValid()
+        && !targetOwned.isValid() && !triggerMoveSource.isValid() && !triggerMoveEndpointOrDiscard.isValid()
+        && !recordEvents.isValid() && !triggerMoveEndpoint.isValid() && !recordMoveEndpoint.isValid() && !moveCardProperty.isValid()
+        && !events.isValid() && !package.isValid() && !recordPackage.isValid() && !required.isValid() && !moveFrom.isValid()
+        && !moveTo.isValid() && !moveFromPile.isValid() && !requiredFlag.isValid()
+        && !markNames.isValid() && !ownerTargetAfter.isValid() && !recordMoveMark.isValid() && !recordFrom.isValid()
+        && !recordTo.isValid() && !recordSource.isValid()) return {};
+
+    auto admission = std::make_shared<V2TriggerAdmission>();
+    const auto readEvents = [&](const QVariant &value, QBitArray &mask, const char *kind) {
+        if (!value.isValid()) return;
+        mask.resize(NumOfEvents);
+        for (const QString &event : value.toString().split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+            bool ok = false;
+            const int id = event.toInt(&ok);
+            if (!ok || id < 0 || id >= NumOfEvents) {
+                qWarning() << "Ignoring invalid V2" << kind << "events for" << skill.objectName();
+                mask.clear();
+                break;
+            }
+            mask.setBit(id);
+        }
+    };
+    readEvents(events, admission->events, "triggerable");
+    readEvents(recordEvents, admission->recordEvents, "record");
+    admission->package = package.toString();
+    admission->recordPackage = recordPackage.toString();
+    admission->targetOwned = targetOwned.toBool();
+    admission->moveActiveTarget = moveActiveTarget.toBool();
+    admission->moveTargetMarks = moveTargetMarks.toString().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    admission->triggerMoveSource = triggerMoveSource.toBool();
+    admission->triggerMoveEndpoint = triggerMoveEndpoint.toBool();
+    admission->triggerMoveEndpointOrDiscard = triggerMoveEndpointOrDiscard.toBool();
+    admission->recordMoveEndpoint = recordMoveEndpoint.toBool();
+    admission->moveCardProperty = moveCardProperty.toString().toUtf8();
+    admission->requiredInstance = SkillInstanceUtils::parseName(required.toString(), admission->requiredSkill);
+    admission->requiredRoomTag = requiredRoomTag.toString();
+    admission->requiredFlag = requiredFlag.toString();
+    admission->partialFlag = partialFlag.toString();
+    admission->partialFlagReady = partialFlagReady.toString();
+    admission->recordMoveTag = recordMoveTag.toString();
+    admission->markNames = markNames.toString().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    admission->recordMoveMark = recordMoveMark.toString();
+    admission->ownerTargetAfter = ownerTargetAfter.toString();
+    admission->recordUnlessTag = recordUnlessTag.toString();
+    admission->recordUnlessPrefix = recordUnlessPrefix.toString();
+    admission->recordAfterTag = recordAfterTag.toString();
+    admission->recordMoveSkill = recordMoveSkill.toString();
+    admission->recordBeforeRecipient = recordBeforeRecipient.toBool();
+    admission->beforeExceptSkill = beforeExceptSkill.toString();
+    bool hasPlace = false;
+    const int beforeFrom = beforeMoveFrom.toInt(&hasPlace);
+    if (hasPlace) admission->beforeMoveFrom = beforeFrom;
+    const int from = moveFrom.toInt(&hasPlace);
+    if (hasPlace) admission->moveFrom = from;
+    const int to = moveTo.toInt(&hasPlace);
+    if (hasPlace) admission->moveTo = to;
+    admission->moveFromPile = moveFromPile.toString();
+    const int recordFromPlace = recordFrom.toInt(&hasPlace);
+    if (hasPlace) admission->recordMoveFrom = recordFromPlace;
+    const int recordToPlace = recordTo.toInt(&hasPlace);
+    if (hasPlace) admission->recordMoveTo = recordToPlace;
+    admission->recordMoveSource = recordSource.toBool();
+    return admission;
+}
+
+bool V2TriggerAdmission::rejectsMoveRecord(const QVariant &data) const
+{
+    if (!recordMoveSource && recordMoveFrom < 0 && recordMoveTo < 0 && recordMoveSkill.isEmpty()) return false;
+    if (data.userType() != qMetaTypeId<CardsMoveOneTimeStruct>()) return false;
+    const auto &move = *static_cast<const CardsMoveOneTimeStruct *>(data.constData());
+    return (recordMoveSource && !move.from)
+        || (!recordMoveSkill.isEmpty() && move.reason.m_skillName != recordMoveSkill)
+        || (recordMoveTo >= 0 && move.to_place != Player::Place(recordMoveTo))
+        || (recordMoveFrom >= 0 && !move.from_places.contains(Player::Place(recordMoveFrom)));
+}
+
+static bool outsideMoveEndpoints(const CardsMoveOneTimeStruct &move, const ServerPlayer *target)
+{
+    if (!target) return false;
+    // Use the Lua comparison even when two seats have the same object name.
+    const QString name = target->objectName();
+    return (!move.from || move.from->objectName() != name) && (!move.to || move.to->objectName() != name);
+}
+
+bool V2TriggerAdmission::rejectsRecord(TriggerEvent event, const ServerPlayer *target, const QVariant &data) const
+{
+    if (!recordEvents.isEmpty() && !recordEvents.testBit(int(event))) return true;
+    if (!recordPackage.isEmpty() && Sanguosha->isPackageBanned(recordPackage)) return true;
+    if (recordBeforeRecipient && event == BeforeCardsMove && target
+        && data.userType() == qMetaTypeId<CardsMoveOneTimeStruct>()) {
+        const auto *to = static_cast<const CardsMoveOneTimeStruct *>(data.constData())->to;
+        if (!to || to->objectName() != target->objectName()) return true;
+    }
+    if (event == CardsMoveOneTime && rejectsMoveRecord(data)) return true;
+    if (recordMoveEndpoint && event == CardsMoveOneTime && target
+        && data.userType() == qMetaTypeId<CardsMoveOneTimeStruct>()) {
+        const auto &move = *static_cast<const CardsMoveOneTimeStruct *>(data.constData());
+        return outsideMoveEndpoints(move, target);
+    }
+    return false;
+}
+
+bool V2TriggerAdmission::rejects(TriggerEvent event, Room &room, const ServerPlayer *target, const QVariant &data,
+                 const TriggerSkill &definition) const
+{
+    if (!events.isEmpty() && !events.testBit(int(event))) return true;
+    // An earlier interceptor may have redirected the mark. Only reject an
+    // exact, currently typed value, and never filter the skill's other events.
+    if (!markNames.isEmpty() && (event == MarkChange || event == MarkChanged)
+        && data.userType() == qMetaTypeId<MarkStruct>()
+        && !markNames.contains(static_cast<const MarkStruct *>(data.constData())->name)) return true;
+    if (!package.isEmpty() && Sanguosha->isPackageBanned(package)) return true;
+    // A declared hasSkill(self:objectName()) guard requires a matching
+    // instance even when hidden or invalid. Keep those checks in Lua, and
+    // read the live name so renamed skills still use their current identity.
+    if (targetOwned && (!target || !target->ownsSkill(definition.objectName()))) return true;
+    if (event == BeforeCardsMove && (beforeMoveFrom >= 0 || !beforeExceptSkill.isEmpty())
+        && data.userType() == qMetaTypeId<CardsMoveOneTimeStruct>()) {
+        const auto &move = *static_cast<const CardsMoveOneTimeStruct *>(data.constData());
+        if (beforeMoveFrom >= 0 && !move.from_places.contains(Player::Place(beforeMoveFrom))) return true;
+        if (!beforeExceptSkill.isEmpty() && move.reason.m_skillName == beforeExceptSkill) return true;
+    }
+    if (event == CardsMoveOneTime && target) {
+        // Read the notified seat, not the recipient in the move payload.
+        // A prior skill can change the phase or set a mark during delivery.
+        if (moveActiveTarget && target->getPhase() == Player::NotActive) return true;
+        if (!moveTargetMarks.isEmpty() && std::none_of(moveTargetMarks.cbegin(), moveTargetMarks.cend(),
+                [target](const QString &mark) { return target->getMark(mark) > 0; })) return true;
+    }
+    const bool checkPlace = moveFrom >= 0 || moveTo >= 0 || !moveFromPile.isEmpty();
+    if (event == CardsMoveOneTime && (checkPlace || triggerMoveSource || triggerMoveEndpoint
+            || triggerMoveEndpointOrDiscard || !moveCardProperty.isEmpty())
+        && data.userType() == qMetaTypeId<CardsMoveOneTimeStruct>()) {
+        const auto &move = *static_cast<const CardsMoveOneTimeStruct *>(data.constData());
+        if (triggerMoveSource && !move.from) return true;
+        if ((triggerMoveEndpoint || (triggerMoveEndpointOrDiscard && move.to_place != Player::DiscardPile))
+            && outsideMoveEndpoints(move, target)) return true;
+        if (checkPlace && !(moveFrom >= 0 && move.from_places.contains(Player::Place(moveFrom)))
+            && !(moveTo >= 0 && move.to_place == Player::Place(moveTo))
+            && !(!moveFromPile.isEmpty() && move.from_pile_names.contains(moveFromPile))) return true;
+        // An earlier interceptor may have replaced the IDs or changed a card
+        // property. Missing cards must still reach the authored callback.
+        if (!moveCardProperty.isEmpty() && std::none_of(move.card_ids.cbegin(), move.card_ids.cend(), [&](int id) {
+            const Card *card = Sanguosha->getCard(id);
+            return !card || card->property(moveCardProperty.constData()).toBool();
+        })) return true;
+    }
+    // Test the room key before any roster lookup. A present value, including
+    // false or an empty list, must reach the skill's own value checks.
+    if (!requiredRoomTag.isEmpty() && !room.getTag(requiredRoomTag).isValid()) return true;
+    if (!requiredFlag.isEmpty() && !room.findPlayerWithFlag(requiredFlag)) return true;
+    // The first invocation can attach instances. Only a live ready tag
+    // permits the same substring flag lookup to rule out a later call.
+    if (!partialFlag.isEmpty() && !partialFlagReady.isEmpty() && room.getTag(partialFlagReady).toBool()
+        && !room.findPlayerWithFlag(partialFlag, true)) return true;
+    if (!requiredSkill.isEmpty()) {
+        const auto owners = SkillOwnerIndex::forPlayers(&room, room.getAllPlayers(true));
+        const auto candidates = owners.byName.value(requiredSkill);
+        if (candidates.isEmpty()) return true;
+        if (requiredInstance > 0 && std::none_of(candidates.cbegin(), candidates.cend(),
+                [this](const SkillOwnerIndex::Owner &owner) { return owner.ids.contains(requiredInstance); })) return true;
+    }
+    return false;
+}
+
 LogMessage::LogMessage()
 	: from(nullptr)
 {
@@ -102,36 +362,6 @@ void perfLuaCallHook(lua_State *L, lua_Debug *ar)
 	if (lua_getinfo(L, "S", ar) && ar->what && ar->what[0] == 'C') ++perfLuaCCalls;
 }
 
-// Origin keys are only compared with each other in memory, so length-prefixed
-// fields keep distinct contexts apart without a JSON round trip per context.
-QString callbackContextSource(const SkillContext &context)
-{
-    QString source;
-    const auto field = [&source](const QString &value) {
-        source += QString::number(value.size());
-        source += QLatin1Char(':');
-        source += value;
-    };
-    const auto ref = [&field](const SkillInstanceRef &ref) {
-        field(ref.ownerObjectName);
-        field(ref.key.skillName);
-        field(QString::number(ref.key.instanceID));
-    };
-    ref(context.sourceRef);
-    ref(context.activationRef);
-    const PhysicalEquipSource &physical = context.physicalEquipSource;
-    if (physical.isValid()) {
-        source += QLatin1Char('P');
-        field(physical.holder());
-        field(physical.equipment());
-        field(physical.skill());
-        field(QString::number(physical.cardId()));
-    } else {
-        source += QLatin1Char('-');
-    }
-    field(context.owner ? context.owner->objectName() : QString());
-    return source;
-}
 TriggerDispatchBudget::Limits triggerDispatchLimits()
 {
     TriggerDispatchBudget::Limits limits;
@@ -174,6 +404,10 @@ RoomThread::RoomThread(Room*room)
 	// The shutdown check must be able to say which thread still holds a card-lifetime scope,
 	// hence the name.
 	setObjectName(QStringLiteral("RoomThread(room %1)").arg(m_profileRoomId));
+    const int openingProfile = qEnvironmentVariableIntValue("QSAN_OPENING_MOVE_PROFILE");
+    m_sampleOpening = AIWorldView::usesHighSeatCountRules(m_profileMode)
+        && (openingProfile == 1 || openingProfile == 2);
+    m_profileOpeningHistory = m_sampleOpening && openingProfile == 2;
 	if (m_perfTraceEnabled) {
 		connect(this, &QThread::finished, this,
 			&RoomThread::emitPerfTrace, Qt::DirectConnection);
@@ -199,7 +433,7 @@ struct RoomThread::DyingContinuationScope::State {
     unsigned join, author, mandatory, commit;
     QList<unsigned> commitAuthors;
     QSet<int> discarded;
-    QList<DispatchBreadcrumb> recent;
+    DispatchTrail recent;
     QList<CallbackOrigin> origins;
     quint64 settlementOwner;
     TriggerCascadeBreak cancellation;
@@ -377,8 +611,8 @@ bool RoomThread::invokeDyingCallback(DyingContinuationScope &continuation,
 bool RoomThread::triggerMandatoryGameRule(TriggerEvent event, ServerPlayer *target, QVariant &data)
 {
     Q_ASSERT(isMandatoryCleanup());
-    for (TriggerSkill *skill : skill_table[event]) {
-        if (auto *rule = qobject_cast<GameRule *>(skill)) {
+    for (const auto *row : std::as_const(skill_table[event])) {
+        if (auto *rule = qobject_cast<GameRule *>(row->definition)) {
             if (event != BuryVictim) return rule->trigger(event, room, target, data);
             NativeCommitScope commit(*this);
             ++m_nativeDeathCommitDepth;
@@ -389,16 +623,63 @@ bool RoomThread::triggerMandatoryGameRule(TriggerEvent event, ServerPlayer *targ
     return false;
 }
 
-bool RoomThread::enterCallbackOrigin(const void *definition, TriggerEvent event, ServerPlayer *target,
-                                    const QString &site, const QString &source, int instance)
+RoomThread::CallbackOrigin::Source::Source(const SkillContext &context)
+    : sourceRef(context.sourceRef), activationRef(context.activationRef),
+      equipment(context.physicalEquipSource),
+      owner(context.owner ? context.owner->objectName() : QString()), instance(context.instanceID)
 {
-    const CallbackOrigin origin{definition, event, target, site, source, instance};
-    if (m_settlementOwner) {
-        const auto cancelled = m_cancelledCallbackOrigins.constFind(m_settlementOwner);
-        if (cancelled != m_cancelledCallbackOrigins.cend() && !cancelled->isEmpty()
-            && cancelled->contains(origin.key())) return false;
+}
+
+QString RoomThread::CallbackOrigin::Source::encode() const
+{
+    QString source;
+    const auto field = [&source](const QString &value) {
+        source += QString::number(value.size());
+        source += QLatin1Char(':');
+        source += value;
+    };
+    const auto ref = [&field](const SkillInstanceRef &ref) {
+        field(ref.ownerObjectName);
+        field(ref.key.skillName);
+        field(QString::number(ref.key.instanceID));
+    };
+    ref(sourceRef);
+    ref(activationRef);
+    const PhysicalEquipSource &physical = equipment;
+    if (physical.isValid()) {
+        source += QLatin1Char('P');
+        field(physical.holder());
+        field(physical.equipment());
+        field(physical.skill());
+        field(QString::number(physical.cardId()));
+    } else {
+        source += QLatin1Char('-');
     }
-    m_callbackOrigins << origin;
+    field(owner);
+    return source;
+}
+
+RoomThread::CallbackOrigin::CallbackOrigin(const void *skill, TriggerEvent stage, ServerPlayer *player,
+                                           const QString &siteName, const SkillContext *context)
+    : definition(skill), event(stage), target(player), site(siteName)
+{
+    if (context) source.emplace(*context);
+}
+
+bool RoomThread::isCallbackQuarantined(const void *definition, TriggerEvent event, ServerPlayer *target,
+                                       const QString &site, const SkillContext *context) const
+{
+    if (!m_settlementOwner) return false;
+    const auto cancelled = m_cancelledCallbackOrigins.constFind(m_settlementOwner);
+    return cancelled != m_cancelledCallbackOrigins.cend() && !cancelled->isEmpty()
+        && cancelled->contains(CallbackOrigin(definition, event, target, site, context).key());
+}
+
+bool RoomThread::enterCallbackOrigin(const void *definition, TriggerEvent event, ServerPlayer *target,
+                                    const QString &site, const SkillContext *context)
+{
+    if (isCallbackQuarantined(definition, event, target, site, context)) return false;
+    m_callbackOrigins.emplaceBack(definition, event, target, site, context);
     return true;
 }
 
@@ -406,7 +687,7 @@ QString RoomThread::CallbackOrigin::key() const
 {
     return QStringLiteral("%1/%2/%3/%4/%5/%6")
         .arg(quintptr(definition), 0, 16).arg(int(event)).arg(quintptr(target), 0, 16)
-        .arg(site).arg(source).arg(instance);
+        .arg(site).arg(source ? source->encode() : QString()).arg(source ? source->instance : 0);
 }
 
 void RoomThread::retireCancelledCallbackOrigins(quint64 owner)
@@ -585,7 +866,8 @@ void RoomThread::CascadeScope::checkpoint() const
     m_thread.checkCascadeCancellation();
 }
 
-bool RoomThread::invokeAuthorCallback(const std::function<void()> &callback, bool nativeBoundary)
+template<typename Callback>
+bool RoomThread::invokeAuthorCallback(const Callback &callback, bool nativeBoundary)
 {
     if (suppressOptionalDispatch()) return false;
     if (!nativeBoundary && m_discardOptionalFrames.contains(event_stack.size())) return false;
@@ -628,9 +910,8 @@ void RoomThread::beginTriggerDispatch(TriggerEvent event, ServerPlayer *target, 
     if (m_dispatchBudget.enter(countEvent) != TriggerDispatchBudget::Failure::None)
         abortTriggerDispatch(event, target, QString());
     if (m_dispatchBudget.limits().enabled) {
-        if (m_dispatchRecent.size() == 32) m_dispatchRecent.removeFirst();
-        m_dispatchRecent << DispatchBreadcrumb{int(event), target ? target->objectName().left(64) : QString(),
-            target ? int(target->getPhase()) : -1, QString()};
+        m_dispatchRecent.append({int(event), target ? target->objectName().left(64) : QString(),
+            target ? int(target->getPhase()) : -1, QString()});
     }
 }
 
@@ -641,10 +922,12 @@ void RoomThread::triggerDispatchStep(TriggerEvent event, ServerPlayer *target, c
     if (!chargeSettlementWork(false, event, target))
         abortTriggerDispatch(event, target, skill);
     if (m_dispatchBudget.limits().enabled && !skill.isEmpty()) {
-        if (m_dispatchRecent.size() == 32) m_dispatchRecent.removeFirst();
-        m_dispatchRecent << DispatchBreadcrumb{int(event), target ? target->objectName().left(64) : QString(),
-            target ? int(target->getPhase()) : -1, skill.left(160)};
+        m_dispatchRecent.append({int(event), target ? target->objectName().left(64) : QString(),
+            target ? int(target->getPhase()) : -1, skill.left(160)});
     }
+    if (m_sampleOpening && !event_stack.isEmpty() && event_stack.constFirst().event() == GameReady
+        && unsigned(event) < unsigned(NumOfEvents))
+        ++m_openingSteps[event];
     if (m_dispatchBudget.step() != TriggerDispatchBudget::Failure::None)
         abortTriggerDispatch(event, target, skill);
     if (room) room->throwIfStopRequested();
@@ -674,9 +957,23 @@ void RoomThread::abortTriggerDispatch(TriggerEvent event, ServerPlayer *target, 
     if (!m_dispatchAbortReported) {
         m_dispatchAbortReported = true;
         QJsonArray recent;
-        for (const DispatchBreadcrumb &entry : m_dispatchRecent)
+        for (qsizetype i = 0; i < m_dispatchRecent.entries.size(); ++i) {
+            const auto &entry = m_dispatchRecent.at(i);
             recent.append(QJsonObject{{"event", entry.event}, {"player", entry.player},
                 {"phase", entry.phase}, {"skill", entry.skill}});
+        }
+        // A scan can exhaust the budget long after its caller left the recent
+        // ring. Report active sites separately, without source IDs or mark data.
+        QJsonArray callers;
+        for (const auto &origin : std::as_const(m_callbackOrigins)) {
+            if (origin.event == NonTrigger || !origin.definition) continue;
+            const auto *skill = static_cast<const TriggerSkill *>(origin.definition);
+            const auto registered = m_triggerSkillTraits.find(skill);
+            if (registered == m_triggerSkillTraits.end() || registered->second.registration < 0) continue;
+            callers.append(QJsonObject{{"event", int(origin.event)}, {"site", origin.site.left(48)},
+                                       {"skill", skill->objectName().left(160)}});
+            if (callers.size() == 32) break;
+        }
         const auto &limits = m_dispatchBudget.limits();
         const QJsonObject diagnostic{{"room", m_profileRoomId}, {"mode", m_profileMode},
             {"cascade", QString::number(m_cascadeId)},
@@ -685,13 +982,43 @@ void RoomThread::abortTriggerDispatch(TriggerEvent event, ServerPlayer *target, 
             {"max_depth", int(limits.depth)}, {"max_events", double(limits.events)},
             {"max_steps", double(limits.steps)}, {"max_contexts", double(limits.contexts)}, {"event", int(event)},
             {"player", target ? target->objectName().left(64) : QString()},
-            {"phase", target ? int(target->getPhase()) : -1}, {"skill", skill.left(160)}, {"recent", recent}};
+            {"phase", target ? int(target->getPhase()) : -1}, {"skill", skill.left(160)}, {"recent", recent},
+            {"callers", callers}};
         // This diagnostic is server-only. Never include QVariant event data,
         // card identities, private hands, roles or hidden general names.
         qWarning().noquote() << "ROOMTHREAD_CASCADE_BREAK"
             << QJsonDocument(diagnostic).toJson(QJsonDocument::Compact);
     }
     throw TriggerCascadeBreak{m_cascadeId};
+}
+
+void RoomThread::profileOpeningHistory(const char *stage) const
+{
+    if (!m_profileOpeningHistory || room->property("to_test").toString() != QLatin1String("headless")) return;
+    // Stream the existing snapshot format. Even the opening journal can
+    // exceed a gigabyte. Keep the digest local and time verification separately.
+    class DigestDevice final : public QIODevice {
+    public:
+        QCryptographicHash hash{QCryptographicHash::Sha256};
+        qint64 bytes = 0;
+        bool isSequential() const override { return true; }
+        qint64 readData(char *, qint64) override { return -1; }
+        qint64 writeData(const char *data, qint64 size) override {
+            hash.addData(QByteArray::fromRawData(data, int(size)));
+            bytes += size;
+            return size;
+        }
+    } sink;
+    const auto start = perfWallNs();
+    const auto snapshot = room->resolutionHistory().snapshot();
+    SnapshotJsonWriter writer(sink);
+    if (!sink.open(QIODevice::WriteOnly) || !snapshot.writeJson(writer) || !writer.finish()) {
+        qWarning() << "OPENING_HISTORY_ERROR" << stage << writer.error();
+        return;
+    }
+    qInfo().noquote() << "OPENING_HISTORY" << stage << "complete" << snapshot.isComplete()
+        << "bytes" << sink.bytes << "sha256" << sink.hash.result().toHex()
+        << "ms" << (perfWallNs() - start) / 1000000;
 }
 
 void RoomThread::emitPerfTrace() const
@@ -741,7 +1068,10 @@ QVariantMap RoomThread::triggerDispatchProfile() const
 				{QStringLiteral("record_pass_ns"), qint64(e.recordPassNs)},
 				{QStringLiteral("global_candidates"), qint64(e.globalCandidates)},
 				{QStringLiteral("ownerless_candidates"), qint64(e.ownerlessCandidates)},
-				{QStringLiteral("ownerless_hits"), qint64(e.ownerlessHits)}};
+				{QStringLiteral("ownerless_hits"), qint64(e.ownerlessHits)},
+				{QStringLiteral("native_trigger_skips"), qint64(e.nativeTriggerSkips)},
+				{QStringLiteral("empty_trigger_skips"), qint64(e.emptyTriggerSkips)},
+				{QStringLiteral("empty_record_skips"), qint64(e.emptyRecordSkips)}};
 		}
 	}
 	QVariantList skills;
@@ -755,7 +1085,7 @@ QVariantMap RoomThread::triggerDispatchProfile() const
 			skills << QVariantMap{{QStringLiteral("skill"), name},
 				{QStringLiteral("calls"), qint64(s.calls)}, {QStringLiteral("hits"), qint64(s.hits)},
 				{QStringLiteral("ns"), qint64(s.ns)}, {QStringLiteral("c_calls"), qint64(s.cCalls)},
-				{QStringLiteral("global"), qint64(s.global)}};
+				{QStringLiteral("global"), qint64(s.global)}, {QStringLiteral("native_skips"), qint64(s.nativeSkips)}};
 		}
 	}
 	QVariantMap result{
@@ -1289,13 +1619,15 @@ bool RoomThread::stepNormalTurn(GameRule *gameRule, QString *error, bool execute
         for (const auto &provider : m_managedRegistry->providers())
             for (const auto &definition : provider.skillDefinitions) audited.insert(definition);
         for (int event = 0; event < NumOfEvents; ++event) {
-            for (const auto *definition : skill_table[event]) {
+            for (const auto *row : std::as_const(skill_table[event])) {
+                const auto *definition = row->definition;
                 if (definition != gameRule && !audited.contains(definition->objectName())) {
                     if (error) *error = QStringLiteral("unaudited active trigger: ") + definition->objectName();
                     return false;
                 }
             }
-            for (const auto *definition : v2_skill_table[event]) {
+            for (const auto *row : std::as_const(v2_skill_table[event])) {
+                const auto *definition = row->v2;
                 if (!audited.contains(definition->objectName())) {
                     if (error) *error = QStringLiteral("unaudited active v2 trigger: ") + definition->objectName();
                     return false;
@@ -1454,6 +1786,10 @@ void RoomThread::_handleTurnBrokenNormal(GameRule*game_rule)
 
 void RoomThread::run()
 {
+	const bool previousCallTiming = LuaRuntime::setProtectedCallTiming(m_perfTraceEnabled);
+	const auto restoreCallTiming = qScopeGuard([previousCallTiming]() {
+		LuaRuntime::setProtectedCallTiming(previousCallTiming);
+	});
 	LuaRuntime::Binding luaBinding(room->roomRuntime()->lua());
 	GameRng::Binding rngBinding(room->roomRuntime()->rng());
 	Sanguosha->registerRoom(room);
@@ -1555,6 +1891,10 @@ void RoomThread::run()
 		constructTriggerTable();
 		trigger(GameReady, room, nullptr);
 		room->markGameReadyCompleted();
+        if (m_sampleOpening) {
+            qInfo() << "OPENING_READY_RETURNED";
+            profileOpeningHistory("ready");
+        }
 		if (room->getMode() == "06_3v3") {
 			run3v3(first, second, game_rule, first.first());
 		} else if (room->getMode() == "04_1v3") {
@@ -1594,7 +1934,8 @@ const QList<EventTriplet>*RoomThread::getEventStack() const
 	return &event_stack;
 }
 
-void RoomThread::sortTriggerSkills(TriggerEvent triggerEvent, Room *targetRoom, bool includeLose)
+void RoomThread::sortTriggerSkills(TriggerEvent triggerEvent, Room *targetRoom, bool includeLose,
+                                   const SeatScan *scan)
 {
     if (suppressOptionalDispatch()) return;
     checkTriggerDispatchAbort();
@@ -1604,34 +1945,18 @@ void RoomThread::sortTriggerSkills(TriggerEvent triggerEvent, Room *targetRoom, 
     const auto budgetGuard = qScopeGuard([this, independent, budgetGeneration]() {
         if (independent) { leaveTriggerDispatch(budgetGeneration); m_discardOptionalFrames.remove(0); }
     });
-	QList<TriggerSkill *> &skills = skill_table[triggerEvent];
+	TriggerTable &skills = skill_table[triggerEvent];
 	if (skills.length() < 2)
 		return;
 
 	const QList<ServerPlayer *> players = targetRoom->getAllPlayers(true);
 	// Cache ownership only. Validity (marks, flags, invalidity skills) remains a
 	// live hasSkill() query, and the existing generation tracks instance changes.
-	static thread_local QPointer<Room> ownerRoom;
-	static thread_local quint64 ownerGeneration = 0;
-	static thread_local QList<ServerPlayer *> ownerRoster;
-	static thread_local QHash<QString, QSet<ServerPlayer *>> possibleOwners;
-	const quint64 generation = SkillSet::generation();
 	const qint64 perfIndexStartNs = m_perfTraceEnabled ? perfNowNs() : 0;
-	if (ownerRoom != targetRoom || ownerGeneration != generation || ownerRoster != players) {
-		if (m_perfTraceEnabled) ++m_triggerDispatchProfile.sortIndexRebuilds;
-		possibleOwners.clear();
-		foreach (ServerPlayer *player, players) {
-			foreach (const QString &name, player->getSkillNames()) {
-				possibleOwners[name].insert(player);
-				possibleOwners[SkillInstanceUtils::baseName(name)].insert(player);
-			}
-		}
-		ownerRoom = targetRoom;
-		ownerGeneration = generation;
-		ownerRoster = players;
-	}
-	// A nested Room dispatch must not replace this invocation's ownership view.
-	const auto owners = possibleOwners;
+	bool rebuilt = false;
+	const auto owners = SkillOwnerIndex::forPlayers(targetRoom, players, &rebuilt);
+	const quint64 generation = owners.generation;
+	if (m_perfTraceEnabled && rebuilt) ++m_triggerDispatchProfile.sortIndexRebuilds;
 	if (m_perfTraceEnabled) m_triggerDispatchProfile.sortIndexNs += quint64(perfNowNs() - perfIndexStartNs);
 	// Seat weighting asks hasSkill(name, false) of every candidate owner. For a
 	// server player that answer is a function of the skill instances (skill-set
@@ -1662,20 +1987,24 @@ void RoomThread::sortTriggerSkills(TriggerEvent triggerEvent, Room *targetRoom, 
 		m_triggerDispatchProfile.dbgHasSkillNs += quint64(perfNowNs() - t3);
 		return has;
 	};
+	const auto refreshSortMemo = [&](quint64 memoGeneration, quint64 memoRevision) {
+		if (m_sortMemoRoom != targetRoom || m_sortMemoGeneration != memoGeneration
+			|| m_sortMemoRevision != memoRevision) {
+			m_sortHasSkillMemo.clear();
+			m_sortWeights.clear();
+			m_sortMemoRoom = targetRoom;
+			m_sortMemoGeneration = memoGeneration;
+			m_sortMemoRevision = memoRevision;
+			if (m_perfTraceEnabled) ++m_triggerDispatchProfile.sortMemoResets;
+		}
+	};
 	const auto memoHasSkill = [&](ServerPlayer *player, const QString &name) {
 		if (includeLose || !memoRuntime)
 			return m_perfTraceEnabled ? dbgProbeHasSkill(player, name, includeLose)
 				: player->hasSkill(name, includeLose);
 		const quint64 memoGeneration = SkillSet::generation();
 		const quint64 memoRevision = memoRuntime->stateRevision();
-		if (m_sortMemoRoom != targetRoom || m_sortMemoGeneration != memoGeneration
-			|| m_sortMemoRevision != memoRevision) {
-			m_sortHasSkillMemo.clear();
-			m_sortMemoRoom = targetRoom;
-			m_sortMemoGeneration = memoGeneration;
-			m_sortMemoRevision = memoRevision;
-			if (m_perfTraceEnabled) ++m_triggerDispatchProfile.sortMemoResets;
-		}
+		refreshSortMemo(memoGeneration, memoRevision);
 		const auto key = qMakePair(player, name);
 		const auto cached = m_sortHasSkillMemo.constFind(key);
 		if (cached != m_sortHasSkillMemo.constEnd()) {
@@ -1690,73 +2019,158 @@ void RoomThread::sortTriggerSkills(TriggerEvent triggerEvent, Room *targetRoom, 
 			m_sortHasSkillMemo.insert(key, has);
 		return has;
 	};
-	QHash<const TriggerSkill *, double> priorities;
-	priorities.reserve(skills.length());
-	foreach (TriggerSkill *skill, skills) {
-        const bool authored = !qobject_cast<GameRule *>(skill);
-        if (authored) triggerDispatchStep(triggerEvent, nullptr, skill->objectName());
-        if (authored && !enterCallbackOrigin(skill, triggerEvent, nullptr, QStringLiteral("priority"))) {
-            priorities.insert(skill, 0);
+    // Seat bonuses depend on the same state as memoHasSkill plus the rotated
+    // roster. A change during a callback invalidates the rest of this pass.
+    // Keep the full per-owner walk when collecting detailed owner timings.
+    const auto seatWeight = [&](const QString &skillName) -> SeatBonus {
+        const bool cache = !includeLose && memoRuntime && !m_perfTraceEnabled
+            && generation == SkillSet::generation();
+        const quint64 revision = cache ? memoRuntime->stateRevision() : 0;
+        if (cache) {
+            refreshSortMemo(generation, revision);
+            if (!m_sortWeightSeats.isSharedWith(players) || m_sortWeightSeats.size() != players.size()) {
+                m_sortWeightSeats = players;
+                m_sortWeights.clear();
+            }
+            const auto found = m_sortWeights.constFind(skillName);
+            if (found != m_sortWeights.cend()) return found.value();
+        }
+        double weight = 0;
+		QString baseName;
+		const int instanceId = SkillInstanceUtils::parseName(skillName, baseName);
+		const auto candidates = owners.byName.value(instanceId > 0 ? baseName : skillName);
+		if (m_perfTraceEnabled) {
+			m_triggerDispatchProfile.dbgCandTotal += candidates.size();
+			if (SkillSet::generation() != generation) ++m_triggerDispatchProfile.dbgGenChanged;
+		}
+		int candidate = 0;
+		for (int seat = 0; seat < players.size(); ++seat) {
+			if (SkillSet::generation() == generation) {
+				if (candidate == candidates.size()) break;
+				const auto &owner = candidates.at(candidate++);
+				seat = owner.seat;
+				if (instanceId > 0 && !owner.ids.contains(instanceId)) continue;
+			}
+			if (memoHasSkill(players.at(seat), skillName)) {
+                weight = (players.size() - seat) / 100.0;
+				break;
+			}
+		}
+        if (cache && generation == SkillSet::generation() && revision == memoRuntime->stateRevision()
+            && m_sortMemoRoom == targetRoom && m_sortMemoGeneration == generation
+            && m_sortMemoRevision == revision && m_sortWeightSeats.isSharedWith(players)
+            && m_sortWeightSeats.size() == players.size())
+            m_sortWeights.insert(skillName, SeatBonus{weight, candidates.isEmpty()});
+        return {weight, candidates.isEmpty()};
+    };
+
+    // Run every live priority callback. Usually both lists are already in
+    // order, so compare adjacent entries without building a pointer hash.
+    const auto original = skills;
+    const quint64 revision = m_triggerTableRevision[triggerEvent];
+    // Same keys as the name-based seat memo, plus definition mutations
+    // and the actual sorted table. Retain a value copy across nested calls.
+    const bool trackRow = scan && !includeLose && memoRuntime && !m_perfTraceEnabled;
+    const quint64 board = trackRow ? memoRuntime->stateRevision() : 0;
+    const quint64 definitions = trackRow ? Skill::definitionMutationSerial() : 0;
+    const auto *row = trackRow ? &scan->weights : nullptr;
+    const bool sameOwners = row && row->room == targetRoom && row->generation == generation
+        && row->definitions == definitions
+        && row->seats.isSharedWith(players) && row->seats.size() == players.size()
+        && row->skills.isSharedWith(original) && row->bonuses.size() == original.size();
+    const bool reuse = sameOwners && row->revision == board;
+    const auto previous = sameOwners ? row->bonuses : QList<SeatBonus>();
+    QList<SeatBonus> bonuses;
+    if (trackRow && !reuse) bonuses.reserve(original.size());
+    const auto ownersCurrent = [&] {
+        return generation == SkillSet::generation() && definitions == Skill::definitionMutationSerial();
+    };
+    QVarLengthArray<double, 256> scores;
+    scores.reserve(original.size());
+    bool ordered = true, previousEquipOrRule = false;
+    for (qsizetype i = 0; i < original.size(); ++i) {
+        const auto *traits = original.at(i);
+        TriggerSkill *skill = traits->definition;
+        const bool authored = !traits->gameRule;
+        const bool equipOrRule = traits->equipOrRule;
+        if (authored && (!scan || !scan->sharedCharge)) triggerDispatchStep(triggerEvent, nullptr, skill->objectName());
+        // Exact Lua wrapper types read a native integer table and cannot
+        // call out. Still read each current priority in order, retaining the
+        // callback boundary for subclasses, cancellations and settlement.
+        const bool direct = !authored || (traits->storedPriority && !m_settlementOwner
+            && !suppressOptionalDispatch() && !m_discardOptionalFrames.contains(event_stack.size()));
+        if (!direct && !enterCallbackOrigin(skill, triggerEvent, nullptr, QStringLiteral("priority"))) {
+            scores.append(0);
+            ordered = false;
             continue;
         }
-        const auto originGuard = qScopeGuard([&] { if (authored) m_callbackOrigins.removeLast(); });
-		double len = players.length();
+        const auto originGuard = qScopeGuard([&] { if (!direct) m_callbackOrigins.removeLast(); });
         double priority = 0;
         const qint64 perfPriorityStartNs = m_perfTraceEnabled ? perfNowNs() : 0;
-        if (qobject_cast<GameRule *>(skill)) priority = skill->getPriority(triggerEvent);
+        if (direct) priority = skill->getPriority(triggerEvent);
         else invokeAuthorCallback([&]() {
             priority = skill->getPriority(triggerEvent);
         });
         checkTriggerDispatchAbort();
         const qint64 perfOwnerStartNs = m_perfTraceEnabled ? perfNowNs() : 0;
         if (m_perfTraceEnabled) m_triggerDispatchProfile.sortPriorityNs += quint64(perfOwnerStartNs - perfPriorityStartNs);
-		const QString skillName = skill->objectName();
-		const auto candidates = owners.value(skillName);
-		if (m_perfTraceEnabled) {
-			m_triggerDispatchProfile.dbgCandTotal += candidates.size();
-			if (SkillSet::generation() != generation) ++m_triggerDispatchProfile.dbgGenChanged;
-		}
-		foreach (ServerPlayer *player, players) {
-			// A callback may acquire a skill while priorities are being queried.
-			if ((SkillSet::generation() != generation || candidates.contains(player))
-				&& memoHasSkill(player, skillName)) {
-				priority += len / 100.0;
-				break;
-			}
-			--len;
-		}
+        // A mark or flag may invalidate a holder, but cannot give an
+        // unowned definition a holder. A zero from failed hasSkill checks
+        // must still be recomputed on a new board. Recheck after getPriority.
+        const bool known = sameOwners && ownersCurrent()
+            && (previous.at(i).noOwners || (reuse && board == memoRuntime->stateRevision()));
+        const auto bonus = known ? previous.at(i) : seatWeight(skill->objectName());
+        priority += bonus.weight;
+        if (trackRow && !reuse) bonuses.append(bonus);
 		if (m_perfTraceEnabled) {
 			m_triggerDispatchProfile.sortOwnerNs += quint64(perfNowNs() - perfOwnerStartNs);
 			++m_triggerDispatchProfile.sortOwnerChecks;
 		}
-		priorities.insert(skill, priority);
-	}
+        if (!scores.isEmpty() && (scores.last() < priority
+                || (scores.last() == priority && previousEquipOrRule && !equipOrRule)))
+            ordered = false;
+        scores.append(priority);
+        previousEquipOrRule = equipOrRule;
+    }
+    if (m_perfTraceEnabled) {
+        ++m_triggerDispatchProfile.priorityRebuildCount;
+        m_triggerDispatchProfile.prioritySkillCount += skills.length();
+    }
+    // V2 is the stable subsequence of the main table. Nested registration or
+    // reordering requires both lists to be checked against the original scores.
+    if (ordered && revision == m_triggerTableRevision[triggerEvent]) {
+        if (trackRow && !reuse && ownersCurrent() && board == memoRuntime->stateRevision()
+            && bonuses.size() == original.size())
+            scan->weights = {targetRoom, generation, board, definitions, players, original, std::move(bonuses)};
+        return;
+    }
+    QHash<const TriggerSkillTraits *, double> priorities;
+    priorities.reserve(original.size());
+    for (qsizetype i = 0; i < original.size(); ++i)
+        priorities.insert(original.at(i), scores.at(i));
 
-	const auto compareByPriority = [this, &priorities](TriggerSkill *a, TriggerSkill *b) {
+	const auto compareByPriority = [&priorities](const TriggerSkillTraits *a, const TriggerSkillTraits *b) {
 		const double aPriority = priorities.value(a);
 		const double bPriority = priorities.value(b);
 		if (aPriority != bPriority)
 			return aPriority > bPriority;
 
-		const bool aEquipOrRule = m_triggerSkillTraits.value(a).equipOrRule;
-		const bool bEquipOrRule = m_triggerSkillTraits.value(b).equipOrRule;
-		return !aEquipOrRule && bEquipOrRule;
+		return !a->equipOrRule && b->equipOrRule;
 	};
 
-	std::stable_sort(skills.begin(), skills.end(), compareByPriority);
-	++m_triggerTableRevision[triggerEvent];
-	if (v2_skill_table[triggerEvent].length() > 1) {
-		std::stable_sort(v2_skill_table[triggerEvent].begin(),
-			v2_skill_table[triggerEvent].end(), compareByPriority);
-	}
+	// Consecutive seat notifications usually keep exactly the same order.
+	// Only a reorder or registration requires a nested iterator to restart.
+	const auto sortIfNeeded = [&](auto &table) {
+		if (std::is_sorted(table.cbegin(), table.cend(), compareByPriority)) return false;
+		std::stable_sort(table.begin(), table.end(), compareByPriority);
+		return true;
+	};
+	const bool sortedSkills = sortIfNeeded(skills);
+	const bool sortedV2 = sortIfNeeded(v2_skill_table[triggerEvent]);
+	if (sortedSkills || sortedV2) ++m_triggerTableRevision[triggerEvent];
 
-	if (m_perfTraceEnabled) {
-		++m_triggerDispatchProfile.priorityRebuildCount;
-		m_triggerDispatchProfile.prioritySkillCount += skills.length();
-		++m_triggerDispatchProfile.prioritySortCount;
-		if (v2_skill_table[triggerEvent].length() > 1)
-			++m_triggerDispatchProfile.prioritySortCount;
-	}
+    if (m_perfTraceEnabled)
+        m_triggerDispatchProfile.prioritySortCount += int(sortedSkills) + int(sortedV2);
 }
 
 static QStringList mergeSkillNames(const QStringList &names)
@@ -1783,11 +2197,25 @@ static QStringList mergeSkillNames(const QStringList &names)
 	return result;
 }
 
-static bool usesV2EventPriority(const TriggerSkill *skill)
+static bool usesV2EventPriority(const TriggerSkillV2 *v2)
 {
-    const auto *v2 = dynamic_cast<const TriggerSkillV2 *>(skill);
     return v2 && (v2->isEquipSkill() || v2->usesEventPriority());
 }
+
+// Freeze the order for this selection. A callback may reallocate or sort
+// either live list; retries keep the original rows and recheck live state.
+struct RoomThread::V2Selection {
+    QVarLengthArray<const TriggerSkillTraits *, 32> entries;
+
+    template<typename Predicate>
+    void select(const RoomThread &thread, TriggerEvent event, Predicate accepts)
+    {
+        entries.clear();
+        const auto definitions = thread.v2_skill_table[event];
+        for (const auto *row : definitions)
+            if (accepts(row)) entries.append(row);
+    }
+};
 
 static QString skillInstanceRuntimeKey(const ServerPlayer *owner, const QString &skillName, int instanceId)
 {
@@ -1806,16 +2234,19 @@ bool RoomThread::triggerSkillSources(TriggerEvent event, Room *room, ServerPlaye
     const auto budgetGuard = qScopeGuard([this, budgetGeneration]() {
         leaveTriggerDispatch(budgetGeneration);
     });
-    QList<TriggerSkill *> selected;
-    for (TriggerSkill *skill : v2_skill_table[event]) {
+    V2Selection selected;
+    selected.select(*this, event, [&](const TriggerSkillTraits *row) {
+        auto *skill = row->v2;
         for (const SkillInstanceRef &ref : sources) {
             if (skill->objectName() == ref.key.skillName
                 || Sanguosha->getMainSkill(skill->objectName()) == Sanguosha->getSkill(ref.key.skillName)) {
-                if (!selected.contains(skill)) selected << skill;
-                break;
+                for (const auto *entry : std::as_const(selected.entries))
+                    if (entry->v2 == skill) return false;
+                return true;
             }
         }
-    }
+        return false;
+    });
     // Keep nested callbacks inside this initialization event until it unwinds.
     event_stack << EventTriplet(event, room, target);
     const int frameDepth = event_stack.size();
@@ -1828,7 +2259,9 @@ bool RoomThread::triggerSkillSources(TriggerEvent event, Room *room, ServerPlaye
     });
     try {
         bool broken = false;
-        if (!invokeAuthorCallback([&]() { broken = triggerV2Skills(event, room, target, data, &selected, &sources); })) return false;
+        if (!invokeAuthorCallback([&]() {
+            broken = triggerV2Skills(event, room, target, data, selected, V2Pass::Group, &sources);
+        })) return false;
         checkTriggerDispatchAbort();
         stacked = false;
         event_stack.removeLast();
@@ -1858,43 +2291,43 @@ void restoreTypedPhysicalIdentity(QVariant &data, const QVariant &physicalIdenti
 
 // Restore between author callbacks, so the next interceptor observes admission
 // identity while retaining mutations to cancellation, targets and effect values.
-// Only the four structs carrying physicalEquipSource qualify; the stored type is
-// compared directly, since no QVariant converter targets these structs and the
-// canConvert probes dominated the per-candidate cost.
-void restorePhysicalEquipmentIdentity(QVariant &data, const QVariant &physicalIdentity)
+// Select once for the original type. A callback can replace the payload and
+// another can change it back, so check the live type at each restoration.
+auto physicalIdentityRestorer(QVariant &data)
 {
-    const int typeId = physicalIdentity.typeId();
-    if (typeId == QMetaType::UnknownType || data.typeId() != typeId) return;
-    if (typeId == qMetaTypeId<SkillContext>()) restoreTypedPhysicalIdentity<SkillContext>(data, physicalIdentity);
-    else if (typeId == qMetaTypeId<CardUseStruct>()) restoreTypedPhysicalIdentity<CardUseStruct>(data, physicalIdentity);
-    else if (typeId == qMetaTypeId<CardEffectStruct>()) restoreTypedPhysicalIdentity<CardEffectStruct>(data, physicalIdentity);
-    else if (typeId == qMetaTypeId<CardResponseStruct>()) restoreTypedPhysicalIdentity<CardResponseStruct>(data, physicalIdentity);
+    const int typeId = data.typeId();
+    void (*restore)(QVariant &, const QVariant &) = nullptr;
+    if (typeId == qMetaTypeId<SkillContext>()) restore = restoreTypedPhysicalIdentity<SkillContext>;
+    else if (typeId == qMetaTypeId<CardUseStruct>()) restore = restoreTypedPhysicalIdentity<CardUseStruct>;
+    else if (typeId == qMetaTypeId<CardEffectStruct>()) restore = restoreTypedPhysicalIdentity<CardEffectStruct>;
+    else if (typeId == qMetaTypeId<CardResponseStruct>()) restore = restoreTypedPhysicalIdentity<CardResponseStruct>;
+    return [&data, original = data, typeId, restore] {
+        if (restore && data.typeId() == typeId) restore(data, original);
+    };
 }
 }
 
 bool RoomThread::triggerV2Skills(TriggerEvent triggerEvent, Room *room, ServerPlayer *target, QVariant &data,
-                                const QList<TriggerSkill *> *equipmentGroup,
-                                const QList<SkillInstanceRef> *allowedSources)
+                                V2Selection &selection, V2Pass pass,
+                                const QList<SkillInstanceRef> *allowedSources,
+                                bool repeatedDealSeat, bool scanPrecharged)
 {
-    const QVariant physicalIdentity = data;
+    const auto restoreIdentity = physicalIdentityRestorer(data);
     const auto invokeOrigin = [&](const TriggerSkill *definition, const QString &site,
-                                  const SkillContext *context, const std::function<void()> &callback) {
-        const QString source = context ? callbackContextSource(*context) : QString();
-        if (!enterCallbackOrigin(definition, triggerEvent, target, site, source,
-                                 context ? context->instanceID : 0)) return false;
+                                  const SkillContext *context, const auto &callback) {
+        if (!enterCallbackOrigin(definition, triggerEvent, target, site, context)) return false;
         const auto originGuard = qScopeGuard([&] { m_callbackOrigins.removeLast(); });
         return invokeAuthorCallback(callback);
     };
-    const auto restoreIdentity = [&] { restorePhysicalEquipmentIdentity(data, physicalIdentity); };
-    const auto physicalGuard = qScopeGuard(restoreIdentity);
-	QList<TriggerSkill *> v2_skills;
-	if (equipmentGroup) {
-		v2_skills = *equipmentGroup;
-	} else {
-		// Equipment keeps its position relative to legacy rules (notably BuryVictim).
-		for (TriggerSkill *skill : v2_skill_table[triggerEvent])
-			if (!usesV2EventPriority(skill)) v2_skills << skill;
-	}
+    const auto physicalGuard = qScopeGuard([&] { restoreIdentity(); });
+    if (pass == V2Pass::Ordinary) {
+        // Equipment keeps its position relative to legacy rules (notably BuryVictim).
+        selection.entries.reserve(v2_skill_table[triggerEvent].size());
+        selection.select(*this, triggerEvent, [](const TriggerSkillTraits *row) {
+            return !usesV2EventPriority(row->v2);
+        });
+    }
+    const auto &v2_skills = selection.entries;
 	if (m_perfTraceEnabled) {
 		++m_triggerDispatchProfile.v2DispatchCount;
 		m_triggerDispatchProfile.v2CandidateCount += v2_skills.length();
@@ -1920,7 +2353,7 @@ bool RoomThread::triggerV2Skills(TriggerEvent triggerEvent, Room *room, ServerPl
 		return m_triggerDispatchProfile.events[int(triggerEvent)];
 	};
 	if (perfEvent) perfEv().v2Candidates += quint64(v2_skills.length());
-	const auto perfRecord = [&](const std::function<void()> &call) {
+	const auto perfRecord = [&](const auto &call) {
 		if (!perfEvent) { call(); return; }
 		const qint64 startNs = perfNowNs();
 		const bool outer = LuaRuntime::protectedCallDepth() == 0;
@@ -1945,17 +2378,67 @@ bool RoomThread::triggerV2Skills(TriggerEvent triggerEvent, Room *room, ServerPl
 	const QList<ServerPlayer *> perfPlayers = perfEvent ? room->getAllPlayers(true) : QList<ServerPlayer *>();
 
 	// Run once per recorded event and provide full context for each current player instance.
-	foreach (const TriggerSkill *ts, v2_skills) {
-		TriggerSkillV2 *v2 = const_cast<TriggerSkillV2 *>(qobject_cast<const TriggerSkillV2 *>(ts));
-		if (!v2) continue;
-        triggerDispatchStep(triggerEvent, target, v2->objectName());
+    MoveSample *sample = m_moveSample && m_moveSample->depth == event_stack.size() ? m_moveSample : nullptr;
+    const bool fastScan = !perfEvent && !allowedSources && !m_settlementOwner
+        && (triggerEvent == BeforeCardsMove || triggerEvent == CardsMoveOneTime || repeatedDealSeat);
+    const bool checkEmptyRecord = fastScan && (repeatedDealSeat
+        || AIWorldView::usesHighSeatCountRules(m_profileMode));
+    for (const auto *traits : v2_skills) {
+        auto *v2 = traits->v2;
+        if (!repeatedDealSeat && !scanPrecharged) triggerDispatchStep(triggerEvent, target, v2->objectName());
+        // An inherited empty record cannot observe any owner. Keep the normal
+        // owner-step accounting outside a repeated delivery.
+        const bool emptyRecord = checkEmptyRecord && v2->usesDefaultRecord();
+        if (emptyRecord && repeatedDealSeat && v2->usesDefaultEventRecord()) continue;
+        // The event's own step has already been paid. Check ownership live:
+        // another seat's callback can attach the skill during this move.
+        if (fastScan && v2->eventRecordRequiresOwner(triggerEvent)
+            && (!target || !target->ownsSkill(v2->objectName()))) continue;
+        const auto start = sample ? perfWallNs() : 0;
+        const auto timeRecord = qScopeGuard([&]() {
+            if (sample) sample->records[v2] += perfWallNs() - start;
+        });
+        if ((traits->luaTrigger && !traits->luaTrigger->on_record)
+            || (traits->luaEquip && !traits->luaEquip->on_record)) {
+            if (perfEvent) ++perfEv().emptyRecordSkips;
+            continue;
+        }
+        const auto *admission = traits->admission.get();
+        const bool missingMoveTag = triggerEvent == CardsMoveOneTime && admission
+            && !admission->recordMoveTag.isEmpty() && !room->getTag(admission->recordMoveTag).isValid();
+        // Global Lua rules run on_record inside recordEvent, before the ordinary
+        // per-instance filters. The mark lookup follows getAlivePlayers().
+        if (triggerEvent == CardsMoveOneTime && admission && traits->luaTrigger
+            && traits->luaTrigger->canCollectTriggerContexts()
+            && (missingMoveTag || admission->rejectsMoveRecord(data) || (!admission->recordMoveMark.isEmpty()
+                && !room->hasAlivePlayerMark(admission->recordMoveMark)))
+            && (admission->recordAfterTag.isEmpty() || room->getTag(admission->recordAfterTag).toBool())) continue;
         bool recorded = false;
-        perfRecord([&]() { invokeOrigin(v2, QStringLiteral("v2-recordEvent"), nullptr,
-                     [&]() { recorded = v2->recordEvent(triggerEvent, room, target, data); }); });
+        // For an exact (non-rule) LuaTriggerSkillV2 with on_record present,
+        // recordEvent always returns false. Its authored callback is record below.
+        if ((!fastScan || !v2->usesDefaultEventRecord())
+            && (!traits->luaTrigger
+                || traits->luaTrigger->canCollectTriggerContexts())) {
+            perfRecord([&]() { invokeOrigin(v2, QStringLiteral("v2-recordEvent"), nullptr,
+                         [&]() { recorded = v2->recordEvent(triggerEvent, room, target, data); }); });
+        }
         checkTriggerDispatchAbort();
         restoreIdentity();
-        if (recorded) continue;
+        if (recorded || (emptyRecord && repeatedDealSeat)) continue;
+        // An on_record may also bootstrap hidden instances. Its predicates
+        // become sufficient only while the live initialization tag is set.
+        const bool rejected = admission
+            && (((missingMoveTag || admission->rejectsRecord(triggerEvent, target, data))
+                    && (admission->recordAfterTag.isEmpty() || room->getTag(admission->recordAfterTag).toBool()))
+                || (!admission->recordUnlessTag.isEmpty() && room->getTag(admission->recordUnlessTag).toBool())
+                || (!admission->recordUnlessPrefix.isEmpty()
+                    && room->getTag(admission->recordUnlessPrefix + v2->objectName()).toBool()));
+        // A full-charge walk still visits each holder and pays its step.
+        // No source resolution or context is needed for the base no-op.
+        const bool skipRecord = emptyRecord || rejected;
+        if (skipRecord && repeatedDealSeat) continue;
 		if (v2->isEquipSkill()) {
+			if (skipRecord) continue;
 			// Card cleanup must run even after onUninstall has detached the skill.
 			// This is one event record, not a synthetic Player skill instance.
 			SkillContext recordCtx;
@@ -1969,16 +2452,15 @@ bool RoomThread::triggerV2Skills(TriggerEvent triggerEvent, Room *room, ServerPl
 			restoreIdentity();
 			continue;
 		}
-        const auto recordPlayers = room->getAllPlayers(true);
-        static thread_local V2RecordOwnerIndex recordOwners;
-        quint64 recordGeneration;
+        const bool once = target && !allowedSources && v2->isGlobal() && v2->recordsOncePerEvent();
+        const auto recordPlayers = once ? QList<ServerPlayer *>() : room->getAllPlayers(true);
         const QString recordName = v2->objectName();
-        const auto candidates = recordOwners.candidates(room, recordPlayers, recordName, recordGeneration);
-        if (candidates.isEmpty() || (target && !allowedSources && v2->isGlobal() && v2->recordsOncePerEvent())) {
+        const auto recordOwners = once ? SkillOwnerIndex() : SkillOwnerIndex::forPlayers(room, recordPlayers);
+        if (!recordOwners.byName.contains(recordName)) {
             // No seat holds this global skill, or its record reads only the event.
             // Record once for the event target; a targetless or source-scoped
             // dispatch keeps the per-holder records.
-            if (target && v2->isGlobal() && !v2->isEquipSkill()) {
+            if (!skipRecord && target && v2->isGlobal() && !v2->isEquipSkill()) {
                 SkillContext recordCtx;
                 recordCtx.skill_name = v2->objectName();
                 recordCtx.owner = target;
@@ -1992,22 +2474,41 @@ bool RoomThread::triggerV2Skills(TriggerEvent triggerEvent, Room *room, ServerPl
             }
             continue;
         }
-        foreach (ServerPlayer *owner, recordPlayers) {
-            // Records may attach/detach instances, including on later owners.
-            // After any mutation resume the original live scan for this record.
-            const bool indexed = SkillSet::generation() == recordGeneration && v2->objectName() == recordName;
-            if (indexed && !candidates.contains(owner)) continue;
-            const QList<int> instanceIds = indexed ? candidates.value(owner)
-                : owner->getSkillInstanceIds(v2->objectName());
-			foreach (int instanceId, instanceIds) {
-                triggerDispatchStep(triggerEvent, owner, v2->objectName());
+        // Only a repeated, already charged walk can omit other holders.
+        // A duplicated name must keep the authored name comparison, and
+        // before global initialization every seat can still do real work.
+        int ownerSeat = -1;
+        quint64 names = 0;
+        const auto ownerFilterActive = [&] {
+            return v2->recordsAtOwnerSeat() || (admission && !admission->ownerTargetAfter.isEmpty()
+                && room->getTag(admission->ownerTargetAfter).toBool());
+        };
+        if (fastScan && repeatedDealSeat && target && ownerFilterActive()
+            && recordOwners.byName.value(recordName).size() >= 16
+            && RoomRoster::playersByName(room->getPlayers()).value(target->objectName()) == target) {
+            names = Player::objectNameGeneration();
+            ownerSeat = int(RoomRoster::actionOrder(recordPlayers).value(target, -1));
+        }
+        recordOwners.visitOwners(recordPlayers, v2, recordName,
+                [&](ServerPlayer *owner, const QList<int> &instanceIds, bool indexed) {
+			for (int instanceId : instanceIds) {
+                if (!repeatedDealSeat || !indexed) triggerDispatchStep(triggerEvent, owner, v2->objectName());
+                if (skipRecord) continue;
+                // Match the native record's pointer comparison, after its step.
+                if (fastScan && owner != target && v2->recordsAtOwnerSeat()) continue;
+                // A package may need its first record to attach the rule to all
+                // seats. Once initialized only matching owners can do work.
+                // Read both the tag and names live, including after nested calls.
+                if (target && admission && !admission->ownerTargetAfter.isEmpty()
+                    && owner != target && owner->objectName() != target->objectName()
+                    && room->getTag(admission->ownerTargetAfter).toBool()) continue;
 				SkillContext recordCtx;
 				recordCtx.skill_name = v2->objectName();
 				recordCtx.owner = owner;
 				recordCtx.invoker = target;
 				recordCtx.instanceID = instanceId;
 				recordCtx.activationRef = SkillInstanceRef(
-					owner->objectName(), SkillInstanceKey(v2->objectName(), instanceId));
+					owner->objectName(), SkillInstanceKey(recordCtx.skill_name, instanceId));
                 if (room->isAcceptedViewAsEffect(recordCtx.activationRef)) continue;
                 recordCtx.sourceRef = room->resolveSkillInstanceRootRef(recordCtx.activationRef);
                 if (!recordCtx.sourceRef.isValid()) continue;
@@ -2028,28 +2529,38 @@ bool RoomThread::triggerV2Skills(TriggerEvent triggerEvent, Room *room, ServerPl
 				checkTriggerDispatchAbort();
 				restoreIdentity();
 			}
-		}
+            // A callback may rename a player, revoke the initialization tag,
+            // or attach a skill. Resume the original walk at the next seat.
+            return ownerSeat >= 0 && indexed && names == Player::objectNameGeneration()
+                && recordOwners.generation == SkillSet::generation()
+                && recordName == v2->objectName() && ownerFilterActive();
+        }, qMax(0, ownerSeat));
 	}
 	perfEndScan(true);
 
 	bool broken = false;
 
 	while (!broken) {
-        triggerDispatchStep(triggerEvent, target);
+        const bool repeatedScan = repeatedDealSeat;
+        const bool firstScanPaid = scanPrecharged;
+        scanPrecharged = false;
+        if (!repeatedScan) triggerDispatchStep(triggerEvent, target);
+        repeatedDealSeat = false; // Retries and context expansion always consume the shared budget.
         if (perfEvent) perfScanStartNs = perfNowNs();
-		if (equipmentGroup && (triggerEvent == EnterDying || triggerEvent == Dying
+		if (pass == V2Pass::Group && (triggerEvent == EnterDying || triggerEvent == Dying
 			|| triggerEvent == AskForPeaches)) {
 			const ServerPlayer *dying = data.value<DyingStruct>().who;
 			if (!dying || !dying->hasFlag("Global_Dying")) break;
 		}
 		QList<SkillContext> skillContexts;
         const auto appendContext = [&](const SkillContext &ctx) {
-            const auto *definition = Sanguosha->getTriggerSkill(TriggerSkillV2::parseSkillName(ctx.skill_name), ctx.instanceID);
-            const QString source = callbackContextSource(ctx);
-            if (!enterCallbackOrigin(definition, triggerEvent, target, QStringLiteral("v2-source"), source, ctx.instanceID)) return;
-            m_callbackOrigins.removeLast();
-            if (!enterCallbackOrigin(definition, triggerEvent, target, QStringLiteral("v2-selected"), source, ctx.instanceID)) return;
-            m_callbackOrigins.removeLast();
+            // Collecting a choice does not invoke a callback. Only a retained
+            // cancellation can reject either of the two later callback sites.
+            if (m_settlementOwner) {
+                const auto *definition = Sanguosha->getTriggerSkill(TriggerSkillV2::parseSkillName(ctx.skill_name), ctx.instanceID);
+                if (isCallbackQuarantined(definition, triggerEvent, target, QStringLiteral("v2-source"), &ctx)
+                    || isCallbackQuarantined(definition, triggerEvent, target, QStringLiteral("v2-selected"), &ctx)) return;
+            }
             if (m_dispatchBudget.checkContexts(quint64(skillContexts.size())) != TriggerDispatchBudget::Failure::None)
                 abortTriggerDispatch(triggerEvent, ctx.owner, ctx.skill_name);
             skillContexts << ctx;
@@ -2059,15 +2570,31 @@ bool RoomThread::triggerV2Skills(TriggerEvent triggerEvent, Room *room, ServerPl
 		QSet<const TriggerSkillV2 *> contextSelectors;
 		bool has_compulsory = false;
 
-		foreach (const TriggerSkill *ts, v2_skills) {
-			TriggerSkillV2 *v2 = const_cast<TriggerSkillV2 *>(qobject_cast<const TriggerSkillV2 *>(ts));
-			if (!v2) continue;
-        const qint64 perfCandidateStartNs = perfEvent ? perfNowNs() : 0;
+        for (const auto *traits : v2_skills) {
+        auto *v2 = traits->v2;
+        const qint64 perfCandidateStartNs = perfEvent ? perfNowNs() : (sample ? perfWallNs() : 0);
         const auto perfCandidateGuard = qScopeGuard([&]() {
             if (perfEvent) perfEv().candidateNs += quint64(perfNowNs() - perfCandidateStartNs);
+            else if (sample) sample->candidates[v2] += perfWallNs() - perfCandidateStartNs;
         });
         const qint64 perfStepStartNs = perfEvent ? perfNowNs() : 0;
-        triggerDispatchStep(triggerEvent, target, v2->objectName());
+        if (!repeatedScan && !firstScanPaid) triggerDispatchStep(triggerEvent, target, v2->objectName());
+        if ((traits->luaTrigger && (!traits->luaTrigger->can_trigger
+             || (!target && !traits->luaTrigger->canCollectTriggerContexts())))
+            || (traits->luaEquip && !traits->luaEquip->can_trigger)) {
+            if (perfEvent) ++perfEv().emptyTriggerSkips;
+            continue;
+        }
+        if (traits->admission
+            && traits->admission->rejects(triggerEvent, *room, target, data, *v2)) {
+            if (perfEvent) {
+                ++perfEv().nativeTriggerSkips;
+                auto &skill = m_triggerDispatchProfile.skills[v2->objectName()];
+                ++skill.nativeSkips;
+                skill.global = v2->isGlobal() ? 1 : 0;
+            }
+            continue;
+        }
         const qint64 perfCollectStartNs = perfEvent ? perfNowNs() : 0;
         QList<SkillContext> supplied;
         bool collected = false;
@@ -2089,7 +2616,7 @@ bool RoomThread::triggerV2Skills(TriggerEvent triggerEvent, Room *room, ServerPl
             QMap<QString, QStringList> precedingTargets;
             QSet<QString> compulsoryOrderedKeys;
             for (SkillContext ctx : supplied) {
-                triggerDispatchStep(triggerEvent, ctx.owner, ts->objectName());
+                triggerDispatchStep(triggerEvent, ctx.owner, v2->objectName());
                 const QString definitionName = TriggerSkillV2::parseSkillName(ctx.skill_name);
                 const auto *definition = dynamic_cast<const TriggerSkillV2 *>(Sanguosha->getTriggerSkill(definitionName));
                 if (!definition || !ctx.owner) continue;
@@ -2127,12 +2654,13 @@ bool RoomThread::triggerV2Skills(TriggerEvent triggerEvent, Room *room, ServerPl
             }
             continue;
         }
+        if (fastScan && v2->usesDefaultTriggerList()) continue;
 		TriggerList list;
         {
             const qint64 startNs = perfEvent ? perfNowNs() : 0;
             const quint64 cCallsBefore = perfLuaCCalls;
-            const bool luaOuter = LuaRuntime::protectedCallDepth() == 0;
-            const quint64 luaOuterBefore = LuaRuntime::protectedCallOuterNs();
+            const bool luaOuter = perfEvent && LuaRuntime::protectedCallDepth() == 0;
+            const quint64 luaOuterBefore = luaOuter ? LuaRuntime::protectedCallOuterNs() : 0;
             invokeOrigin(v2, QStringLiteral("v2-triggerable"), nullptr,
                          [&]() { list = v2->triggerable(triggerEvent, room, target, data); });
             if (perfEvent) {
@@ -2153,9 +2681,8 @@ bool RoomThread::triggerV2Skills(TriggerEvent triggerEvent, Room *room, ServerPl
                 if (v2->isGlobal()) {
                     ++event.globalCandidates;
                 } else {
-                    static thread_local V2RecordOwnerIndex triggerableOwners;
-                    quint64 ownerGeneration;
-                    if (triggerableOwners.candidates(room, perfPlayers, v2->objectName(), ownerGeneration).isEmpty()) {
+                    const auto owners = SkillOwnerIndex::forPlayers(room, perfPlayers);
+                    if (!owners.byName.contains(v2->objectName())) {
                         ++event.ownerlessCandidates;
                         if (hit) ++event.ownerlessHits;
                     }
@@ -2176,13 +2703,14 @@ bool RoomThread::triggerV2Skills(TriggerEvent triggerEvent, Room *room, ServerPl
 			if (perfEvent) m_triggerDispatchProfile.candRestoreNs += quint64(perfNowNs() - perfRestoreStartNs);
 		}
 
-		QMap<ServerPlayer *, QStringList>::iterator it;
-			for (it = list.begin(); it != list.end(); ++it) {
+            // Most candidates miss. Mutable QMap iterators allocate storage
+            // even for a default-constructed, empty trigger list.
+			for (auto it = list.cbegin(); it != list.cend(); ++it) {
 				ServerPlayer *p = it.key();
 				if (!p || declinedOwners.contains(p)) continue;
-				QStringList &skills = it.value();
+				const QStringList &skills = it.value();
 				if (!skills.isEmpty()) {
-					foreach (const QString &skill, skills) {
+					for (const QString &skill : skills) {
                         triggerDispatchStep(triggerEvent, p, v2->objectName());
                         if (perfEvent) ++m_triggerDispatchProfile.hitPairs;
 						QString skillName = skill;
@@ -2378,31 +2906,39 @@ bool RoomThread::triggerV2Skills(TriggerEvent triggerEvent, Room *room, ServerPl
 		if (skillContexts.isEmpty())
 			break;
 
-		// Each owner orders only its own skills, in seat order from the current
-		// player, even when another player's event triggers them.
-		ServerPlayer *chooser = nullptr;
-		for (ServerPlayer *owner : room->getAllPlayers(true)) {
-			for (const SkillContext &ctx : skillContexts) {
-				const auto *definition = dynamic_cast<const TriggerSkillV2 *>(
-					Sanguosha->getTriggerSkill(TriggerSkillV2::parseSkillName(ctx.skill_name)));
+        // Resolve each context's decision maker once for this selection pass.
+        // Owners, invokers and effect targets may all be different. Keep the
+        // original rotated seat order, then the original order within that seat.
+        ServerPlayer *chooser = nullptr;
+        {
+            const auto seats = room->getAllPlayers(true);
+            if (seats.isEmpty()) break;
+            const auto positions = RoomRoster::actionOrder(seats);
+            qsizetype first = seats.size();
+            QVarLengthArray<ServerPlayer *, 16> decisionMakers;
+            decisionMakers.reserve(skillContexts.size());
+            for (const SkillContext &ctx : std::as_const(skillContexts)) {
+                const auto *definition = dynamic_cast<const TriggerSkillV2 *>(
+                    Sanguosha->getTriggerSkill(TriggerSkillV2::parseSkillName(ctx.skill_name)));
                 ServerPlayer *decisionMaker = nullptr;
                 if (definition) invokeOrigin(definition, QStringLiteral("v2-source"), &ctx,
                                              [&] { decisionMaker = definition->triggerOrderPlayer(room, ctx); });
-                if (decisionMaker == owner) { chooser = owner; break; }
-			}
-			if (chooser) break;
-		}
-		if (!chooser) break;
-		for (int i = skillContexts.size() - 1; i >= 0; --i) {
-			const SkillContext &ctx = skillContexts.at(i);
-			const auto *definition = dynamic_cast<const TriggerSkillV2 *>(
-				Sanguosha->getTriggerSkill(TriggerSkillV2::parseSkillName(ctx.skill_name)));
-            ServerPlayer *decisionMaker = nullptr;
-            if (definition) invokeOrigin(definition, QStringLiteral("v2-source"), &ctx,
-                                         [&] { decisionMaker = definition->triggerOrderPlayer(room, ctx); });
-            if (!definition || decisionMaker != chooser)
-				skillContexts.removeAt(i);
-		}
+                decisionMakers.append(decisionMaker);
+                const qsizetype seat = positions.value(decisionMaker, seats.size());
+                if (seat < first) {
+                    first = seat;
+                    chooser = decisionMaker;
+                }
+            }
+            if (!chooser) break;
+            qsizetype kept = 0;
+            for (qsizetype i = 0; i < skillContexts.size(); ++i) {
+                if (decisionMakers.at(i) != chooser) continue;
+                if (kept != i) skillContexts[kept] = std::move(skillContexts[i]);
+                ++kept;
+            }
+            skillContexts.resize(kept);
+        }
 
 		foreach (const SkillContext &ctx, skillContexts) {
 			// A concealed compulsory copy remains optional. A revealed sibling
@@ -2420,8 +2956,9 @@ bool RoomThread::triggerV2Skills(TriggerEvent triggerEvent, Room *room, ServerPl
 				break;
 			}
 			if (ctx.owner) {
-				foreach (const QString &mark, ctx.owner->getMarkNames()) {
-					if (mark.contains(definitionName) && mark.contains("_force")) {
+				const auto marks = ctx.owner->markSnapshot();
+				for (auto it = marks.cbegin(); it != marks.cend(); ++it) {
+					if (it.key().contains(QStringLiteral("_force")) && it.key().contains(definitionName)) {
 						has_compulsory = true;
 						break;
 					}
@@ -2512,9 +3049,7 @@ bool RoomThread::triggerV2Skills(TriggerEvent triggerEvent, Room *room, ServerPl
 
 		ServerPlayer *skill_owner = selected_ctx->owner;
 		if (!skill_owner) continue;
-        const QString originSource = callbackContextSource(*selected_ctx);
-        if (!enterCallbackOrigin(v2, triggerEvent, target, QStringLiteral("v2-selected"),
-                                 originSource, selected_ctx->instanceID)) {
+        if (!enterCallbackOrigin(v2, triggerEvent, target, QStringLiteral("v2-selected"), selected_ctx)) {
             return false; // appendContext normally removes this exact source before selection.
         }
         const auto originGuard = qScopeGuard([&] { m_callbackOrigins.removeLast(); });
@@ -2552,6 +3087,8 @@ bool RoomThread::triggerV2Skills(TriggerEvent triggerEvent, Room *room, ServerPl
 		triggerCounts[key] = triggerCounts.value(key, 0) + 1;
 		triggeredSkills.insert(key);
 
+        if (m_openingBatch && triggerEvent != NonTrigger && event_stack.size() == 2)
+            ++m_openingBatch->selected[v2];
 		// Format 2: use selected_ctx->owner (the skill owner) as the player for cost.
 		Room::ResolutionScope resolution(*room, skillName);
 		ResolutionHistoryEventGuard skillHistory(
@@ -2658,7 +3195,11 @@ bool RoomThread::triggerV2Skills(TriggerEvent triggerEvent, Room *room, ServerPl
                 selected_ctx->instanceID = sourceContext.instanceID;
                 skillHistory.update(room->historySkillContext(*selected_ctx));
             });
-            if (!silentRule) trigger(EventSkillEffectFinished, room, skill_owner, finishedData);
+            if (!silentRule) {
+                if (m_seatBroadcast)
+                    m_seatBroadcast->notifyStage(EventSkillEffectFinished, v2, skill_owner, finishedData);
+                else trigger(EventSkillEffectFinished, room, skill_owner, finishedData);
+            }
         };
         const auto completionGuard = qScopeGuard([&]() {
             // Normal exits finish explicitly below. On unwinding, preserve the
@@ -2682,7 +3223,11 @@ bool RoomThread::triggerV2Skills(TriggerEvent triggerEvent, Room *room, ServerPl
         ctx_data = QVariant::fromValue(*selected_ctx);
         invocationStarted = true;
         contextEventInFlight = true;
-        if (!silentRule) trigger(EventSkillInvoking, room, skill_owner, ctx_data);
+        if (!silentRule) {
+            if (m_seatBroadcast)
+                m_seatBroadcast->notifyStage(EventSkillInvoking, v2, skill_owner, ctx_data);
+            else trigger(EventSkillInvoking, room, skill_owner, ctx_data);
+        }
         *selected_ctx = ctx_data.value<SkillContext>();
         contextEventInFlight = false;
         skillHistory.update(room->historySkillContext(*selected_ctx));
@@ -2743,14 +3288,17 @@ void RoomThread::refreshDistanceCacheIfDirty(Room *room)
 	// These properties only feed client displays. A room seated entirely by
 	// robots has no client to show them to; stay dirty so a later refresh still
 	// runs if that changes.
-	bool hasClient = false;
-	foreach (ServerPlayer *player, room->getPlayers()) {
-		if (player->getState() != QLatin1String("robot")) {
-			hasClient = true;
-			break;
-		}
-	}
-	if (!hasClient) return;
+    const auto roster = room->getPlayers();
+    const quint64 generation = Player::controlStateGeneration();
+    if (m_robotOnlyGeneration == generation && m_robotOnlyRoster.isSharedWith(roster)
+        && m_robotOnlyRoster.size() == roster.size()) return;
+    if (std::all_of(roster.cbegin(), roster.cend(), [](const ServerPlayer *player) {
+            return player->getState() == QLatin1String("robot");
+        })) {
+        m_robotOnlyRoster = roster;
+        m_robotOnlyGeneration = generation;
+        return;
+    }
 
 	// Clear before rebuilding so nested events can schedule a later refresh.
 	m_distanceCacheDirty = false;
@@ -2869,8 +3417,7 @@ void RoomThread::flushOutermostDeferredWork(Room *room)
     checkTriggerDispatchAbort();
 }
 
-// Pre-deferral trigger entry: recompute and broadcast the hand limit before
-// skills run. Waiting for an empty event stack holds the number until turn end.
+// Ordinary notifications publish the hand limit before skills run.
 static bool syncsHandLimit(TriggerEvent triggerEvent)
 {
 	switch (triggerEvent) {
@@ -2917,6 +3464,14 @@ static bool invalidatesDistanceCache(TriggerEvent triggerEvent)
 
 namespace {
 void recordTurnHpSnapshot(Room *room, qint64 turnId, const QString &boundary, const QString &completion);
+
+bool useHasTarget(const CardUseStruct &use, ServerPlayer *seat)
+{
+    // The next observer may see a different target list after a callback.
+    // The roster index follows the exact list buffer and keeps the first rank.
+    return use.to.size() < 16 ? use.to.contains(seat)
+                              : RoomRoster::actionOrder(use.to, RoomRoster::Order::CardTargets).contains(seat);
+}
 }
 // ResolutionHistory facts recorded around one dispatch. The turn event guard
 // itself stays in trigger() because it must span dispatchTrigger().
@@ -2949,15 +3504,14 @@ qint64 RoomThread::recordTriggerHistoryBefore(TriggerEvent triggerEvent, Room *r
 	// Capture the enclosing use before callbacks can open nested uses. The
 	// accepted-use fact keeps its original targets; completion is a new fact.
 	const qint64 targetUseEventId = triggerEvent == TargetSpecified && room->historyRecordingEnabled()
-		? room->historyParent(room->currentHistoryEventId(), "use_card", true).value("id").toLongLong() : 0;
+		? room->resolutionHistory().currentEventIdOfKind(QStringLiteral("use_card")) : 0;
     // A stage fact records reaching this dispatch, even when a listener later
     // prevents its result or interrupts it. Do not infer it from actual damage.
     if (room->historyRecordingEnabled()
         && (triggerEvent == DamageCaused || triggerEvent == DamageInflicted)
         && data.canConvert<DamageStruct>()) {
         const DamageStruct damage = data.value<DamageStruct>();
-        const qint64 eventId = room->historyParent(room->currentHistoryEventId(),
-            QStringLiteral("damage"), true).value(QStringLiteral("id")).toLongLong();
+        const qint64 eventId = room->resolutionHistory().currentEventIdOfKind(QStringLiteral("damage"));
         if (eventId > 0) {
             QVariantMap fact = room->historyCause(CardMoveReason(CardMoveReason::S_REASON_UNKNOWN,
                 damage.from ? damage.from->objectName() : QString(), damage.reason, QString()));
@@ -2975,15 +3529,18 @@ qint64 RoomThread::recordTriggerHistoryBefore(TriggerEvent triggerEvent, Room *r
         }
     } else if (room->historyRecordingEnabled() && triggerEvent == TargetConfirmed
                && target && data.canConvert<CardUseStruct>()) {
+        // Observer seats still dispatch TargetConfirmed. They never write a
+        // fact, so avoid copying the card leases and materializing the parent.
+        const bool exact = data.userType() == qMetaTypeId<CardUseStruct>();
+        if (exact) {
+            const auto &live = *static_cast<const CardUseStruct *>(data.constData());
+            if (!live.card || !useHasTarget(live, target)) return targetUseEventId;
+        }
         const CardUseStruct use = data.value<CardUseStruct>();
-        const qint64 eventId = room->historyParent(room->currentHistoryEventId(),
-            QStringLiteral("use_card"), true).value(QStringLiteral("id")).toLongLong();
-        // TargetConfirmed is broadcast to observers too. Only actual recipients
-        // contribute a confirmation, using this seat's pre-dispatch target list.
-        if (eventId > 0 && use.card && use.to.contains(target)) {
-            QVariantList targets;
-            for (const ServerPlayer *recipient : use.to)
-                if (recipient) targets << recipient->objectName();
+        if (!exact && (!use.card || !useHasTarget(use, target))) return targetUseEventId;
+        const qint64 eventId = room->resolutionHistory().currentEventIdOfKind(QStringLiteral("use_card"));
+        if (eventId > 0) {
+            const auto targets = RoomRoster::targetNames(use.to);
             CardMoveReason reason(CardMoveReason::S_REASON_USE,
                 use.from ? use.from->objectName() : QString(), use.card->getSkillName(), QString());
             reason.m_useStruct = use;
@@ -2993,8 +3550,7 @@ qint64 RoomThread::recordTriggerHistoryBefore(TriggerEvent triggerEvent, Room *r
             fact.insert(QStringLiteral("to"), target->objectName());
             fact.insert(QStringLiteral("from"), use.from ? use.from->objectName() : QString());
             fact.insert(QStringLiteral("card"), room->historyCardSnapshot(use.card));
-            fact.insert(QStringLiteral("targets"), targets);
-            room->resolutionHistory().appendFact(eventId, QStringLiteral("target_confirmed"), fact);
+            room->resolutionHistory().appendFact(eventId, QStringLiteral("target_confirmed"), fact, &targets);
         }
     }
 	return targetUseEventId;
@@ -3023,33 +3579,166 @@ void RoomThread::recordTriggerHistoryAfter(Room *room, qint64 targetUseEventId, 
 	if (targetUseEventId > 0 && data.canConvert<CardUseStruct>()) {
 		const CardUseStruct use = data.value<CardUseStruct>();
 		if (use.from && use.card) {
-			QVariantList targets;
-			for (const ServerPlayer *recipient : use.to)
-				if (recipient) targets << recipient->objectName();
+			const auto targets = RoomRoster::targetNames(use.to);
 			room->resolutionHistory().appendFact(targetUseEventId, "use_card_targets",
 				{{"use_event_id", targetUseEventId}, {"from", use.from->objectName()},
 				 {"player", use.from->objectName()}, {"card", room->historyCardSnapshot(use.card)},
-				 {"targets", targets}, {"attribution_complete", true}});
+				 {"attribution_complete", true}}, &targets);
 		}
 	}
 }
 
 bool RoomThread::trigger(TriggerEvent triggerEvent, Room*room, ServerPlayer*target, QVariant &data)
 {
+    return triggerInternal(triggerEvent, room, target, data, nullptr);
+}
+
+RoomThread::SeatBroadcast::SeatBroadcast(RoomThread *thread, TriggerEvent event, qsizetype size)
+    : thread(thread), event(event)
+{
+    if (size < 2 || size > 1000 || thread->m_settlementOwner || !thread->m_cascadeId
+        || !AIWorldView::isLargeIdentityMode(thread->m_profileMode) || thread->event_stack.isEmpty()) return;
+    const auto root = thread->event_stack.constFirst().event();
+    // A turn may contain several independent moves, including extra turns.
+    // The caller creates a fresh walk per batch, typed move or confirmed use.
+    if (root != GameReady) {
+        if (root != TurnStart) return;
+        if (event != BeforeCardsMoveBatch && event != PreCardsMoveBatch && event != CardsMoveBatch
+            && event != BeforeCardsMove && event != CardsMoveOneTime && event != TargetConfirmed) return;
+    }
+    if ((event == DrawNCards || event == AfterDrawNCards || event == GameStart)
+        && thread->event_stack.size() != 1) return;
+    depth = thread->event_stack.size();
+    count = int(size);
+    cascade = thread->m_cascadeId;
+}
+
+bool RoomThread::hasCardLeavingPlace(Room &room, const CardsMoveOneTimeStruct &move,
+                                     Player::Place from, const char *kind)
+{
+    if (move.to_place == from) return false;
+    const auto *thread = room.getThread();
+    auto *walk = thread ? thread->m_seatBroadcast : nullptr;
+    if (walk && (walk->event != CardsMoveOneTime || walk->cascade != thread->m_cascadeId
+        || thread->event_stack.size() != walk->depth + 1 || thread->m_settlementOwner))
+        walk = nullptr;
+
+    // Each broadcast belongs to one native move. Card replacement/reset bumps
+    // the room revision, while an in-place payload edit detaches its Qt lists.
+    const quint64 revision = walk ? room.roomRuntime()->stateRevision() : 0;
+    if (walk && walk->moveMiss) {
+        const auto &miss = *walk->moveMiss;
+        if (miss.revision == revision && miss.from == from && miss.kind == kind
+            && miss.cards.size() == move.card_ids.size() && miss.cards.constData() == move.card_ids.constData()
+            && miss.origins.size() == move.from_places.size() && miss.origins.constData() == move.from_places.constData())
+            return false;
+    }
+
+    bool sawKind = false;
+    for (qsizetype i = 0; i < move.card_ids.size(); ++i) {
+        if (move.from_places.value(i) != from) continue;
+        const int id = move.card_ids.at(i);
+        if (!Sanguosha->getCard(id)->isKindOf(kind)) continue;
+        sawKind = true;
+        if (room.getCardPlace(id) == move.to_place && room.getCardOwner(id) == move.to) return true;
+    }
+    if (walk && !sawKind && revision == room.roomRuntime()->stateRevision())
+        walk->moveMiss = SeatBroadcast::MoveMiss{move.card_ids, move.from_places, from, kind, revision};
+    return false;
+}
+
+bool RoomThread::SeatBroadcast::deliver(SeatScan &scan, TriggerEvent stage, ServerPlayer *target,
+                                        QVariant &data, bool mayReuse)
+{
+    const quint64 revision = thread->m_triggerTableRevision[stage];
+    const auto &table = thread->skill_table[stage];
+    const bool same = scan.lastDelivery && scan.revision == revision && scan.tableSize == table.size();
+    // A second invocation of a skill at the same seat is new work. Never
+    // discount its observers or a retry just because the definition matches.
+    const bool reuse = mayReuse && same && scan.lastDelivery != delivery;
+    scan.lastDelivery = delivery;
+    const bool stopped = thread->triggerInternal(stage, thread->room, target, data, reuse ? &scan : nullptr);
+    if (stopped || revision != thread->m_triggerTableRevision[stage] || cascade != thread->m_cascadeId
+        || thread->m_settlementOwner || thread->isCascadeCancelled() || thread->suppressOptionalDispatch()) {
+        scan.lastDelivery = 0;
+    } else if (!same) {
+        scan.revision = revision;
+        scan.sharedCharge = thread->m_profileMode == QLatin1String("1000p");
+        scan.tableSize = table.size();
+    }
+    return stopped;
+}
+
+bool RoomThread::SeatBroadcast::notify(ServerPlayer *target, QVariant &data, bool mayReuse)
+{
+    if (!cascade || cascade != thread->m_cascadeId || thread->m_settlementOwner
+        || thread->event_stack.size() != depth || ++delivery > count) {
+        cascade = 0;
+        return thread->trigger(event, thread->room, target, data);
+    }
+    QScopedValueRollback<SeatBroadcast *> scope(thread->m_seatBroadcast, mayReuse ? this : nullptr);
+    return deliver(primary, event, target, data, mayReuse);
+}
+
+bool RoomThread::SeatBroadcast::notifyStage(TriggerEvent stage, const TriggerSkillV2 *definition,
+                                            ServerPlayer *owner, QVariant &data)
+{
+    // Only direct V2 observers of this seat delivery can use its cache.
+    // An observer's own descendants, direct triggers and other definitions
+    // cannot consume or invalidate the outer slot.
+    QScopedValueRollback<SeatBroadcast *> scope(thread->m_seatBroadcast, nullptr);
+    if (thread->event_stack.size() != depth + 1 || thread->event_stack.constLast().event() != event
+        || thread->m_cascadeId != cascade || thread->m_settlementOwner)
+        return thread->trigger(stage, thread->room, owner, data);
+    auto &scans = stage == EventSkillInvoking ? invoking : finished;
+    return deliver(scans[definition], stage, owner, data, true);
+}
+
+void RoomThread::broadcastTargetConfirmed(Room *targetRoom, QVariant &data)
+{
+    // The native CardUsed loop notifies observers as well as targets. Keep
+    // its fixed order and pass every edit on to the next seat. Only observers
+    // in the same native CardUsed loop can reuse its registration table.
+    const auto seats = targetRoom->getAllPlayers();
+    const bool nativeUse = targetRoom == room && m_cascadeId && !m_settlementOwner
+        && AIWorldView::isLargeIdentityMode(m_profileMode) && seats.size() <= 1000 && !event_stack.isEmpty()
+        && event_stack.constLast().event() == CardUsed
+        && (event_stack.constFirst().event() == GameReady || event_stack.constFirst().event() == TurnStart);
+    if (!nativeUse) {
+        for (ServerPlayer *seat : seats) trigger(TargetConfirmed, targetRoom, seat, data);
+        return;
+    }
+    SeatBroadcast broadcast(this, TargetConfirmed, seats.size());
+    for (ServerPlayer *seat : seats) {
+        const auto *use = data.userType() == qMetaTypeId<CardUseStruct>()
+            ? static_cast<const CardUseStruct *>(data.constData()) : nullptr;
+        broadcast.notify(seat, data, use && !useHasTarget(*use, seat));
+    }
+}
+
+bool RoomThread::triggerInternal(TriggerEvent triggerEvent, Room*room, ServerPlayer*target, QVariant &data,
+                                 const SeatScan *scan)
+{
     if (isMandatoryCleanup() && (triggerEvent == GameOverJudge || triggerEvent == BuryVictim))
         return triggerMandatoryGameRule(triggerEvent, target, data);
     if (suppressOptionalDispatch()) return false;
-    beginTriggerDispatch(triggerEvent, target);
+    // Registered definitions are shared only by this native fixed-size
+    // seat walk. All other events, including nested notifications, still
+    // pay event and depth charges even on a registration cache hit.
+    const bool rootRepeat = scan && scan->sharedCharge
+        && (triggerEvent == BeforeCardsMove || triggerEvent == CardsMoveOneTime)
+        && event_stack.size() == 1 && event_stack.constFirst().event() == GameReady
+        && m_openingMoveCascade && m_openingMoveCascade == m_cascadeId;
+    beginTriggerDispatch(triggerEvent, target, !rootRepeat);
     const quint64 budgetGeneration = m_budgetGeneration;
     const auto budgetGuard = qScopeGuard([this, budgetGeneration]() {
         leaveTriggerDispatch(budgetGeneration);
     });
+    // Other large modes keep the full charge for each seat and definition.
+    if (scan && scan->sharedCharge) triggerDispatchStep(triggerEvent, target);
     // Physical provenance is native admission data. Hooks may change effect state,
     // but cannot replace this receipt with another equipment or an empty identity.
-    const QVariant physicalIdentity = data;
-    const auto restorePhysicalIdentity = qScopeGuard([&] {
-        restorePhysicalEquipmentIdentity(data, physicalIdentity);
-    });
+    const auto restorePhysicalIdentity = qScopeGuard(physicalIdentityRestorer(data));
 	// Room APIs used by TakeoverRule must update containers and notifications
 	// without replaying historical gameplay triggers during reconstruction.
 	if (room && room->isRestoringTakeoverSnapshot())
@@ -3065,6 +3754,7 @@ bool RoomThread::trigger(TriggerEvent triggerEvent, Room*room, ServerPlayer*targ
     if (triggerEvent == CardUsed && data.canConvert<CardUseStruct>())
         room->roomRuntime()->ai().observeOriginalSDUse(triggerEvent, data.value<CardUseStruct>());
 	const bool outerTurn = triggerEvent == TurnStart && event_stack.isEmpty();
+    if (m_sampleOpening && outerTurn && target) qInfo() << "OPENING_TURN_BEGIN" << target->getSeat();
 	// Long games: a snapshot every ten turns keeps partial runs measurable.
 	if (m_perfTraceEnabled && outerTurn && ++m_triggerDispatchProfile.outerTurns % 10 == 0)
 		emitPerfTrace();
@@ -3073,7 +3763,7 @@ bool RoomThread::trigger(TriggerEvent triggerEvent, Room*room, ServerPlayer*targ
     if (turnHistory.id() != 0) recordTurnHpSnapshot(room, turnHistory.id(), "start", "running");
 	bool broken = false;
 	try {
-		broken = dispatchTrigger(triggerEvent, room, target, data);
+		broken = dispatchTrigger(triggerEvent, room, target, data, scan);
 	} catch (TriggerEvent) {
 		if (triggerEvent == TurnStart && turnHistory.id() != 0)
 			rememberInterruptedTurn(turnHistory.id());
@@ -3088,6 +3778,13 @@ bool RoomThread::trigger(TriggerEvent triggerEvent, Room*room, ServerPlayer*targ
 	// mode-specific phase cleanup remains responsible for control flow.
 	if (outerTurn)
 		reclaimCompletedTurn();
+    if (m_sampleOpening && outerTurn && target) {
+        qInfo() << "OPENING_TURN_RETURNED" << target->getSeat() << "broken" << broken;
+        if (!m_firstTurnProfiled) {
+            m_firstTurnProfiled = true;
+            profileOpeningHistory("turn");
+        }
+    }
 	// Only completed effects may settle work objectives. This is outside
 	// dispatchTrigger's catch/pop cleanup; gameOver throws GameFinished.
 	if (room->isWorkSession() && (triggerEvent == CardFinished || triggerEvent == DamageComplete
@@ -3176,9 +3873,39 @@ void RoomThread::clearInterruptedPhase()
 	m_interruptedPhaseEventId = 0;
 }
 
-bool RoomThread::dispatchTrigger(TriggerEvent triggerEvent, Room*room, ServerPlayer*target, QVariant &data)
+// A definition gets one monotonically assigned number per RoomThread. The
+// same definition may occur again after a reorder or a nested registration.
+// Each dispatch owns its bits, including while an inner dispatch is running.
+struct RoomThread::DispatchFrame {
+    V2Selection selection;
+    void clear()
+    {
+        selection.entries.clear();
+        words.clear();
+    }
+    bool hasVisited(int registration) const
+    {
+        const int word = registration / 64;
+        return word < words.size() && (words.at(word) & (quint64(1) << (registration % 64)));
+    }
+    void markVisited(int registration)
+    {
+        const int word = registration / 64;
+        if (word >= words.size()) {
+            const auto previous = words.size();
+            words.resize(word + 1);
+            std::fill(words.begin() + previous, words.end(), quint64(0));
+        }
+        words[word] |= quint64(1) << (registration % 64);
+    }
+private:
+    QVarLengthArray<quint64, 64> words;
+};
+
+bool RoomThread::dispatchTrigger(TriggerEvent triggerEvent, Room*room, ServerPlayer*target, QVariant &data,
+                                 const SeatScan *scan)
 {
-    const QVariant physicalIdentity = data;
+    const auto restoreIdentity = physicalIdentityRestorer(data);
 	if (room)
 		room->throwIfStopRequested();
 	CardLifetimeScope cardScope(globalCardLifetimeManager());
@@ -3203,6 +3930,28 @@ bool RoomThread::dispatchTrigger(TriggerEvent triggerEvent, Room*room, ServerPla
 	event_stack.push_back(triplet);
 	bool stacked = true;
     const int frameDepth = event_stack.size();
+    // An ordinary sort charges each authored definition before visiting its
+    // priority. Reuse that charge within this event only, never for retries or
+    // expansion. A mark raised by a move still runs its own complete sort.
+    const quint64 initialRevision = m_triggerTableRevision[triggerEvent];
+    if (scan && (scan->revision != initialRevision || m_settlementOwner
+                 || scan->tableSize != skill_table[triggerEvent].size())) scan = nullptr;
+    bool chargeAtSort = false;
+    if (!scan && !m_settlementOwner && frameDepth > 1 && m_profileMode == QLatin1String("1000p")
+        && skill_table[triggerEvent].size() >= 2) {
+        const auto root = event_stack.constFirst().event();
+        chargeAtSort = root == GameReady;
+        if (root == TurnStart) {
+            // Move records can set marks at each seat. A mark and its direct
+            // V2 observers each pay for their own table, even on a retry.
+            const bool observer = triggerEvent == EventSkillInvoking || triggerEvent == EventSkillEffectFinished;
+            const int markIndex = frameDepth - (observer ? 2 : 1);
+            if (markIndex > 1 && event_stack.at(markIndex - 1).event() == CardsMoveOneTime) {
+                const auto mark = event_stack.at(markIndex).event();
+                chargeAtSort = mark == MarkChange || mark == MarkChanged;
+            }
+        }
+    }
     const bool hadZeroDiscard = m_discardOptionalFrames.contains(0);
     const auto stackGuard = qScopeGuard([this, &stacked, frameDepth, hadZeroDiscard]() {
         m_discardOptionalFrames.remove(frameDepth);
@@ -3210,26 +3959,56 @@ bool RoomThread::dispatchTrigger(TriggerEvent triggerEvent, Room*room, ServerPla
         if (stacked) event_stack.pop_back();
     });
 	bool broken = false;
-    QSet<TriggerSkill *> triggered;
+    // A deferred flush can re-enter after the event stack has been popped.
+    // Keep a separate depth until this function has completely unwound.
+    // Only storage is reused. No selected definitions or visit bits survive.
+    if (m_activeDispatchFrames == m_dispatchFrames.size())
+        m_dispatchFrames.append(std::make_shared<DispatchFrame>());
+    auto &frame = *m_dispatchFrames.at(m_activeDispatchFrames++);
+    const auto frameGuard = qScopeGuard([&]() {
+        frame.clear();
+        --m_activeDispatchFrames;
+    });
+    MoveSample *moveSample = m_moveSample && m_moveSample->depth == frameDepth ? m_moveSample : nullptr;
+    qint64 edge = moveSample ? perfWallNs() : 0;
+    const auto sampleUntil = [&edge](qint64 &ns) {
+        const auto now = perfWallNs();
+        ns += now - edge;
+        edge = now;
+    };
     try {
 	{
 		const qint64 sortStartNs = m_perfTraceEnabled ? perfNowNs() : 0;
-		sortTriggerSkills(triggerEvent, room, false);
+		sortTriggerSkills(triggerEvent, room, false, scan);
 		if (m_perfTraceEnabled) {
 			const quint64 sortNs = quint64(perfNowNs() - sortStartNs);
 			m_triggerDispatchProfile.sortNs += sortNs;
 			m_triggerDispatchProfile.events[int(triggerEvent)].sortNs += sortNs;
 		}
 	}
+    if (moveSample) sampleUntil(moveSample->sortNs);
 	if (invalidatesDistanceCache(triggerEvent)) {
 		m_playerUiStateDirty = true;
 		markDistanceCacheDirty();
 	}
-	if (syncsHandLimit(triggerEvent) && ServerPlayer::handMaxObserved(room)) {
+    // A repeated move seat has already dirtied the full UI above. Coalesce
+    // only that display pass into the existing pre-request / outer flush.
+    // The first seat, split moves and ordinary rules queries stay live.
+    const bool deferHandDisplay = scan && triggerEvent == CardsMoveOneTime
+        && initialRevision == m_triggerTableRevision[triggerEvent]
+        && AIWorldView::usesHighSeatCountRules(m_profileMode);
+	if (!deferHandDisplay && syncsHandLimit(triggerEvent) && ServerPlayer::handMaxObserved(room)) {
 		foreach (ServerPlayer *player, room->getAlivePlayers())
 			player->broadcastHandMax();
 	}
-		invokeAuthorCallback([&]() { broken = triggerV2Skills(triggerEvent, room, target, data); });
+        if (moveSample) sampleUntil(moveSample->syncNs);
+        const bool scanPrecharged = chargeAtSort && initialRevision == m_triggerTableRevision[triggerEvent];
+        const bool stableScan = scan && initialRevision == m_triggerTableRevision[triggerEvent];
+        const bool repeatedDealSeat = stableScan && scan->sharedCharge;
+		invokeAuthorCallback([&]() {
+            broken = triggerV2Skills(triggerEvent, room, target, data, frame.selection, V2Pass::Ordinary, nullptr,
+                                     repeatedDealSeat, scanPrecharged);
+        });
 		if (broken) {
 			stacked = false;
 			event_stack.pop_back();
@@ -3237,45 +4016,76 @@ bool RoomThread::dispatchTrigger(TriggerEvent triggerEvent, Room*room, ServerPla
             checkTriggerDispatchAbort();
 			return broken;
 		}
+        if (moveSample) sampleUntil(moveSample->v2Ns);
 		// This is membership only; event order still comes from skill_table.
 		for (int i = 0; i < skill_table[triggerEvent].length(); i++) {
-			TriggerSkill*ts = skill_table[triggerEvent][i];
-            triggerDispatchStep(triggerEvent, target, ts->objectName());
-            const bool authored = !qobject_cast<GameRule *>(ts);
+            // Non-const operator[] detaches the table shared with the seat
+            // weight row, invalidating the next seat's order check on read.
+            const auto *traits = skill_table[triggerEvent].at(i);
+            TriggerSkill *ts = traits->definition;
+            const bool cachedEntry = stableScan && initialRevision == m_triggerTableRevision[triggerEvent];
+            const bool repeatedEntry = cachedEntry && repeatedDealSeat;
+            const bool filterDispatched = scanPrecharged && initialRevision == m_triggerTableRevision[triggerEvent];
+            if (!repeatedEntry && !filterDispatched)
+                triggerDispatchStep(triggerEvent, target, ts->objectName());
+            const int registration = traits->registration;
+            const bool authored = !traits->gameRule;
+            const auto *v2 = traits->v2;
+            if (m_discardOptionalFrames.contains(event_stack.size()) && authored) continue;
+            // The initial V2 pass already visited ordinary entries. Legacy
+            // callbacks and separate priority groups still pay their own steps.
+            const bool priorityGroup = usesV2EventPriority(v2);
+            if (v2 && !priorityGroup) {
+                if (m_perfTraceEnabled) {
+                    ++m_triggerDispatchProfile.mainTableCandidateVisitCount;
+                    ++m_triggerDispatchProfile.events[int(triggerEvent)].mainTableVisits;
+                }
+                continue;
+            }
+            // A priority group inserts all of its members on the first visit.
+            // Later entries are membership probes only on this stable scan.
+            if ((repeatedEntry || filterDispatched) && priorityGroup && frame.hasVisited(registration)) continue;
+            if (filterDispatched) triggerDispatchStep(triggerEvent, target, ts->objectName());
             if (authored && !enterCallbackOrigin(ts, triggerEvent, target, QStringLiteral("v1-lifecycle"))) continue;
             const auto originGuard = qScopeGuard([&] { if (authored) m_callbackOrigins.removeLast(); });
-            if (m_discardOptionalFrames.contains(event_stack.size()) && !qobject_cast<GameRule *>(ts)) continue;
 			if (m_perfTraceEnabled) {
 				++m_triggerDispatchProfile.mainTableCandidateVisitCount;
 				++m_triggerDispatchProfile.events[int(triggerEvent)].mainTableVisits;
 			}
-			if (m_triggerSkillTraits.value(ts).v2 && !usesV2EventPriority(ts)) continue;
-			if (triggered.contains(ts)) continue;
-			triggered << ts;
+            if (frame.hasVisited(registration)) continue;
+            frame.markVisited(registration);
             const quint64 tableRevision = m_triggerTableRevision[triggerEvent];
             if (triggerEvent == EnterDying || triggerEvent == Dying || triggerEvent == AskForPeaches) {
                 if (!data.value<DyingStruct>().who->hasFlag("Global_Dying")) break;
             }
-            if (m_triggerSkillTraits.value(ts).v2 && usesV2EventPriority(ts)) {
+            if (priorityGroup) {
                 if (!invokeAuthorCallback([&]() {
-                    QList<TriggerSkill *> group;
                     const int priority = ts->getPriority(triggerEvent);
-                    for (TriggerSkill *candidate : skill_table[triggerEvent]) {
-                        if (m_triggerSkillTraits.value(candidate).v2 && usesV2EventPriority(candidate)
-                            && candidate->getPriority(triggerEvent) == priority
-                            && (candidate == ts || !triggered.contains(candidate))) {
-                            group << candidate;
-                            triggered << candidate;
-                        }
-                    }
-                    broken = triggerV2Skills(triggerEvent, room, target, data, &group);
+                    // This table is the stable V2 subsequence of the live
+                    // skill order. Read every live priority in the same order.
+                    frame.selection.select(*this, triggerEvent, [&](const TriggerSkillTraits *row) {
+                        auto *member = row->v2;
+                        if (!usesV2EventPriority(member) || member->getPriority(triggerEvent) != priority) return false;
+                        const int id = row->registration;
+                        if (member != ts && frame.hasVisited(id)) return false;
+                        frame.markVisited(id);
+                        return true;
+                    });
+                    const bool paid = filterDispatched && initialRevision == m_triggerTableRevision[triggerEvent];
+                    broken = triggerV2Skills(triggerEvent, room, target, data, frame.selection,
+                                             V2Pass::Group, nullptr, repeatedEntry, paid);
                 })) continue;
                 if (broken) break;
                 if (tableRevision != m_triggerTableRevision[triggerEvent]) i = -1;
                 continue;
             }
+            MoveSample *sample = m_moveSample && m_moveSample->depth == event_stack.size() ? m_moveSample : nullptr;
+            const auto start = sample ? perfWallNs() : 0;
+            const auto timeLegacy = qScopeGuard([&]() {
+                if (sample) sample->candidates[ts] += perfWallNs() - start;
+            });
             bool eligible = false;
-            if (qobject_cast<GameRule *>(ts)) eligible = ts->triggerable(target, room, triggerEvent, target, data);
+            if (!authored) eligible = ts->triggerable(target, room, triggerEvent, target, data);
             else {
                 const qint64 v1StartNs = m_perfTraceEnabled ? perfNowNs() : 0;
                 const bool admitted = invokeAuthorCallback([&]() { eligible = ts->triggerable(target, room, triggerEvent, target, data); });
@@ -3288,44 +4098,84 @@ bool RoomThread::dispatchTrigger(TriggerEvent triggerEvent, Room*room, ServerPla
             }
 			if (eligible) {
                 Skill::Frequency frequency = Skill::NotFrequent;
-                if (qobject_cast<GameRule *>(ts)) frequency = ts->getFrequency(target);
+                if (!authored) frequency = ts->getFrequency(target);
                 else if (!invokeAuthorCallback([&]() { frequency = ts->getFrequency(target); })) continue;
                 if (frequency == Skill::Wake) {
                     bool canWake = false;
                     if (!invokeAuthorCallback([&]() { canWake = ts->canWake(triggerEvent, target, data, room); }) || !canWake) continue;
                 }
 				room->tryPause();
-				Room::ResolutionScope resolution(*room, ts->objectName());
-				const bool isRule = ts->inherits("GameRule")
-					|| ts->objectName() == QLatin1String("game_rule")
-					|| ts->objectName() == QLatin1String("hulaopass_mode");
-				const QVariantMap legacySkillData{
-					{QStringLiteral("skill_name"), ts->objectName()},
-					{QStringLiteral("skill_owner"), QString()},
-					{QStringLiteral("invoker"), QString()},
-					{QStringLiteral("instance_id"), 0},
-					{QStringLiteral("execution_id"), 0},
-					{QStringLiteral("attribution_complete"), false}};
+				const QString skillName = ts->objectName();
+				Room::ResolutionScope resolution(*room, skillName);
+				const bool isRule = !authored || skillName == QLatin1String("game_rule")
+					|| skillName == QLatin1String("hulaopass_mode");
+				const bool recordSkill = !isRule && room->historyRecordingEnabled();
+                QVariantMap legacySkillData;
+                if (recordSkill) {
+                    // Only immutable definition metadata is shared. Each invocation
+                    // keeps its own history ID, parent, timing and result.
+                    legacySkillData = m_legacyHistoryTemplates.value(skillName);
+                    if (legacySkillData.isEmpty()) {
+                        legacySkillData = {
+                            {QStringLiteral("skill_name"), skillName},
+                            {QStringLiteral("skill_owner"), QString()},
+                            {QStringLiteral("invoker"), QString()},
+                            {QStringLiteral("instance_id"), 0},
+                            {QStringLiteral("execution_id"), 0},
+                            {QStringLiteral("attribution_complete"), false}};
+                        if (!skillName.isEmpty() && m_legacyHistoryTemplates.size() < 512
+                            && qgetenv("QSAN_HISTORY_PAYLOAD_SHARING") != QByteArrayLiteral("0"))
+                            m_legacyHistoryTemplates.insert(skillName, legacySkillData);
+                    }
+                }
 				ResolutionHistoryEventGuard skillHistory(
-					room->resolutionHistory(), QStringLiteral("skill"), legacySkillData,
-					room->historyRecordingEnabled() && !isRule);
+					room->resolutionHistory(), QStringLiteral("skill"), legacySkillData, recordSkill);
                 LegacyExecutionFrame legacyFrame;
-                legacyFrame.skillName = ts->objectName();
+                legacyFrame.skillName = skillName;
                 legacyFrame.event = triggerEvent;
                 legacyFrame.target = target;
                 legacyFrame.data = &data;
-                for (ServerPlayer *owner : room->getAllPlayers(true)) {
-                    for (int instanceId : owner->getSkillInstanceIds(legacyFrame.skillName)) {
-                        const SkillInstance *instance = owner->findSkillInstance(legacyFrame.skillName, instanceId);
-                        if (instance && instance->source == SourceAttached
-                            && owner->getSkillInstanceStateValue(legacyFrame.skillName, instanceId,
-                                QStringLiteral("legacy_activation_lifecycle")).toBool()) {
-                            legacyFrame.sources[owner->objectName()] << SkillInstanceRef(
-                                owner->objectName(), instance->key());
+                // Pin only sources that exist at callback entry. The index
+                // supplies ownership, never the mutable lifecycle opt-in.
+                const auto players = room->getAllPlayers(true);
+                const auto *memo = cachedEntry ? scan : nullptr;
+                const quint64 generation = SkillSet::generation();
+                QString notifyKey;
+                if (memo) {
+                    if (memo->checkedGeneration != generation || memo->checkedSeats.size() != players.size()
+                        || !memo->checkedSeats.isSharedWith(players)) {
+                        memo->checkedSeats = players;
+                        memo->checkedGeneration = generation;
+                        memo->unattachedNotifyKeys.clear();
+                    }
+                    notifyKey = memo->unattachedNotifyKeys.value(skillName);
+                }
+                if (notifyKey.isNull()) {
+                    bool attached = false;
+                    const auto owners = SkillOwnerIndex::forPlayers(room, players);
+                    QString baseName;
+                    const int requestedId = SkillInstanceUtils::parseName(legacyFrame.skillName, baseName);
+                    const auto candidates = owners.byName.value(baseName);
+                    for (const auto &candidate : candidates) {
+                        ServerPlayer *owner = players.at(candidate.seat);
+                        for (int instanceId : candidate.ids) {
+                            if (requestedId > 0 && requestedId != instanceId) continue;
+                            const SkillInstance *instance = owner->findSkillInstance(legacyFrame.skillName, instanceId);
+                            if (!instance || instance->source != SourceAttached) continue;
+                            attached = true;
+                            if (owner->getSkillInstanceStateValue(legacyFrame.skillName, instanceId,
+                                    QStringLiteral("legacy_activation_lifecycle")).toBool()) {
+                                legacyFrame.sources[owner->objectName()] << SkillInstanceRef(
+                                    owner->objectName(), instance->key());
+                            }
                         }
                     }
+                    if (memo && !attached && generation == SkillSet::generation()) {
+                        notifyKey = QStringLiteral("notifyInvoked:") + skillName;
+                        memo->unattachedNotifyKeys.insert(skillName, notifyKey);
+                    }
                 }
-                m_legacyExecutionFrames << legacyFrame;
+                m_legacyExecutionFrames.append(std::move(legacyFrame));
                 const auto legacyFrameGuard = qScopeGuard([&]() { m_legacyExecutionFrames.removeLast(); });
                 if (!isRule) {
                     if (!invokeAuthorCallback([&]() { broken = ts->trigger(triggerEvent, room, target, data); })) {
@@ -3354,13 +4204,18 @@ bool RoomThread::dispatchTrigger(TriggerEvent triggerEvent, Room*room, ServerPla
                     }
                 }
                 checkTriggerDispatchAbort();
-                restorePhysicalEquipmentIdentity(data, physicalIdentity);
+                restoreIdentity();
 				skillHistory.finish(broken ? QStringLiteral("broken") : QStringLiteral("completed"));
-				if(triggerEvent!=SkillTriggered&&room->getTag("notifyInvoked:"+ts->objectName()).toBool()){
-					room->removeTag("notifyInvoked:"+ts->objectName());
-					QVariant skillName = ts->objectName();
-					trigger(SkillTriggered,room,target,skillName);
-				}
+                if (triggerEvent != SkillTriggered) {
+                    const QString currentName = ts->objectName();
+                    if (notifyKey.isNull() || currentName != skillName)
+                        notifyKey = QStringLiteral("notifyInvoked:") + currentName;
+                    if (room->getTag(notifyKey).toBool()) {
+                        room->removeTag(notifyKey);
+                        QVariant invokedName = ts->objectName();
+                        trigger(SkillTriggered, room, target, invokedName);
+                    }
+                }
 				if(broken) break;
 				// Nested dispatch or newly registered skills may reorder this table.
 				// A stable table can continue directly instead of rescanning its prefix.
@@ -3379,9 +4234,23 @@ bool RoomThread::dispatchTrigger(TriggerEvent triggerEvent, Room*room, ServerPla
                     invalidateManagedTurns(journalError);
             } else invalidateManagedTurns(journalError);
         }
+        if (moveSample) sampleUntil(moveSample->mainNs);
 		room->recordAiEvent(int(triggerEvent), target, data);
-		if (!Config.EnableHegemony && target)
-			target->getSmartAI()->filterEvent(triggerEvent, target, data);
+        if (moveSample) sampleUntil(moveSample->eventNs);
+        if (!Config.EnableHegemony && target) {
+            // The rotating sample rarely sees the seat doing hand valuation.
+            // Time that callback separately without exposing any card data.
+            auto *batch = m_openingBatch && frameDepth == 2 && triggerEvent == CardsMoveOneTime
+                && data.userType() == qMetaTypeId<CardsMoveOneTimeStruct>() ? m_openingBatch : nullptr;
+            const bool receiving = batch && static_cast<const CardsMoveOneTimeStruct *>(data.constData())->to == target;
+            const qint64 start = batch ? perfWallNs() : 0;
+            target->getSmartAI()->filterEvent(triggerEvent, target, data);
+            if (batch) {
+                (receiving ? batch->recipientNs : batch->observerNs) += perfWallNs() - start;
+                ++(receiving ? batch->recipientCalls : batch->observerCalls);
+            }
+        }
+        if (moveSample) sampleUntil(moveSample->filterNs);
 		stacked = false;
 		event_stack.pop_back();// pop event stack
 		flushOutermostDeferredWork(room);
@@ -3400,9 +4269,9 @@ bool RoomThread::dispatchTrigger(TriggerEvent triggerEvent, Room*room, ServerPla
         m_discardOptionalFrames.insert(event_stack.size());
         // Optional observers are discarded; an unexecuted native turn/phase
         // driver must still run so cancellation does not skip the turn.
-        for (TriggerSkill *skill : skill_table[triggerEvent]) {
-            if (triggered.contains(skill)) continue;
-            if (auto *rule = qobject_cast<GameRule *>(skill)) {
+        for (const auto *row : std::as_const(skill_table[triggerEvent])) {
+            if (frame.hasVisited(row->registration)) continue;
+            if (auto *rule = qobject_cast<GameRule *>(row->definition)) {
                 DriverBudgetScope ruleBudget(*this);
                 if (triggerEvent == EventPhaseProceeding && target && target->getPhase() == Player::Judge)
                     invokeAuthorCallback([&]() { rule->trigger(triggerEvent, room, target, data); }, true);
@@ -3549,21 +4418,33 @@ bool RoomThread::trigger(TriggerEvent triggerEvent, Room*room, ServerPlayer*targ
 
 void RoomThread::addTriggerSkill(const TriggerSkill*skill)
 {
-	if (!skill || skillSet.contains(skill)) return;
-	skillSet << skill;
-	TriggerSkillTraits traits;
-	traits.v2 = skill->inherits("TriggerSkillV2");
+	if (!skill) return;
+	// Claim the definition before any virtual query can register it again.
+	// Only publish the row to the event tables after classification is complete.
+	const auto inserted = m_triggerSkillTraits.try_emplace(skill);
+	if (!inserted.second) return;
+	auto &traits = inserted.first->second;
+	traits.definition = const_cast<TriggerSkill *>(skill);
+	traits.v2 = qobject_cast<TriggerSkillV2 *>(traits.definition);
 	traits.gameRule = skill->inherits("GameRule");
 	traits.equipOrRule = traits.gameRule || skill->inherits("WeaponSkill")
 		|| skill->inherits("ArmorSkill") || skill->inherits("TreasureSkill")
 		|| (traits.v2 && skill->isEquipSkill());
-	m_triggerSkillTraits.insert(skill, traits);
+	if (traits.v2) {
+		if (typeid(*skill) == typeid(LuaTriggerSkillV2))
+			traits.luaTrigger = static_cast<const LuaTriggerSkillV2 *>(skill);
+		else if (typeid(*skill) == typeid(LuaEquipSkillV2))
+			traits.luaEquip = static_cast<const LuaEquipSkillV2 *>(skill);
+		if (traits.luaTrigger || traits.luaEquip)
+			traits.admission = V2TriggerAdmission::read(*skill);
+	}
+    traits.storedPriority = traits.luaTrigger || traits.luaEquip || typeid(*skill) == typeid(LuaTriggerSkill);
+    traits.registration = m_nextTriggerRegistration++;
 	foreach (TriggerEvent event, skill->getTriggerEvents()) {
-		TriggerSkill *registeredSkill = const_cast<TriggerSkill *>(skill);
-		skill_table[event] << registeredSkill;
+		skill_table[event] << &traits;
 		++m_triggerTableRevision[event];
 		if (traits.v2)
-			v2_skill_table[event] << registeredSkill;
+			v2_skill_table[event] << &traits;
 		if (skill->objectName() == QLatin1String("testoccupy"))
 			qWarning("V2REGISTER testoccupy event=%d v2=%d", int(event), traits.v2 ? 1 : 0);
 		if(skill_table[event].length()<2) continue;
@@ -3576,12 +4457,16 @@ void RoomThread::addTriggerSkill(const TriggerSkill*skill)
 	}
 }
 
-void RoomThread::delay(long secs)
+void RoomThread::delay(long msecs)
 {
-	//Q_ASSERT(secs >= 0);
-	if (secs<0) secs = Config.AIDelay;
-	if (Config.AIDelay>0&&room->property("to_test").isNull())
-		msleep(secs);
+    if (msecs < 0) msecs = Config.AIDelay;
+    // Scale presentation time only. Keep the room's decision deadlines,
+    // configured AI policy and all control checkpoints independent of speed.
+    if (Config.AIDelay > 0 && room->property("to_test").isNull()) {
+        const bool accelerated = AIWorldView::usesHighSeatCountRules(m_profileMode);
+        if (accelerated) msecs /= 1000;
+        if (!accelerated || msecs > 0) msleep(msecs);
+    }
 	room->throwIfStopRequested();
 	// Frequent single-player surrender check: AI passes here each step. Outside single-player or without a signal, this costs one bool check.
 	room->trySinglePlayerSurrender();

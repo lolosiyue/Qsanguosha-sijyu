@@ -15,6 +15,7 @@ class ClientSocket;
 #include "protocol.h"
 
 #include <QMutex>
+#include <QScopedValueRollback>
 #include "protocol/protocol-runtime.h"
 #include "protocol/state/player-ui-state.h"
 
@@ -39,7 +40,19 @@ public:
     // the message id it is going to wait on before any reply can arrive.
     quint64 sendProtocolMessage(QSanProtocol::ProtocolMessage message,
                                 const std::function<void(quint64)> &onNumbered
-                                    = std::function<void(quint64)>());
+                                    = std::function<void(quint64)>(),
+                                quint64 personalStyleConnection = 0);
+    quint64 protocolConnectionGeneration() const;
+    bool hasNotificationConsumer() const;
+    static bool anyNotificationConsumer(const QList<ServerPlayer *> &seats);
+    bool hasControllerLink() const;
+    static bool hasControllerLinks(const QList<ServerPlayer *> &seats);
+    // Before controller resolution the callback must also see seats with no
+    // local consumer if control was granted, including during an earlier send.
+    static void forEachNotificationRecipient(const QList<ServerPlayer *> &seats,
+                                             const std::function<void(ServerPlayer *)> &send,
+                                             bool resolveControllers = false);
+    [[nodiscard]] QScopedValueRollback<const Room *> reconnectWireScope() const;
     QString reportHeader() const;
     //void drawCard(const Card *card);
     Room *getRoom() const;
@@ -325,6 +338,7 @@ public:
     void clearPendingAnytimeSkills();
 
 protected:
+    void connectNotify(const QMetaMethod &signal) override;
     void numericStateCommitted(const char *mutation, int hpBefore,
                                int maxHpBefore, int handBefore) override;
     //Synchronization helpers
@@ -349,7 +363,7 @@ private:
     // Frames are numbered and queued under one lock, then written on this
     // object's own thread, so message_id order always matches wire order even
     // when the room thread and the main thread both send to this player.
-    QMutex m_outboundMutex;
+    mutable QMutex m_outboundMutex;
     QList<QByteArray> m_outboundFrames;
     quint64 m_connectionGeneration = 0;
     quint64 m_lastIncomingMessageId = 0;

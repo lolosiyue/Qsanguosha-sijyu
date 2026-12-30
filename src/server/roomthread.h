@@ -12,10 +12,18 @@
 #include <QSet>
 #include <atomic>
 #include <functional>
+#include <memory>
+#include <optional>
+#include <unordered_map>
+#include <utility>
 
 class GameRule;
 class ManagedRewindLab;
+class TriggerSkillV2;
+class LuaTriggerSkillV2;
+class LuaEquipSkillV2;
 struct SkillContext;
+struct V2TriggerAdmission;
 
 // Opt-in attached legacy skills use this only around an accepted effect. The
 // enclosing dispatcher pins source identity before prompts or nested events.
@@ -61,6 +69,7 @@ public:
     }
     QString toString() const;
     TriggerEvent event() const { return _m_event; }
+    const ServerPlayer *target() const { return _m_target; }
 
 private:
     TriggerEvent _m_event;
@@ -232,6 +241,9 @@ public:
     void setTimelineCommitObserver(TimelineCommitObserver observer);
 
     const QList<EventTriplet> *getEventStack() const;
+    // Query one live move. A match must still be at the reported destination.
+    static bool hasCardLeavingPlace(Room &room, const CardsMoveOneTimeStruct &move,
+                                     Player::Place from, const char *kind);
 
 protected:
     virtual void run();
@@ -287,20 +299,29 @@ private:
             // definitions no seat currently holds.
             quint64 candidateNs = 0, recordPassNs = 0, globalCandidates = 0;
             quint64 ownerlessCandidates = 0, ownerlessHits = 0;
+            quint64 nativeTriggerSkips = 0, emptyTriggerSkips = 0, emptyRecordSkips = 0;
         };
         QHash<int, EventProfile> events;
         struct SkillProfile {
             quint64 calls = 0, hits = 0, ns = 0, cCalls = 0, global = 0;
+            quint64 nativeSkips = 0;
         };
         QHash<QString, SkillProfile> skills;
         QList<quint64> childNsStack;
     };
 
     struct TriggerSkillTraits {
-        bool v2 = false;
+        TriggerSkill *definition = nullptr;
+        TriggerSkillV2 *v2 = nullptr;
+        int registration = -1;
         bool equipOrRule = false;
         bool gameRule = false;
+        bool storedPriority = false;
+        const LuaTriggerSkillV2 *luaTrigger = nullptr;
+        const LuaEquipSkillV2 *luaEquip = nullptr;
+        std::shared_ptr<const V2TriggerAdmission> admission;
     };
+    using TriggerTable = QList<const TriggerSkillTraits *>;
 
     // A native turn/phase driver runs on a fresh budget outside any cascade;
     // the enclosing budget, generation and cascade id are restored afterwards.
@@ -330,29 +351,100 @@ private:
     void _handleTurnBroken3v3(QList<ServerPlayer *> &first, QList<ServerPlayer *> &second, GameRule *game_rule);
     void _handleTurnBrokenHulaoPass(ServerPlayer *shenlvbu, QList<ServerPlayer *> league, GameRule *game_rule, int stage);
     void _handleTurnBrokenNormal(GameRule *game_rule);
-    bool dispatchTrigger(TriggerEvent triggerEvent, Room *room, ServerPlayer *target, QVariant &data);
+    friend class CardMovementService;
+    friend class GameRule;
+    // Seat bonuses are independent of authored priorities. Separate the
+    // outer move and each observer stage so nested sorts cannot evict them.
+    struct SeatBonus {
+        double weight = 0;
+        bool noOwners = false;
+    };
+    struct SeatWeightRow {
+        QPointer<Room> room;
+        quint64 generation = 0, revision = 0, definitions = 0;
+        QList<ServerPlayer *> seats;
+        TriggerTable skills;
+        QList<SeatBonus> bonuses;
+    };
+    // Broadcast reuse is limited to this delivery series. Registration
+    // metadata belongs to the room and does not authorize shared charges.
+    struct SeatScan {
+        quint64 revision = 0;
+        int lastDelivery = 0;
+        // A reusable registration table need not change dispatch accounting.
+        bool sharedCharge = false;
+        qsizetype tableSize = 0;
+        mutable SeatWeightRow weights;
+        // Negative ownership facts for this roster only. SourceAttached
+        // lifecycle state is mutable even at a fixed skill generation.
+        mutable quint64 checkedGeneration = 0;
+        mutable QList<ServerPlayer *> checkedSeats;
+        mutable QHash<QString, QString> unattachedNotifyKeys;
+    };
+    struct SeatBroadcast {
+        SeatBroadcast(RoomThread *thread, TriggerEvent event, qsizetype count);
+        bool notify(ServerPlayer *target, QVariant &data, bool mayReuse = true);
+        bool notifyStage(TriggerEvent stage, const TriggerSkillV2 *definition, ServerPlayer *owner, QVariant &data);
+
+    private:
+        friend class RoomThread;
+        // Only the absence of a card kind is reusable. Never cache its owner,
+        // destination, the set of triggerable skills or a player's choice.
+        struct MoveMiss {
+            QList<int> cards;
+            QList<Player::Place> origins;
+            Player::Place from;
+            QByteArray kind;
+            quint64 revision;
+        };
+        std::optional<MoveMiss> moveMiss;
+        bool deliver(SeatScan &scan, TriggerEvent stage, ServerPlayer *target, QVariant &data, bool mayReuse);
+        RoomThread *thread;
+        TriggerEvent event;
+        quint64 cascade = 0;
+        int depth = 0, count = 0, delivery = 0;
+        SeatScan primary;
+        QHash<const TriggerSkillV2 *, SeatScan> invoking, finished;
+    };
+    SeatBroadcast *m_seatBroadcast = nullptr;
+    void broadcastTargetConfirmed(Room *room, QVariant &data);
+    bool triggerInternal(TriggerEvent event, Room *room, ServerPlayer *target, QVariant &data,
+                         const SeatScan *scan);
+    bool dispatchTrigger(TriggerEvent triggerEvent, Room *room, ServerPlayer *target, QVariant &data,
+                         const SeatScan *scan = nullptr);
     void reclaimCompletedTurn();
     // ResolutionHistory facts around one dispatch; the turn guard stays in trigger().
     qint64 recordTriggerHistoryBefore(TriggerEvent triggerEvent, Room *room, ServerPlayer *target,
                                       const QVariant &data);
     QVariantMap turnHistoryData(TriggerEvent triggerEvent, Room *room, ServerPlayer *target) const;
     void recordTriggerHistoryAfter(Room *room, qint64 targetUseEventId, const QVariant &data);
+    struct V2Selection;
+    enum class V2Pass { Ordinary, Group };
+    struct DispatchFrame;
+    QList<std::shared_ptr<DispatchFrame>> m_dispatchFrames;
+    qsizetype m_activeDispatchFrames = 0;
     bool triggerV2Skills(TriggerEvent triggerEvent, Room *room, ServerPlayer *target, QVariant &data,
-                         const QList<TriggerSkill *> *equipmentGroup = nullptr,
-                         const QList<SkillInstanceRef> *allowedSources = nullptr);
-    void sortTriggerSkills(TriggerEvent triggerEvent, Room *room, bool includeLose);
+                         V2Selection &selection, V2Pass pass,
+                         const QList<SkillInstanceRef> *allowedSources = nullptr,
+                         bool repeatedDealSeat = false, bool scanPrecharged = false);
+    void sortTriggerSkills(TriggerEvent triggerEvent, Room *room, bool includeLose,
+                           const SeatScan *scan = nullptr);
     void refreshDistanceCacheIfDirty(Room *room);
     void flushOutermostDeferredWork(Room *room);
     void emitPerfTrace() const;
+    void profileOpeningHistory(const char *stage) const;
     void checkTriggerDispatchAbort() const { checkCascadeCancellation(); }
     void beginTriggerDispatch(TriggerEvent event, ServerPlayer *target, bool countEvent = true);
     void triggerDispatchStep(TriggerEvent event, ServerPlayer *target, const QString &skill = QString());
     [[noreturn]] void abortTriggerDispatch(TriggerEvent event, ServerPlayer *target, const QString &skill);
-    bool invokeAuthorCallback(const std::function<void()> &callback, bool nativeBoundary = false);
+    template<typename Callback>
+    bool invokeAuthorCallback(const Callback &callback, bool nativeBoundary = false);
     bool suppressOptionalDispatch() const;
     void noteDyingNativeRule(TriggerEvent event, ServerPlayer *target, QVariant &data);
+    bool isCallbackQuarantined(const void *definition, TriggerEvent event, ServerPlayer *target,
+                               const QString &site, const SkillContext *context) const;
     bool enterCallbackOrigin(const void *definition, TriggerEvent event, ServerPlayer *target,
-                             const QString &site, const QString &source = QString(), int instance = 0);
+                             const QString &site, const SkillContext *context = nullptr);
     bool chargeSettlementWork(bool event, TriggerEvent triggerEvent, ServerPlayer *target);
     void leaveTriggerDispatch(quint64 generation);
     const QByteArray &distancePropertyName(const ServerPlayer *player);
@@ -382,13 +474,44 @@ private:
     QList<unsigned> m_commitAuthorDepths;
     unsigned m_mandatoryCleanupDepth = 0;
     bool m_dispatchAbortReported = false;
+    // A scoped identity for native seat broadcasts inside the opening move batch.
+    quint64 m_openingMoveCascade = 0;
+    // Optional sampling for a single opening batch. Only definition names and
+    // aggregate timings leave the server, no players, targets or card data.
+    struct MoveSample {
+        QHash<const TriggerSkill *, qint64> records, candidates, selected;
+        qint64 sortNs = 0, syncNs = 0, v2Ns = 0, mainNs = 0, eventNs = 0, filterNs = 0;
+        qint64 recipientNs = 0, observerNs = 0, recipientCalls = 0, observerCalls = 0;
+        int depth = 0;
+    };
+    MoveSample *m_moveSample = nullptr;
+    MoveSample *m_openingBatch = nullptr;
+    bool m_sampleOpening = false;
+    bool m_profileOpeningHistory = false;
+    bool m_firstTurnProfiled = false;
+    quint64 m_openingSteps[NumOfEvents] = {};
     struct DispatchBreadcrumb {
         int event;
         QString player;
         int phase;
         QString skill;
     };
-    QList<DispatchBreadcrumb> m_dispatchRecent;
+    struct DispatchTrail {
+        static constexpr qsizetype Capacity = 32;
+        QList<DispatchBreadcrumb> entries;
+        qsizetype first = 0;
+        void clear() { entries.clear(); first = 0; }
+        void append(DispatchBreadcrumb entry) {
+            if (entries.size() < Capacity) {
+                entries.append(std::move(entry));
+                return;
+            }
+            entries[first] = std::move(entry);
+            first = (first + 1) % Capacity;
+        }
+        const DispatchBreadcrumb &at(qsizetype i) const { return entries.at((first + i) % Capacity); }
+    };
+    DispatchTrail m_dispatchRecent;
     struct DyingRuleFrame {
         TriggerEvent event;
         ServerPlayer *target;
@@ -396,14 +519,24 @@ private:
         bool *entered;
     };
     QList<DyingRuleFrame> m_dyingRuleFrames;
-    // Pushed on every callback entry but read only on abort, so the key is built lazily.
+    // A callback may change its context, rename its owner or enter a dying
+    // continuation. Freeze values on entry, encode only for cancellation.
     struct CallbackOrigin {
+        struct Source {
+            explicit Source(const SkillContext &context);
+            QString encode() const;
+            SkillInstanceRef sourceRef, activationRef;
+            PhysicalEquipSource equipment;
+            QString owner;
+            int instance;
+        };
+        CallbackOrigin(const void *skill, TriggerEvent stage, ServerPlayer *player,
+                       const QString &siteName, const SkillContext *context);
         const void *definition;
         TriggerEvent event;
         ServerPlayer *target;
         QString site;
-        QString source;
-        int instance;
+        std::optional<Source> source;
         QString key() const;
     };
     QList<CallbackOrigin> m_callbackOrigins;
@@ -425,6 +558,8 @@ private:
     std::atomic_bool m_skillDescriptionsDirty{true};
     bool m_refreshingSkillDescriptions = false;
     bool m_distanceCacheDirty = false;
+    QList<ServerPlayer *> m_robotOnlyRoster;
+    quint64 m_robotOnlyGeneration = 0;
     bool m_perfTraceEnabled;
     // sortTriggerSkills seat-weighting memo of hasSkill(name, false), valid
     // while the room, its skill-set generation and its state revision match.
@@ -432,6 +567,8 @@ private:
     quint64 m_sortMemoGeneration = 0;
     quint64 m_sortMemoRevision = 0;
     QHash<QPair<ServerPlayer *, QString>, bool> m_sortHasSkillMemo;
+    QList<ServerPlayer *> m_sortWeightSeats;
+    QHash<QString, SeatBonus> m_sortWeights;
     int m_profileRoomId;
     QString m_profileMode;
     TriggerDispatchProfile m_triggerDispatchProfile;
@@ -441,11 +578,14 @@ private:
     qint64 m_interruptedPhaseEventId = 0;
     QString order;
 
-    QList<TriggerSkill *> skill_table[NumOfEvents];
+    // Registration is append-only. Node addresses survive unordered_map
+    // rehashes, including registrations inside priority and record callbacks.
+    std::unordered_map<const TriggerSkill *, TriggerSkillTraits> m_triggerSkillTraits;
+    int m_nextTriggerRegistration = 0;
+    TriggerTable skill_table[NumOfEvents];
     quint64 m_triggerTableRevision[NumOfEvents] = {};
-    QList<TriggerSkill *> v2_skill_table[NumOfEvents];
-    QList<const TriggerSkill *> skillSet;
-    QHash<const TriggerSkill *, TriggerSkillTraits> m_triggerSkillTraits;
+    TriggerTable v2_skill_table[NumOfEvents];
+    QHash<QString, QVariantMap> m_legacyHistoryTemplates;
 
     QList<EventTriplet> event_stack;
 };

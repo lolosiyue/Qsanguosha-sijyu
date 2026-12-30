@@ -1,4 +1,5 @@
 #include "roomthread3v3.h"
+#include "ai-decision-coordinator.h"
 #include "room.h"
 #include "engine.h"
 //#include "ai.h"
@@ -121,8 +122,14 @@ void RoomThread3v3::askForTakeGeneral(ServerPlayer *player)
     room->tryPause();
 
     QString name;
-    if (general_names.length() == 1 || player->getState() != "online")
-        name = GeneralSelector::getInstance()->select3v3(player, general_names);
+    if (general_names.length() == 1 || player->getState() != "online") {
+        QStringList selection;
+        if (room->m_aiDecisions->decidePersonaGeneralDraft(
+            player, general_names, QStringLiteral("for_3v3_take"), 1, selection))
+            name = selection.first();
+        else
+            name = GeneralSelector::getInstance()->select3v3(player, general_names);
+    }
 
     if (name.isEmpty()) {
         bool success = room->doRequest(player, S_COMMAND_ASK_GENERAL, QVariant(), true);
@@ -164,8 +171,11 @@ void RoomThread3v3::startArrange(QList<ServerPlayer *> players)
         if (player->isOnline())
 			player->m_commandArgs = QVariant();
 		else{
-            GeneralSelector *selector = GeneralSelector::getInstance();
-            arrange(player, selector->arrange3v3(player));
+            QStringList selection;
+            if (!room->m_aiDecisions->decidePersonaGeneralDraft(
+                player, player->getSelected(), QStringLiteral("for_3v3_arrange"), 3, selection))
+                selection = GeneralSelector::getInstance()->arrange3v3(player);
+            arrange(player, selection);
             players.removeOne(player);
         }
     }

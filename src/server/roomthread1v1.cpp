@@ -1,4 +1,5 @@
 #include "roomthread1v1.h"
+#include "ai-decision-coordinator.h"
 #include "qt-collection-utils.h"
 #include "room.h"
 #include "engine.h"
@@ -120,8 +121,14 @@ void RoomThread1v1::askForTakeGeneral(ServerPlayer *player)
 	QString name;
 	if (general_names.length()<2)
 		name = general_names.first();
-	else if (player->getState() != "online")
-		name = GeneralSelector::getInstance()->select1v1(general_names);
+	else if (player->getState() != "online") {
+		QStringList selection;
+		if (room->m_aiDecisions->decidePersonaGeneralDraft(
+			player, general_names, QStringLiteral("for_1v1_take"), 1, selection))
+			name = selection.first();
+		else
+			name = GeneralSelector::getInstance()->select1v1(general_names);
+	}
 
 	if (name.isEmpty()) {
 		if(room->doRequest(player, S_COMMAND_ASK_GENERAL, QVariant(), true)){
@@ -176,8 +183,11 @@ void RoomThread1v1::startArrange(QList<ServerPlayer *> players)
 	room->tryPause();
 	foreach (ServerPlayer *player, players) {
 		if (!player->isOnline()) {
-			GeneralSelector *selector = GeneralSelector::getInstance();
-			arrange(player, selector->arrange1v1(player));
+			QStringList selection;
+			if (!room->m_aiDecisions->decidePersonaGeneralDraft(
+				player, player->getSelected(), QStringLiteral("for_1v1_arrange"), 3, selection))
+				selection = GeneralSelector::getInstance()->arrange1v1(player);
+			arrange(player, selection);
 			players.removeOne(player);
 		}
 	}
@@ -206,9 +216,11 @@ void RoomThread1v1::askForFirstGeneral(QList<ServerPlayer *> players)
 	room->tryPause();
 	foreach (ServerPlayer *player, players) {
 		if (!player->isOnline()) {
-			GeneralSelector *selector = GeneralSelector::getInstance();
 			QStringList arranged = player->getSelected();
-			QStringList selected = selector->arrange1v1(player);
+			QStringList selected;
+			if (!room->m_aiDecisions->decidePersonaGeneralDraft(
+				player, arranged, QStringLiteral("for_1v1_first"), 1, selected))
+				selected = GeneralSelector::getInstance()->arrange1v1(player);
 			selected.append(arranged);
 			selected.removeDuplicates();
 			arrange(player, selected);

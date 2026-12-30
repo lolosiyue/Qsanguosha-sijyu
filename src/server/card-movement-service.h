@@ -10,6 +10,7 @@
 #include <functional>
 
 class Card;
+class QElapsedTimer;
 class Room;
 class ServerPlayer;
 class ResolutionHistoryEventGuard;
@@ -199,14 +200,18 @@ private:
     QList<CardsMoveOneTimeStruct> triggerSingleMoves(TriggerEvent event,
         const QList<CardsMoveOneTimeStruct> &moves);
     QList<CardsMoveOneTimeStruct> beforeMoves(const QList<CardsMoveOneTimeStruct> &moves);
-    QVariant afterMoves(QList<CardsMoveOneTimeStruct> moves);
+    QVariant afterMoves(QList<CardsMoveOneTimeStruct> moves, const QElapsedTimer *initialHandTimer);
     void reconcilePendingPiles(const QList<CardsMoveOneTimeStruct> &before,
         const QList<CardsMoveOneTimeStruct> &after);
-    QList<CardsMoveOneTimeStruct> mergeMoves(QList<CardsMoveStruct> cardsMoves);
-    QList<CardsMoveStruct> splitMoves(QList<CardsMoveOneTimeStruct> moveOneTimes);
+    QList<CardsMoveOneTimeStruct> mergeMoves(const QList<CardsMoveStruct> &cardsMoves);
+    QList<CardsMoveStruct> splitMoves(const QList<CardsMoveOneTimeStruct> &moveOneTimes);
     QList<int> &primaryPile();
 
     Room &m_room;
+    // Optional aggregate opening diagnostics. The draw stack owns this list.
+    const QList<CardsMoveStruct> *m_openingSubmissions = nullptr;
+    bool m_initialBeforeDispatched = false;
+    bool m_initialAfterDispatched = false;
     CardLocationIndex m_locations;
     QList<int> m_pile1;
     QList<int> m_pile2;

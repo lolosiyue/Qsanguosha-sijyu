@@ -1,4 +1,5 @@
 #include "skill-runtime-coordinator.h"
+#include "skill-owner-index.h"
 
 #include "engine.h"
 #include "protocol/skill-instance-message.h"
@@ -11,6 +12,7 @@
 #include "settings.h"
 
 #include <limits>
+#include <utility>
 #include <QDebug>
 
 using namespace QSanProtocol;
@@ -198,11 +200,8 @@ SkillInstanceRef SkillRuntimeCoordinator::attachSkillToPlayer(
         return SkillInstanceRef();
     }
 
-    foreach (const SkillInstanceRef &child,
-             m_room.roomRuntime()->attachedSkills().childrenOf(parentRef)) {
-        if (child.ownerObjectName == player->objectName() && child.key.skillName == skillName)
-            return child;
-    }
+    const auto existing = m_room.roomRuntime()->attachedSkills().firstChild(parentRef, player->objectName(), skillName);
+    if (existing.isValid()) return existing;
 
     const Skill *skill = Sanguosha->getSkill(skillName);
     if (!skill)
@@ -249,6 +248,8 @@ SkillInstanceRef SkillRuntimeCoordinator::beginAcceptedViewAsEffect(
 
 bool SkillRuntimeCoordinator::isAcceptedViewAsEffect(const SkillInstanceRef &ref) const
 {
+    if (m_acceptedViewAsEffects.isEmpty())
+        return false;
     SkillInstanceRef current = ref;
     QList<SkillInstanceRef> visited;
     while (current.isValid() && !visited.contains(current)) {
@@ -280,6 +281,114 @@ void SkillRuntimeCoordinator::endAcceptedViewAsEffect(const SkillInstanceRef &re
         notifySkillInstanceRemove(owner, snapshot);
     }
     m_acceptedViewAsEffects.remove(skillAmountGuardKey(ref));
+}
+
+void SkillRuntimeCoordinator::syncAttachedChildren(const QString &parent, const QString &child, bool lordOnly)
+{
+    // Eligibility stays live (in particular, a change of lord need not add a skill).
+    // Only a seat with a concrete parent ID can grant a child.
+    const auto living = m_room.getAlivePlayers();
+    const auto owners = SkillOwnerIndex::forPlayers<SkillOwnerIndex::Roster::AliveSeats>(&m_room, living);
+    QList<SkillInstanceRef> parents;
+    owners.visitOwners(living, nullptr, parent, [&](ServerPlayer *owner, const QList<int> &ids, bool indexed) {
+        if (lordOnly && !owner->hasLordSkill(parent, true)) return false;
+        const auto current = indexed && owners.generation == SkillSet::generation()
+            ? ids : owner->getSkillInstanceIds(parent);
+        for (int id : current)
+            parents.append(SkillInstanceRef(owner->objectName(), SkillInstanceKey(parent, id)));
+        return false;
+    });
+
+    const auto seats = m_room.getAllPlayers(true);
+    const auto &registry = m_room.roomRuntime()->attachedSkills();
+    const auto key = qMakePair(parent, child);
+    const auto current = [&](const AttachmentSync &state) {
+        return state.skills == SkillSet::generation() && state.links == registry.revision()
+            && state.life == Player::lifeGeneration() && state.names == Player::objectNameGeneration();
+    };
+    const auto previous = m_attachmentSync.constFind(key);
+    if (previous != m_attachmentSync.cend() && current(previous.value())
+        && previous->parents == parents && previous->seats == seats) return;
+
+    // Only remember a complete, mutation-free pass. Nested attachment hooks can
+    // change earlier seats, so a pass that did work must be checked again.
+    const AttachmentSync before{parents, seats, SkillSet::generation(), registry.revision(),
+                                Player::lifeGeneration(), Player::objectNameGeneration()};
+    bool complete = true;
+    for (ServerPlayer *donor : seats) {
+        for (const auto &link : donor->attachedSkillLinks(child)) {
+            if (link.parentRef.key.skillName != parent) continue;
+            if (!donor->isAlive() || !parents.contains(link.parentRef)
+                || link.parentRef.ownerObjectName == donor->objectName()) {
+                complete = false;
+                detachAttachedSkill(SkillInstanceRef(donor->objectName(), link.key));
+            }
+        }
+        if (!donor->isAlive()) continue;
+        for (const SkillInstanceRef &ref : std::as_const(parents)) {
+            if (ref.ownerObjectName == donor->objectName()) continue;
+            if (!attachSkillToPlayer(donor, child, ref).isValid()) complete = false;
+        }
+    }
+    if (complete && current(before)) m_attachmentSync.insert(key, before);
+}
+
+void SkillRuntimeCoordinator::syncSharedLordSkills(const Skill *definition)
+{
+    // Both Weidi and IkShengzun can leave children on a seat that no longer
+    // has the parent. Include those seats, and always re-evaluate validity.
+    const QString skill = definition->objectName();
+    const auto seats = m_room.getAllPlayers(true);
+    const quint64 generation = SkillSet::generation();
+    auto &cache = m_lordSkillSeats[skill];
+    if (generation != cache.generation || !cache.seats.isSharedWith(seats) || cache.seats.size() != seats.size()) {
+        cache = {generation, seats, {}};
+        for (int i = 0; i < seats.size(); ++i) {
+            const auto *holder = seats.at(i);
+            if (holder->hasSkill(skill, true)) {
+                cache.candidates.append(i);
+                continue;
+            }
+            for (const auto &link : holder->attachedSkillLinks()) {
+                if (link.parentRef.key.skillName != skill) continue;
+                cache.candidates.append(i);
+                break;
+            }
+        }
+    }
+    const auto candidates = cache.candidates;
+    int next = 0;
+    for (int i = 0; i < seats.size(); ++i) {
+        if (generation == SkillSet::generation() && definition->objectName() == skill) {
+            while (next < candidates.size() && candidates.at(next) < i) ++next;
+            if (next == candidates.size()) break;
+            i = candidates.at(next++);
+        }
+        ServerPlayer *holder = seats.at(i);
+        QStringList names;
+        QList<SkillInstanceRef> parents;
+        if (holder->isAlive() && holder->hasSkill(definition->objectName())) {
+            for (int id : holder->getValidSkillInstanceIds(definition->objectName()))
+                parents << SkillInstanceRef(holder->objectName(), SkillInstanceKey(definition->objectName(), id));
+            for (ServerPlayer *lord : m_room.getOtherPlayers(holder)) {
+                if (!lord->isLord()) continue;
+                for (const Skill *granted : lord->getVisibleSkillList())
+                    if (granted->isLordSkill() && holder->hasLordSkill(granted->objectName()))
+                        names << granted->objectName();
+            }
+            names.removeDuplicates();
+        }
+        for (const auto &link : holder->attachedSkillLinks()) {
+            if (link.parentRef.key.skillName == definition->objectName()
+                && (!parents.contains(link.parentRef) || !names.contains(link.key.skillName)))
+                detachAttachedSkill(SkillInstanceRef(holder->objectName(), link.key));
+        }
+        for (const auto &parent : std::as_const(parents))
+            for (const auto &name : std::as_const(names))
+                if (holder->hasSkill(definition->objectName()) && holder->hasLordSkill(name)
+                    && !holder->isSkillInvalid(parent.key.skillName, parent.key.instanceID))
+                    attachSkillToPlayer(holder, name, parent);
+    }
 }
 
 bool SkillRuntimeCoordinator::detachAttachedSkill(const SkillInstanceRef &ref)
@@ -643,6 +752,10 @@ void SkillRuntimeCoordinator::notifySkillInstanceSnapshot(ServerPlayer *receiver
 {
     if (!receiver)
         return;
+    // A controller or recorder can consume a bot's snapshot even in headless play.
+    if (m_room.property("to_test").toString() == QLatin1String("headless")
+        && m_room.m_notifier->resolveRecipients({receiver}, true).isEmpty())
+        return;
     QList<SkillInstanceEntryMessage> entries;
     foreach (ServerPlayer *owner, m_room.getAllPlayers(true)) {
         foreach (const SkillInstance &instance, owner->getSkillInstances()) {
@@ -660,13 +773,16 @@ void SkillRuntimeCoordinator::notifySkillInstanceSnapshot(ServerPlayer *receiver
 void SkillRuntimeCoordinator::notifySkillInstanceUpsert(ServerPlayer *owner,
                                                         const SkillInstance &instance)
 {
-    foreach (ServerPlayer *receiver, m_room.getPlayers()) {
+    // Resolve potential wire/replay recipients before constructing a private
+    // or public payload. Controller links require the original seat walk.
+    // A synchronous delivery can change both visibility and later recipients.
+    ServerPlayer::forEachNotificationRecipient(m_room.getPlayers(), [&](ServerPlayer *receiver) {
         if (!canReceiveSkillInstance(m_room, receiver, owner, instance))
-            continue;
+            return;
         const SkillInstanceMessage message = SkillInstanceMessage::makeUpsert(
             skillInstanceMessage(owner, instance, receiver == owner));
         m_room.doNotify(receiver, S_COMMAND_SKILL_INSTANCE, message.toVariant());
-    }
+    }, true);
     if (Config.EnableHegemony && instance.source == SourceInnate) owner->notifyPreshow();
 }
 
@@ -676,17 +792,18 @@ void SkillRuntimeCoordinator::notifySkillInstanceRemove(ServerPlayer *owner,
     // The removed attachment's provider may already be gone. A filtered snapshot
     // clears stale client entries without revealing a now-private source identity.
     if (Config.EnableHegemony && instance.source == SourceAttached) {
-        foreach (ServerPlayer *receiver, m_room.getPlayers())
+        ServerPlayer::forEachNotificationRecipient(m_room.getPlayers(), [&](ServerPlayer *receiver) {
             notifySkillInstanceSnapshot(receiver);
+        }, true);
         return;
     }
-    foreach (ServerPlayer *receiver, m_room.getPlayers()) {
+    ServerPlayer::forEachNotificationRecipient(m_room.getPlayers(), [&](ServerPlayer *receiver) {
         if (!canReceiveSkillInstance(m_room, receiver, owner, instance))
-            continue;
+            return;
         const SkillInstanceMessage message = SkillInstanceMessage::makeRemove(
             owner->objectName(), instance.skillName, instance.instanceID);
         m_room.doNotify(receiver, S_COMMAND_SKILL_INSTANCE, message.toVariant());
-    }
+    }, true);
     if (Config.EnableHegemony && instance.source == SourceInnate) owner->notifyPreshow();
 }
 
@@ -695,14 +812,14 @@ void SkillRuntimeCoordinator::notifySkillInstanceAmount(ServerPlayer *owner,
 {
     if (!owner)
         return;
-    foreach (ServerPlayer *receiver, m_room.getPlayers()) {
+    ServerPlayer::forEachNotificationRecipient(m_room.getPlayers(), [&](ServerPlayer *receiver) {
         if (!canReceiveSkillInstance(m_room, receiver, owner, instance))
-            continue;
+            return;
         const SkillInstanceMessage message = SkillInstanceMessage::makeAmount(
             owner->objectName(), instance.skillName, instance.instanceID,
             instance.hasAmountOverride, instance.amountOverride);
         m_room.doNotify(receiver, S_COMMAND_SKILL_INSTANCE, message.toVariant());
-    }
+    }, true);
 }
 
 void SkillRuntimeCoordinator::notifySkillInstanceCorrectState(
@@ -711,14 +828,14 @@ void SkillRuntimeCoordinator::notifySkillInstanceCorrectState(
 {
     if (!owner)
         return;
-    foreach (ServerPlayer *receiver, m_room.getPlayers()) {
+    ServerPlayer::forEachNotificationRecipient(m_room.getPlayers(), [&](ServerPlayer *receiver) {
         if (!canReceiveSkillInstance(m_room, receiver, owner, instance))
-            continue;
+            return;
         const SkillInstanceMessage message = SkillInstanceMessage::makeCorrectState(
             owner->objectName(), instance.skillName, instance.instanceID,
             operation, key, value);
         m_room.doNotify(receiver, S_COMMAND_SKILL_INSTANCE, message.toVariant());
-    }
+    }, true);
 }
 
 void SkillRuntimeCoordinator::notifySkillInstanceState(
@@ -1058,21 +1175,26 @@ SkillInstanceRef SkillRuntimeCoordinator::resolveSkillInstanceRootRef(
     SkillInstanceRef current = ref;
     QList<SkillInstanceRef> visited;
     while (current.isValid() && !visited.contains(current)) {
-        visited << current;
         const ServerPlayer *owner = m_room.findPlayerByObjectName(current.ownerObjectName, true);
         const SkillInstance *instance = owner
             ? owner->findSkillInstance(current.key.skillName, current.key.instanceID) : nullptr;
         if (!instance) return {};
         if (followFrozenSource && instance->frozenSourceRef.isValid())
             return instance->frozenSourceRef;
-        const auto receipt = m_acceptedViewAsEffects.constFind(skillAmountGuardKey(current));
         // Ordinary children still need their live chain, but its accepted-effect
         // boundary supplies frozen provenance even after the original root retires.
-        if (receipt != m_acceptedViewAsEffects.cend()) return receipt.value();
-        if (instance->parentRef.isValid()) current = instance->parentRef;
-        else if (instance->source == SourceHelper && instance->parent.isValid())
-            current = SkillInstanceRef(current.ownerObjectName, instance->parent);
-        else return current;
+        if (!m_acceptedViewAsEffects.isEmpty()) {
+            const auto receipt = m_acceptedViewAsEffects.constFind(skillAmountGuardKey(current));
+            if (receipt != m_acceptedViewAsEffects.cend()) return receipt.value();
+        }
+        // Most move records already name the root. Allocate cycle tracking
+        // only when there is a parent to follow.
+        const bool hasParentRef = instance->parentRef.isValid();
+        if (!hasParentRef && (instance->source != SourceHelper || !instance->parent.isValid()))
+            return current;
+        visited << current;
+        current = hasParentRef ? instance->parentRef
+            : SkillInstanceRef(current.ownerObjectName, instance->parent);
     }
     return {};
 }

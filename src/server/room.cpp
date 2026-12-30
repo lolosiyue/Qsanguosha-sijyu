@@ -1,3 +1,4 @@
+#include "author-session.h"
 #include "managed-rewind-lab.h"
 #include "external-agent.h"
 #include "external-agent-transport.h"
@@ -11,6 +12,7 @@
 #include "qt-collection-utils.h"
 #include "runtime-paths.h"
 #include "card-lifetime-manager.h"
+#include "character-growth-profile.h"
 #include "ai-decision-coordinator.h"
 #include "card-movement-service.h"
 #include "card-state-service.h"
@@ -26,6 +28,7 @@
 #include "card-use-service.h"
 #include "player-state-service.h"
 #include "skill-runtime-coordinator.h"
+#include "skill-owner-index.h"
 #include "protocol/arrange-seats-message.h"
 #include "protocol/card-provenance-message.h"
 #include "protocol/session/session-payloads.h"
@@ -34,6 +37,7 @@
 #include "protocol/switch-context-message.h"
 #include "protocol/sync-pile-message.h"
 #include "engine.h"
+#include "character-growth-definition.h"
 #include "settings.h"
 #include "standard.h"
 #include "ai.h"
@@ -62,6 +66,8 @@
 #include "server-info.h"
 #include "skill-instance-utils.h"
 #include <algorithm>
+#include <utility>
+#include <QVarLengthArray>
 #include <limits>
 #include <QDateTime>
 #include <QCoreApplication>
@@ -70,6 +76,8 @@
 #include <QScopeGuard>
 #ifndef Q_OS_WASM
 #include <QProcess>
+#include <QRegularExpression>
+#include <QTimer>
 #endif
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -122,8 +130,8 @@ auto runRecoverableCascade(Room &room, RoomThread *thread, Function &&function, 
 class RoomHybrid50 final : public QObject
 {
 public:
-    RoomHybrid50(Room *room, QString gameId)
-        : QObject(room), m_room(room), m_gameId(std::move(gameId))
+    RoomHybrid50(Room *room, QString gameId, bool persona, int seatCount)
+        : QObject(room), m_room(room), m_gameId(std::move(gameId)), m_persona(persona), m_seatCount(seatCount)
     {
         connect(&m_process, &QProcess::readyReadStandardOutput, this, [this] {
             m_notices += m_process.readAllStandardOutput();
@@ -133,8 +141,16 @@ public:
                 if (end < 0) break;
                 const QByteArray line = m_notices.left(end).trimmed();
                 m_notices.remove(0, end + 1);
-                if (line == "NOTICE budget") notice(QStringLiteral("JEV game budget reached; SmartAI continues."));
-                else if (line == "NOTICE provider") notice(QStringLiteral("JEV unavailable; SmartAI continues."));
+                if (line == "NOTICE budget") notice(QCoreApplication::translate("RoomHybrid50", "JEV game budget reached."));
+                else if (line == "NOTICE provider") notice(QCoreApplication::translate("RoomHybrid50", "JEV provider unavailable."));
+                else if (line == "NOTICE persona_document")
+                    notice(QCoreApplication::translate("RoomHybrid50", "JEV personality instructions are unavailable or invalid. This room will use native AI decisions."));
+                else if (line == "NOTICE persona_unsupported")
+                    notice(QCoreApplication::translate("RoomHybrid50", "JEV cannot evaluate the legal options for this decision. Native AI will handle it."));
+                else if (line == "NOTICE bootstrap_timeout" || line == "NOTICE bootstrap_socket"
+                         || line == "NOTICE bootstrap_rejected" || line == "NOTICE bootstrap_input"
+                         || line == "NOTICE bootstrap_protocol" || line == "NOTICE persona_seat")
+                    qInfo().noquote() << "JEV adapter" << line.mid(7);
             }
         });
         connect(&m_process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
@@ -165,6 +181,8 @@ public:
             ExternalAgentProjectionPolicy::LocalDecisions);
         if (!endpoint) return;
         endpoint->enableBoundedHybrid();
+        if (m_persona) endpoint->enablePersona();
+        endpoint->setCharacterPlaybookGenerals(m_characterPlaybookGenerals);
         auto transport = std::make_unique<ExternalAgentLocalTransport>(endpoint);
         if (!transport->listen()) {
             endpoint->disconnect();
@@ -178,7 +196,16 @@ public:
         message["bootstrap"] = bootstrap;
         m_endpoints.push_back(endpoint);
         m_transports.push_back(std::move(transport));
-        m_process.write(QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n');
+        if (m_pendingSeats.isEmpty()) {
+            // Robot signup can fill the room synchronously. Begin the worker's
+            // hello timeout after this event returns and the sockets can run.
+            QTimer::singleShot(0, this, [this] {
+                if (m_process.state() == QProcess::Running)
+                    m_process.write(m_pendingSeats);
+                m_pendingSeats.clear();
+            });
+        }
+        m_pendingSeats += QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n';
     }
 
 private:
@@ -186,13 +213,17 @@ private:
     {
         if (m_started) return m_process.state() != QProcess::NotRunning;
         m_started = true;
-        if (qEnvironmentVariable("TYPESAFE_API_KEY").isEmpty()
-            || (qEnvironmentVariable("HTTPS_PROXY").isEmpty()
-                && qEnvironmentVariable("https_proxy").isEmpty())) {
-            notice(QStringLiteral("JEV setup unavailable; SmartAI continues."));
-            return false;
-        }
+        const bool paidEnabled = !qEnvironmentVariable("TYPESAFE_API_KEY").isEmpty()
+            && (m_persona || !qEnvironmentVariable("HTTPS_PROXY").isEmpty()
+                || !qEnvironmentVariable("https_proxy").isEmpty());
+#ifdef Q_OS_WIN
+        // A Python installation on Windows normally exposes python.exe on PATH.
+        QString python = QStandardPaths::findExecutable(QStringLiteral("python.exe"));
+        if (python.isEmpty())
+            python = QStandardPaths::findExecutable(QStringLiteral("python3"));
+#else
         const QString python = QStandardPaths::findExecutable(QStringLiteral("python3"));
+#endif
         QString script;
         const QStringList roots{QDir::currentPath(), QCoreApplication::applicationDirPath(),
                                 QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("..")};
@@ -211,7 +242,21 @@ private:
             notice(QStringLiteral("JEV adapter unavailable; SmartAI continues."));
             return false;
         }
-        const QJsonObject init{{"op", "init"}, {"game_id", m_gameId}};
+        QJsonObject init{{"op", "init"}, {"game_id", m_gameId}, {"paid_enabled", paidEnabled}};
+        if (m_persona) {
+            init.insert(QStringLiteral("policy"), QStringLiteral("persona"));
+            init.insert(QStringLiteral("seat_count"), m_seatCount);
+            if (!paidEnabled)
+                notice(QCoreApplication::translate("RoomHybrid50", "JEV personality needs an API key. This room will use native AI decisions."));
+        } else {
+            const QDir playbooks(QFileInfo(script).absoluteDir().filePath(QStringLiteral("playbooks")));
+            const QRegularExpression generalId(QStringLiteral("\\A[A-Za-z0-9_]{1,80}\\z"));
+            for (const QFileInfo &book : playbooks.entryInfoList({QStringLiteral("*.json")}, QDir::Files | QDir::Readable)) {
+                const QString general = book.completeBaseName();
+                if (book.suffix() == QStringLiteral("json") && generalId.match(general).hasMatch())
+                    m_characterPlaybookGenerals.insert(general);
+            }
+        }
         m_process.write(QJsonDocument(init).toJson(QJsonDocument::Compact) + '\n');
         return true;
     }
@@ -230,10 +275,14 @@ private:
 
     Room *m_room;
     QString m_gameId;
+    const bool m_persona;
+    const int m_seatCount;
     QString m_lastNotice;
     QByteArray m_notices;
+    QByteArray m_pendingSeats;
     QProcess m_process;
     bool m_started = false;
+    QSet<QString> m_characterPlaybookGenerals;
     std::vector<std::shared_ptr<ExternalAgentEndpoint>> m_endpoints;
     std::vector<std::unique_ptr<ExternalAgentLocalTransport>> m_transports;
 };
@@ -242,7 +291,7 @@ private:
 class RoomHybrid50 final : public QObject
 {
 public:
-    RoomHybrid50(Room *room, QString) : QObject(room) {}
+    RoomHybrid50(Room *room, QString, bool, int) : QObject(room) {}
     void add(ServerPlayer *) {}
 };
 #endif
@@ -842,9 +891,9 @@ void Room::recordAppliedDamage(const DamageStruct &damage, int absorbed, int hpL
 	m_damageResolution->recordAppliedDamage(damage, absorbed, hpLoss);
 }
 
-void Room::applyDamageHp(ServerPlayer *player, const DamageStruct &damage, int absorbed, int hpLoss)
+int Room::applyDamageHp(ServerPlayer *player, const DamageStruct &damage, int absorbed, int hpLoss)
 {
-	m_damageResolution->applyDamageHp(player, damage, absorbed, hpLoss);
+	return m_damageResolution->applyDamageHp(player, damage, absorbed, hpLoss);
 }
 
 void Room::recordDamageComponent(const DamageStruct &damage, const QString &component, int amount)
@@ -896,7 +945,14 @@ bool Room::ResolutionScope::discloseSkill(const QString &skill, const ServerPlay
 
 Room::ResolutionScope::~ResolutionScope()
 {
-    m_room.m_pendingResolutionScopes.removeOne(this);
+    auto &pending = m_room.m_pendingResolutionScopes;
+    if (!pending.isEmpty() && pending.constLast() == this)
+        pending.removeLast();
+    else
+        pending.removeOne(this);
+    // Only begin() publishes a frame and assigns its numeric ID. A skill
+    // that stayed private has no frame to locate, pop or notify about.
+    if (m_id.isEmpty()) return;
     bool ended = false;
     {
         QMutexLocker locker(&m_room.m_resolutionMutex);
@@ -1127,6 +1183,8 @@ Room::Room(QObject*parent, const QString&mode, const GameSessionConfig &sessionC
 	m_hybrid50Selected = useJevHybrid50(mode, Config.EnableAI,
 		Config.value("JevHybrid50P", false).toBool(), m_sessionConfig.takeover)
 		&& !m_sessionConfig.hybridGameId.isEmpty();
+	m_jevPersonaSelected = Config.EnableAI && Config.value("JevPersonaAI", false).toBool()
+		&& !m_sessionConfig.takeover && !m_sessionConfig.hybridGameId.isEmpty();
 	application_elapsed_timer.start();
 	static int s_global_room_id = 0;
 	_m_Id = s_global_room_id++;
@@ -2143,6 +2201,200 @@ void Room::gameOver(const QString&winner)
 	m_gameSession->gameOver(winner);
 }
 
+void Room::setPersonalStyleBinding(ServerPlayer *player, const QVariantMap &binding)
+{
+    if (isAuthorStandalone() || AuthorSession::isActive())
+        return;
+    const QString general = binding.value(QStringLiteral("general_id")).toString();
+    const QString id = binding.value(QStringLiteral("binding_id")).toString();
+    const QUuid uuid(id);
+    if (general != QLatin1String("table_companion_hero") || uuid.isNull()
+        || uuid.toString(QUuid::WithoutBraces) != id)
+        return;
+
+    const quint64 connection = player->protocolConnectionGeneration();
+    if (!connection)
+        return;
+    // Server signup reaches this path only from a native loopback connection.
+    // The persisted profile verifies unlocks and selections before exposing them.
+    const QVariantMap localBinding = CharacterGrowthProfile::binding();
+    if (localBinding.value(QStringLiteral("general_id")).toString() != general
+        || localBinding.value(QStringLiteral("binding_id")).toString() != id)
+        return;
+
+    PersonalStyleSeat seat;
+    seat.binding = localBinding;
+    seat.connection = connection;
+    QMutexLocker lock(&m_personalStyleMutex);
+    m_personalStyleSeats.insert(player->objectName(), seat);
+}
+
+void Room::restorePersonalStyleBinding(ServerPlayer *player, const QVariantMap &binding)
+{
+    if (isAuthorStandalone() || AuthorSession::isActive())
+        return;
+    const QString general = binding.value(QStringLiteral("general_id")).toString();
+    const QString id = binding.value(QStringLiteral("binding_id")).toString();
+    if (!player || general.isEmpty() || id.isEmpty())
+        return;
+
+    const QVariantMap localBinding = CharacterGrowthProfile::binding();
+    if (localBinding.value(QStringLiteral("general_id")).toString() != general
+        || localBinding.value(QStringLiteral("binding_id")).toString() != id)
+        return;
+
+    QMutexLocker lock(&m_personalStyleMutex);
+    if (isFinished())
+        return;
+    const auto seat = m_personalStyleSeats.find(player->objectName());
+    if (seat == m_personalStyleSeats.end()
+        || seat->binding.value(QStringLiteral("general_id")).toString() != general
+        || seat->binding.value(QStringLiteral("binding_id")).toString() != id
+        || (seat->started && (m_personalStyleMatchId.isEmpty() || player->getGeneralName() != general)))
+        return;
+
+    const quint64 connection = player->protocolConnectionGeneration();
+    if (connection != 0)
+        seat->connection = connection;
+}
+
+QVariantMap Room::personalStyleBinding(ServerPlayer *player) const
+{
+    if (isAuthorStandalone() || AuthorSession::isActive())
+        return {};
+    if (!player || !player->isOnline())
+        return {};
+    QMutexLocker lock(&m_personalStyleMutex);
+    const auto seat = m_personalStyleSeats.constFind(player->objectName());
+    if (seat == m_personalStyleSeats.constEnd()
+        || seat->connection != player->protocolConnectionGeneration())
+        return {};
+    return seat->binding;
+}
+
+bool Room::personalStyleBindingIsLocal(ServerPlayer *player) const
+{
+    if (isAuthorStandalone() || AuthorSession::isActive())
+        return false;
+    // Signup only retains bindings from native loopback connections.
+    return !personalStyleBinding(player).isEmpty();
+}
+
+void Room::startPersonalStyleCapture(ServerPlayer *player)
+{
+    if (isAuthorStandalone() || AuthorSession::isActive())
+        return;
+    if (!player || player != getOwner() || restrictedRewind())
+        return;
+    const QVariantMap binding = personalStyleBinding(player);
+    if (binding.isEmpty() || getActualController(player) != player || player->getOnsoleOwner() != player
+        || player->getGeneralName() != binding.value(QStringLiteral("general_id")).toString())
+        return;
+
+    QMutexLocker lock(&m_personalStyleMutex);
+    const auto seat = m_personalStyleSeats.find(player->objectName());
+    if (seat == m_personalStyleSeats.end() || !player->isOnline()
+        || seat->connection != player->protocolConnectionGeneration())
+        return;
+    seat->started = true;
+    if (m_personalStyleMatchId.isEmpty())
+        m_personalStyleMatchId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+}
+
+bool Room::ownsPersonalStyleDecision(ServerPlayer *player) const
+{
+    if (isAuthorStandalone() || AuthorSession::isActive())
+        return false;
+    if (!player->isOnline())
+        return false;
+    {
+        QMutexLocker lock(&m_personalStyleMutex);
+        const auto seat = m_personalStyleSeats.constFind(player->objectName());
+        if (m_personalStyleMatchId.isEmpty() || seat == m_personalStyleSeats.constEnd() || !seat->started
+            || seat->connection != player->protocolConnectionGeneration()
+            || player->getGeneralName() != seat->binding.value(QStringLiteral("general_id")).toString())
+            return false;
+    }
+    return getActualController(player) == player && player->getOnsoleOwner() == player;
+}
+
+bool Room::isOwnedPersonalStyleHandCard(ServerPlayer *player, const Card *card) const
+{
+    return card && !card->isVirtualCard() && card->getEffectiveId() >= 0
+        && getCardOwner(card->getEffectiveId()) == player
+        && getCardPlace(card->getEffectiveId()) == Player::PlaceHand;
+}
+
+void Room::recordPersonalStyleSlash(const DamageStruct &damage)
+{
+    if (isAuthorStandalone() || AuthorSession::isActive())
+        return;
+    PersonalStyleUse *use = m_personalStyleSlash;
+    if (!use || use->counted || !damage.card || use->card != damage.card->getRealCard() || use->payer != damage.from
+        || m_personalStyleSlashTarget != damage.to || !damage.by_user || damage.chain || damage.transfer)
+        return;
+    use->counted = true;
+    QMutexLocker lock(&m_personalStyleMutex);
+    ++m_personalStyleSeats[use->payer->objectName()].slashDamage;
+}
+
+void Room::recordPersonalStyleJink(ServerPlayer *player)
+{
+    if (isAuthorStandalone() || AuthorSession::isActive())
+        return;
+    QMutexLocker lock(&m_personalStyleMutex);
+    ++m_personalStyleSeats[player->objectName()].jinkSuccess;
+}
+
+void Room::recordPersonalStylePeach(const RecoverStruct &recover, ServerPlayer *recipient,
+                                    int hpBefore, int hpAfter)
+{
+    if (isAuthorStandalone() || AuthorSession::isActive())
+        return;
+    PersonalStyleUse *use = m_personalStylePeach;
+    if (!use || use->counted || use->card != recover.card || use->payer != recover.who
+        || !use->selectedTargets.contains(recipient) || hpBefore > 0 || hpAfter <= hpBefore)
+        return;
+    use->counted = true;
+    QMutexLocker lock(&m_personalStyleMutex);
+    ++m_personalStyleSeats[use->payer->objectName()].peachRescue;
+}
+
+void Room::notifyGameOverWithPersonalStyle(const QVariantMap &publicResult, bool completedNormally)
+{
+    QString matchId;
+    QHash<QString, PersonalStyleSeat> seats;
+    if (completedNormally && !isAuthorStandalone() && !AuthorSession::isActive()) {
+        QMutexLocker lock(&m_personalStyleMutex);
+        matchId.swap(m_personalStyleMatchId);
+        if (!matchId.isEmpty())
+            seats = m_personalStyleSeats;
+    }
+    if (matchId.isEmpty()) {
+        doBroadcastNotify(S_COMMAND_GAME_OVER, publicResult);
+        return;
+    }
+
+    for (ServerPlayer *player : m_notifier->resolveRecipients(getPlayers())) {
+        const auto seat = seats.constFind(player->objectName());
+        if (seat == seats.constEnd() || !seat->started || !player->isOnline()
+            || (!seat->slashDamage && !seat->jinkSuccess && !seat->peachRescue)) {
+            m_notifier->notifyGameOver(player, publicResult, 0);
+            continue;
+        }
+        QVariantMap result = publicResult;
+        result.insert(QStringLiteral("personal_style"), QVariantMap{
+            {QStringLiteral("schema_version"), 1}, {QStringLiteral("match_id"), matchId},
+            {QStringLiteral("seat"), player->objectName()},
+            {QStringLiteral("general_id"), seat->binding.value(QStringLiteral("general_id"))},
+            {QStringLiteral("binding_id"), seat->binding.value(QStringLiteral("binding_id"))},
+            {QStringLiteral("slash_damage"), seat->slashDamage},
+            {QStringLiteral("jink_success"), seat->jinkSuccess},
+            {QStringLiteral("peach_rescue"), seat->peachRescue}});
+        m_notifier->notifyGameOver(player, result, seat->connection);
+    }
+}
+
 bool Room::workOwnsVictory() const
 {
     const auto *work = dynamic_cast<const QSanWorks::WorkScenario *>(scenario);
@@ -2188,6 +2440,16 @@ SkillInstanceRef Room::attachSkillToPlayer(ServerPlayer *player, const QString &
                                           const SkillInstanceRef &parentRef, bool visible)
 {
     return m_skillRuntime->attachSkillToPlayer(player, skillName, parentRef, visible);
+}
+
+void Room::syncAttachedChildren(const QString &parent, const QString &child, bool lordOnly)
+{
+    m_skillRuntime->syncAttachedChildren(parent, child, lordOnly);
+}
+
+void Room::syncSharedLordSkills(const Skill *definition)
+{
+    m_skillRuntime->syncSharedLordSkills(definition);
 }
 
 bool Room::detachAttachedSkill(const SkillInstanceRef &ref)
@@ -2406,8 +2668,8 @@ bool Room::doRequest(ServerPlayer*player, QSanProtocol::CommandType command, con
 
 ServerPlayer *Room::getActualController(ServerPlayer *player) const
 {
-	if (player == nullptr)
-		return nullptr;
+	if (player == nullptr || player->getTag(kControllerNameTag).toString().isEmpty())
+		return player;
 
 	QSet<ServerPlayer *> visited;
 	ServerPlayer *current = player;
@@ -2875,15 +3137,17 @@ void Room::refreshPlayerMarkVisibility(ServerPlayer *owner, const QString &mark,
 {
 	if (!owner) return;
 	const int value = owner->getMark(mark);
-	foreach (ServerPlayer *receiver, getPlayers()) {
-		const bool visible = viewers.isEmpty() || viewers.contains(receiver);
-		// Do not reveal the name of a hidden mark by sending a zero to a
-		// receiver who never knew it. Previously public values must be erased.
-		if (!visible && !isAIMarkVisibleTo(owner, mark, receiver)) continue;
-		JsonArray args;
-		args << owner->objectName() << mark << (visible ? value : 0);
-		doNotify(receiver, S_COMMAND_SET_MARK, args);
-	}
+    const auto players = getPlayers();
+    const auto notify = [&](ServerPlayer *receiver) {
+        const bool visible = viewers.isEmpty() || viewers.contains(receiver);
+        // Never send a hidden mark name to an observer who never knew it.
+        if (!visible && !isAIMarkVisibleTo(owner, mark, receiver)) return;
+        JsonArray args;
+        args << owner->objectName() << mark << (visible ? value : 0);
+        doNotify(receiver, S_COMMAND_SET_MARK, args);
+    };
+    ServerPlayer::forEachNotificationRecipient(players, notify, true);
+    // AI visibility changes even when no protocol packet has a consumer.
 	m_aiDecisions->setMarkVisibility(owner, mark, value, viewers);
 }
 
@@ -3195,22 +3459,17 @@ void Room::throwIfStopRequested() const
 
 void Room::tryPause()
 {
-	//tag["callback"] = true;
-	if (canPause(getOwner()) || isApplicationBackgrounded()){
-		QMutexLocker locker(&m_mutex);
-		// Use a timed wait instead of unconditional wait: if the owner
-		// disconnects while game_paused == true no one will ever call
-		// wakeAll(), which would leave the room thread frozen at 0% CPU.
-		const unsigned long kPauseCheckIntervalMs = 500;
-		while (game_paused || application_backgrounded){
-			bool woken = m_waitCond.wait(locker.mutex(), kPauseCheckIntervalMs);
-			// If we timed out (not woken by wakeAll), re-evaluate canPause:
-			// if the owner has gone offline, canPause() returns false and we
-			// break out of the deadlock automatically.
-			if (!woken && !application_backgrounded && !canPause(getOwner())){
-				game_paused = false;
-				break;
-			}
+	QMutexLocker locker(&m_mutex);
+	// Both flags are protected by m_mutex. Only a pending foreground pause
+	// needs the owner and the live, potentially very large, roster.
+	if (!application_backgrounded && (!game_paused || !canPause(getOwner()))) return;
+	const unsigned long kPauseCheckIntervalMs = 500;
+	while (game_paused || application_backgrounded) {
+		const bool woken = m_waitCond.wait(locker.mutex(), kPauseCheckIntervalMs);
+		// A disconnected owner may never send a resume command.
+		if (!woken && !application_backgrounded && !canPause(getOwner())) {
+			game_paused = false;
+			break;
 		}
 	}
 }
@@ -3262,20 +3521,48 @@ ServerPlayer*Room::findPlayerBySkillName(const QString&skill_name, bool include_
 
 ServerPlayer*Room::findPlayerWithFlag(const QString&flag, bool partial) const
 {
-	foreach (ServerPlayer *player, getAllPlayers()) {
-		if (partial ? player->hasFlagContaining(flag) : player->hasFlag(flag))
-			return player;
-	}
-	return nullptr;
+	return m_roster->findByFlag(flag, current, partial);
+}
+
+bool Room::hasAlivePlayerMark(const QString &mark) const
+{
+    return m_roster->hasAlivePlayerMark(mark);
+}
+
+// gu_record uses all seats in action order, with raw ownership. gu_trigger
+// uses the living roster in seat order and asks about current validity.
+ServerPlayer *Room::firstRawSkillHolder(const QString &skillName) const
+{
+    const auto seats = getAllPlayers(true);
+    QString base;
+    const int id = SkillInstanceUtils::parseName(skillName, base);
+    const auto owners = SkillOwnerIndex::forPlayers(this, seats);
+    const auto it = owners.byName.constFind(base);
+    if (it == owners.byName.cend()) return nullptr;
+    for (const auto &owner : it.value())
+        if (id <= 0 || owner.ids.contains(id)) return seats.at(owner.seat);
+    return nullptr;
+}
+
+ServerPlayer *Room::firstValidSkillHolder(const QString &skillName, bool allInActionOrder) const
+{
+    const auto seats = allInActionOrder ? getAllPlayers(true) : getAlivePlayers();
+    QString base;
+    SkillInstanceUtils::parseName(skillName, base);
+    const auto owners = allInActionOrder ? SkillOwnerIndex::forPlayers(this, seats)
+        : SkillOwnerIndex::forPlayers<SkillOwnerIndex::Roster::AliveSeats>(this, seats);
+    ServerPlayer *first = nullptr;
+    owners.visitOwners(seats, nullptr, base, [&](ServerPlayer *candidate, const QList<int> &, bool) {
+        if (!candidate->hasSkill(skillName)) return false;
+        first = candidate;
+        return true;
+    });
+    return first;
 }
 
 ServerPlayer*Room::findPlayerWithMark(const QString&mark) const
 {
-	foreach (ServerPlayer *player, getAllPlayers()) {
-		if (player->getMark(mark) > 0)
-			return player;
-	}
-	return nullptr;
+    return RoomRoster::firstMarked(getAllPlayers(), mark, RoomRoster::MarkTest::Positive);
 }
 
 ServerPlayer*Room::findPlayerByObjectName(const QString&objectName, bool include_dead) const
@@ -3762,9 +4049,9 @@ void Room::setReadyCommand(ServerPlayer *player, const QVariant &payload)
 
 void Room::signup(ServerPlayer*player, const QString&screen_name, const QString&avatar, bool is_robot)
 {
-	if (m_hybrid50Selected && is_robot && player && player->getState() == "robot") {
+	if ((m_jevPersonaSelected || m_hybrid50Selected) && is_robot && player && player->getState() == "robot") {
 		if (!m_hybrid50)
-			m_hybrid50 = std::make_unique<RoomHybrid50>(this, m_sessionConfig.hybridGameId);
+			m_hybrid50 = std::make_unique<RoomHybrid50>(this, m_sessionConfig.hybridGameId, m_jevPersonaSelected, player_count);
 		m_hybrid50->add(player);
 	}
 	m_playerLifecycle->signup(player, screen_name, avatar, is_robot);
@@ -3821,12 +4108,80 @@ void Room::broadcastSeatRing()
 void Room::swapSeat(ServerPlayer*a, ServerPlayer*b)
 {
 	m_roster->swapSeats(a, b);
+	broadcastSeatPositions();
+}
+
+void Room::broadcastSeatPositions()
+{
 	broadcastSeatRing();
 
 	foreach (ServerPlayer *player, getPlayers()) {
 		broadcastProperty(player, "seat");
 		broadcastProperty(player, "player_seat");
 	}
+}
+
+void Room::askForNonLordSeatOrder(ServerPlayer *player, const QString &reason, const QString &prompt)
+{
+    if (!player || player->getRoom() != this || !player->isAlive()) return;
+    const auto original = getPlayers();
+    ServerPlayer *const lord = getLord();
+    const auto participants = [&]() {
+        QList<ServerPlayer *> result;
+        for (ServerPlayer *p : original)
+            if (p != lord && p->isAlive()) result.append(p);
+        return result;
+    };
+    const auto seats = participants();
+    if (seats.size() < 2) return;
+    const bool sample = mode == QStringLiteral("1000p")
+        && qEnvironmentVariableIntValue("QSAN_OPENING_MOVE_PROFILE") == 1;
+    const auto deck = sample ? getDrawPile() : QList<int>();
+    const auto discards = sample ? getDiscardPile() : QList<int>();
+    const int fixedSeat = lord ? lord->getSeat() : 0;
+    const bool reversed = m_roster->isPlayOrderReversed();
+    const auto order = m_playerDecisions->askForSeatOrder(player, seats, reason, prompt);
+
+    // Validate the entire reply against the still-current roster before
+    // changing any seat. A timeout leaves the old order intact.
+    if (original != getPlayers() || lord != getLord() || reversed != m_roster->isPlayOrderReversed()
+        || participants() != seats || order.size() != seats.size() || qsanToSet(order) != qsanToSet(seats)) {
+        qWarning() << "[SEAT_ORDER_REJECTED]" << reason << seats.size() << order.size();
+        return;
+    }
+    auto arranged = original;
+    int next = 0, changed = 0;
+    for (int i = 0; i < original.size(); ++i) {
+        ServerPlayer *p = original.at(i);
+        if (p == lord || !p->isAlive()) continue;
+        ServerPlayer *replacement = order.at(next++);
+        if (replacement != p) {
+            arranged[i] = replacement;
+            ++changed;
+        }
+    }
+    if (changed) {
+        // One permutation, one rebuilt ring and one publication. Dead seats
+        // and the lord keep their slots, including in reverse play order.
+        replacePlayerOrder(arranged);
+        m_roster->reseatAlive();
+        for (int i = 0; i < arranged.size(); ++i) arranged.at(i)->setPlayerSeat(i + 1);
+        broadcastSeatPositions();
+    }
+    if (sample) {
+        bool ring = getPlayers() == arranged && qsanToSet(arranged).size() == original.size();
+        int live = 0;
+        for (int i = 0; i < arranged.size(); ++i) {
+            const auto *p = arranged.at(i);
+            const int following = (i + (reversed ? arranged.size() - 1 : 1)) % arranged.size();
+            if (p->isAlive()) ++live;
+            ring = ring && p->getPlayerSeat() == i + 1 && p->getNext() == arranged.at(following)
+                && (!p->isAlive() || p->getSeat() == live);
+        }
+        qInfo().noquote() << "OPENING_SEAT_ORDER" << reason << "eligible" << seats.size()
+            << "changed" << changed << "ring" << ring << "lord_fixed" << (!lord || lord->getSeat() == fixedSeat)
+            << "deck" << deck.size() << "piles_unchanged" << (getDrawPile() == deck && getDiscardPile() == discards);
+    }
 }
 
 void Room::adjustSeats()
@@ -3874,7 +4229,10 @@ QString Room::_chooseDefaultGeneral(ServerPlayer*player) const
 
 bool Room::_setPlayerGeneral(ServerPlayer*player, const QString&generalName, bool isFirst)
 {
-	if(Sanguosha->getGeneral(generalName)&&(Config.FreeChoose||player->getSelected().contains(generalName))){
+	const QString companion = CharacterGrowthDefinition::neutral().value(QStringLiteral("id")).toString();
+	const bool allowed = player->getSelected().contains(generalName)
+		|| (Config.FreeChoose && generalName != companion);
+	if (Sanguosha->getGeneral(generalName) && allowed) {
 		if (isFirst){
 			player->setGeneralName(generalName);
 			notifyProperty(player, player, "general", generalName);
@@ -4704,10 +5062,8 @@ ServerPlayer* Room::insertPlayerMidGame(ServerPlayer *before, ServerPlayer *afte
 
 ServerPlayer*Room::getFront(ServerPlayer*a, ServerPlayer*b) const
 {
-	QList<ServerPlayer*> players = getAllPlayers(true);
-	if (players.indexOf(a) < players.indexOf(b))
-		return a;
-	return b;
+    const auto &positions = RoomRoster::actionOrder(getAllPlayers(true));
+    return positions.value(a, -1) < positions.value(b, -1) ? a : b;
 }
 
 void Room::reconnect(ServerPlayer*player, ClientSocket*socket)
@@ -4956,7 +5312,16 @@ void Room::updateCardsChange(const CardsMoveStruct&move)
 	// Converted equipment turns back into its own card once it leaves the equip areas.
 	if(move.from_place==Player::PlaceEquip&&move.to_place!=Player::PlaceEquip){
 		foreach(int cardId, move.card_ids){
-			if (isConvertedEquip(cardId))
+			// The current wearer need not own Huashang. Drop the face before
+			// filtering a receiving hand, even when it has its own #zhizhe.
+			const QString id = QString::number(cardId);
+			const bool huashang = tag.contains("huashangEquip_" + id);
+			if (huashang) {
+				removeTag("huashangEquip_" + id);
+				removeTag("ZhizheFilter_" + id);
+			}
+			// A converted horse can share the original card's class.
+			if (huashang || isConvertedEquip(cardId))
 				broadcastResetCard(getPlayers(), cardId);
 		}
 	}
@@ -5032,7 +5397,8 @@ bool Room::notifyMoveCards(bool isLostPhase, QList<CardsMoveStruct>&moves, bool 
 {
 	const int moveId = isLostPhase ? _m_lastMovementId++ : --_m_lastMovementId;
 	if (players.isEmpty()) players = getPlayers();
-	const auto recipients = m_notifier->resolveRecipients(players);
+	const bool observedOnly = property("to_test").toString() == QLatin1String("headless");
+	const auto recipients = m_notifier->resolveRecipients(players, observedOnly);
 	players.clear();
 	for (ServerPlayer *player : recipients)
 		if (!player->isOffline() || player->recordBuffer) players << player;
@@ -5600,6 +5966,7 @@ void Room::changePlayerGeneral2(ServerPlayer*player, const QString&new_general)
 
 void Room::filterCards(ServerPlayer*player, QList<const Card*> cards, bool refilter)
 {
+	if (cards.isEmpty()) return;
 	QList<const FilterSkill*> filterSkills;
 	foreach(const Skill*skill, player->getSkillList(true, false)){
 		if (skill->inherits("FilterSkill"))
@@ -5608,18 +5975,27 @@ void Room::filterCards(ServerPlayer*player, QList<const Card*> cards, bool refil
 	//setTag("CurrentFilterCardsPlayer", QVariant::fromValue(player));
 	for (int i = 0; i < cards.length(); i++){
 		int cardId = cards[i]->getEffectiveId();
-		if(getCardPlace(cardId) == Player::PlaceSpecial) continue;
+		const Player::Place place = getCardPlace(cardId);
+		if(place == Player::PlaceSpecial) continue;
+		// Only the converted equipment gets this additional filter. Preserve
+		// normal filter ordering for a player who already owns #zhizhe.
+		const FilterSkill *faceFilter = nullptr;
+		auto activeFilters = filterSkills;
+		if (place == Player::PlaceEquip && tag.contains("huashangEquip_" + QString::number(cardId))) {
+			faceFilter = qobject_cast<const FilterSkill *>(Sanguosha->getSkill("#zhizhe"));
+			if (faceFilter && !activeFilters.contains(faceFilter)) activeFilters << faceFilter;
+		}
 		WrappedCard*wrapped = Sanguosha->getWrappedCard(cardId);
 		if(refilter&&wrapped->isModified())
 			broadcastResetCard(getPlayers(), cardId);
 		const Card*card = nullptr;
-		foreach(const FilterSkill*skill, filterSkills){
+		foreach(const FilterSkill*skill, activeFilters){
 			bool matches = false;
 			if (thread) {
 				if (!thread->invokeStructuralCallback([&] { matches = skill->viewFilter(cards[i]); },
                     skill, QStringLiteral("filter-viewFilter"), player)) break;
 			} else matches = skill->viewFilter(cards[i]);
-			if (matches&&player->hasSkill(skill->objectName())){
+			if (matches && (skill == faceFilter || player->hasSkill(skill->objectName()))){
 				if(card) const_cast<Card *>(card)->deleteLater();
 				card = nullptr;
 				if (thread) {
@@ -5695,9 +6071,33 @@ void Room::setTag(const QString&key, const QVariant&value)
 	}
 	const bool changed = !tag.contains(key) || tag.value(key) != value;
 	tag.insert(key, value);
+	finishTagSet(key, changed);
+}
+
+void Room::finishTagSet(const QString &key, bool changed)
+{
 	if (changed && roomRuntime())
 		roomRuntime()->advanceStateRevision(RoomRuntime::PlayerPropertyChanged);
 	if (scenario && !(thread && thread->isMandatoryCleanup())) scenario->onTagSet(this, key);
+}
+
+void Room::setTagFlag(const QString &key, QVariantMap snapshot, const QString &field, std::optional<bool> flag)
+{
+	// Adding or removing a boolean cannot change the card leases held by
+	// any other field. A non-boolean replacement still needs full validation.
+	const auto entry = snapshot.constFind(field);
+	const bool present = entry != snapshot.cend();
+	const bool scalar = !present || entry->userType() == QMetaType::Bool;
+	const bool changed = !scalar || present != flag.has_value()
+		|| (present && flag && entry->toBool() != *flag);
+	auto *stored = scalar ? editTagSnapshot(key, snapshot) : nullptr;
+	auto &fields = stored ? *stored : snapshot;
+	if (changed) {
+		if (flag) fields.insert(field, *flag);
+		else fields.remove(field);
+	}
+	if (stored) finishTagSet(key, changed);
+	else setTag(key, fields);
 }
 
 QVariant Room::getTag(const QString&key) const
@@ -6382,6 +6782,10 @@ bool Room::makeCheat(ServerPlayer*player)
 	CheatRequestPayload arg;
 	if (!CheatRequestPayload::parse(player->m_cheatArgs, &arg)) return false;
 	player->m_cheatArgs = QVariant();
+	{
+		QMutexLocker lock(&m_personalStyleMutex);
+		m_personalStyleMatchId.clear();
+	}
 
 	if (arg.action == QLatin1String("kill")) {
 		makeKilling(arg.sourcePlayer, arg.targetPlayer);
@@ -7484,17 +7888,21 @@ void Room::networkDelayTestCommand(ServerPlayer*player, const QVariant &arg)
 
 void Room::sortByActionOrder(QList<ServerPlayer*>&players)
 {
-	if (players.size()>1){
-		QList<ServerPlayer*> newplayers;
-		foreach(ServerPlayer*p, getAllPlayers(true)){
-			while (players.contains(p)){
-				players.removeOne(p);
-				newplayers << p;
-			}
-		}
-		players = newplayers;
-	}
-	//std::sort(players.begin(), players.end(), ServerPlayer::CompareByActionOrder);
+    if (players.size() <= 1) return;
+    const auto seats = getAllPlayers(true);
+    const auto &positions = RoomRoster::actionOrder(seats);
+    // Keep all occurrences of a selected seat. Unknown seats never appeared
+    // in the original roster walk, even when the input contained duplicates.
+    QVarLengthArray<qsizetype, 32> counts(seats.size());
+    std::fill(counts.begin(), counts.end(), qsizetype(0));
+    for (ServerPlayer *player : std::as_const(players)) {
+        const qsizetype position = positions.value(player, -1);
+        if (position >= 0) ++counts[position];
+    }
+    players.clear();
+    for (qsizetype i = 0; i < seats.size(); ++i)
+        for (qsizetype j = 0; j < counts.at(i); ++j)
+            players.append(seats.at(i));
 }
 
 int Room::getBossModeExpMult(int level) const

@@ -27,17 +27,20 @@ PlayerUIState PlayerUIStateBuilder::build(const ServerPlayer &player, const Room
     }
     state.maxCardsSkills.removeDuplicates();
 
-    const QList<ServerPlayer *> siblings = room.getOtherPlayers(const_cast<ServerPlayer *>(&player));
-    if (!siblings.isEmpty()) {
+    // Only the first other seat is used. Removing this player from a shared
+    // list would copy the entire roster once per player in every refresh.
+    const auto living = room.getAllPlayers();
+    const ServerPlayer *other = living.value(living.value(0) == &player ? 1 : 0);
+    if (other) {
         foreach (const Skill *skill, player.getSkills(true, false)) {
             const DistanceSkill *dist_skill = qobject_cast<const DistanceSkill *>(skill);
             if (!dist_skill) continue;
-            int off_val = Sanguosha->contributionOfDistanceSkill(dist_skill, &player, siblings.first());
+            int off_val = Sanguosha->contributionOfDistanceSkill(dist_skill, &player, other);
             if (off_val < 0) {
                 state.offensiveDistance += off_val;
                 state.offensiveSkills << dist_skill->objectName();
             }
-            int def_val = Sanguosha->contributionOfDistanceSkill(dist_skill, siblings.first(), &player);
+            int def_val = Sanguosha->contributionOfDistanceSkill(dist_skill, other, &player);
             if (def_val > 0) {
                 state.defensiveDistance += def_val;
                 state.defensiveSkills << dist_skill->objectName();
@@ -70,9 +73,9 @@ void PlayerUIStateBuilder::buildSkillDescriptions(PlayerUIState &state,
 
     QMap<QString, QStringList> counters;
     for (const SkillInstance &instance : player.getSkillInstances()) {
-        if (Config.EnableHegemony && instance.source == SourceHelper) continue;
+        if (!instance.visible || (Config.EnableHegemony && instance.source == SourceHelper)) continue;
         const Skill *skill = Sanguosha->getSkill(instance.skillName);
-        if (!skill || !instance.visible || !skill->isVisible()) continue;
+        if (!skill || !skill->isVisible()) continue;
         const QString key = SkillInstanceUtils::formatName(instance.skillName, instance.instanceID);
         // The public validity cache follows the same visibility rule as instance sync.
         if (instance.source != SourceHelper)

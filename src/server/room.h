@@ -19,6 +19,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <QPointer>
 #include <QSharedPointer>
 
@@ -150,8 +151,10 @@ public:
     }
     quint64 getGameSeed() const { return m_sessionConfig.seed; }
     bool isTakeoverSession() const { return m_sessionConfig.takeover; }
+    bool isAuthorStandalone() const { return m_sessionConfig.authorStandalone; }
     bool isTakeoverReady() const;
     bool isWorkSession() const { return !m_sessionConfig.workLaunch.isNull(); }
+    bool expeditionTacticsEnabled() const { return isWorkSession() && m_sessionConfig.expeditionTactics; }
     QString workError() const { return m_workError; }
     bool workOwnsVictory() const;
     void evaluateWorkObjectives();
@@ -200,7 +203,7 @@ public:
     QVariantMap historyCause(const CardMoveReason &reason) const;
     void recordAppliedDamage(const DamageStruct &damage, int absorbed, int hpLoss);
     void recordDamageComponent(const DamageStruct &damage, const QString &component, int amount);
-    void applyDamageHp(ServerPlayer *player, const DamageStruct &damage, int absorbed, int hpLoss);
+    int applyDamageHp(ServerPlayer *player, const DamageStruct &damage, int absorbed, int hpLoss);
     void setRestoringTakeoverSnapshot(bool restoring) { m_takeoverRestoring = restoring; }
     TakeoverScenario *takeoverScenario() const;
     bool isFull() const;
@@ -246,6 +249,8 @@ public:
     void throwIfStopRequested() const;
     int getLack() const;
     QString getMode() const;
+    QVariantMap personalStyleBinding(ServerPlayer *player) const;
+    bool personalStyleBindingIsLocal(ServerPlayer *player) const;
     const Scenario*getScenario() const;
     RoomThread*getThread() const;
     ServerPlayer*getCurrent() const;
@@ -322,6 +327,8 @@ public:
     SkillInstanceRef attachSkillToPlayer(ServerPlayer *player, const QString &skillName, const SkillInstanceRef &parentRef);
     SkillInstanceRef attachSkillToPlayer(ServerPlayer *player, const QString &skillName, const SkillInstanceRef &parentRef, bool visible);
     bool detachAttachedSkill(const SkillInstanceRef &ref);
+    void syncAttachedChildren(const QString &parent, const QString &child, bool lordOnly);
+    void syncSharedLordSkills(const Skill *definition);
     // Lets a player answer a named "@@skill" request with a ViewAsSkillV2 it does
     // not own (e.g. Jilve's Zhiheng). A visible instance attached under the
     // granting skill's instance exists only for the scope's lifetime.
@@ -707,6 +714,9 @@ public:
     // skills that would otherwise wrap every player in Lua on each event.
     ServerPlayer*findPlayerWithFlag(const QString&flag, bool partial = false) const;
     ServerPlayer*findPlayerWithMark(const QString&mark) const;
+    bool hasAlivePlayerMark(const QString &mark) const;
+    ServerPlayer *firstRawSkillHolder(const QString &skillName) const;
+    ServerPlayer *firstValidSkillHolder(const QString &skillName, bool allInActionOrder = false) const;
     ServerPlayer*findPlayerByObjectName(const QString&objectName, bool include_dead = false) const;
     void installEquip(ServerPlayer*player, const QString&equip_name);
     void resetAI(ServerPlayer*player);
@@ -717,6 +727,7 @@ public:
     void changeHero(ServerPlayer*player, const QString&new_general, bool full_state, bool invoke_start = true,
         bool isSecondaryHero = false, bool sendLog = true, int start_hp = 0);
     void swapSeat(ServerPlayer*a, ServerPlayer*b);
+    void askForNonLordSeatOrder(ServerPlayer *player, const QString &reason, const QString &prompt);
     lua_State*getLuaState() const;
     bool hasLuaRuntime() const;
     void setFixedDistance(Player*from, const Player*to, int distance);
@@ -751,6 +762,7 @@ public:
     const ProhibitPindianSkill*isPindianProhibited(const Player*from, const Player*to) const;
 
     void setTag(const QString&key, const QVariant&value);
+    void setTagFlag(const QString &key, QVariantMap snapshot, const QString &field, std::optional<bool> flag);
     QVariant getTag(const QString&key) const;
     QVariantMap getAllTags() const { return tag; }
     void removeTag(const QString&key);
@@ -1045,6 +1057,38 @@ protected:
     int _m_Id;
 
 private:
+    struct PersonalStyleSeat {
+        QVariantMap binding;
+        quint64 connection = 0;
+        bool started = false;
+        int slashDamage = 0;
+        int jinkSuccess = 0;
+        int peachRescue = 0;
+    };
+    struct PersonalStyleUse {
+        ServerPlayer *payer = nullptr;
+        const Card *card = nullptr;
+        QList<ServerPlayer *> selectedTargets;
+        bool counted = false;
+    };
+    void setPersonalStyleBinding(ServerPlayer *player, const QVariantMap &binding);
+    void restorePersonalStyleBinding(ServerPlayer *player, const QVariantMap &binding);
+    void startPersonalStyleCapture(ServerPlayer *player);
+    bool ownsPersonalStyleDecision(ServerPlayer *player) const;
+    bool isOwnedPersonalStyleHandCard(ServerPlayer *player, const Card *card) const;
+    void recordPersonalStyleSlash(const DamageStruct &damage);
+    void recordPersonalStyleJink(ServerPlayer *player);
+    void recordPersonalStylePeach(const RecoverStruct &recover, ServerPlayer *recipient,
+                                  int hpBefore, int hpAfter);
+    void notifyGameOverWithPersonalStyle(const QVariantMap &publicResult, bool completedNormally);
+    // Shared by native signup/reconnect and the gameplay worker.
+    mutable QMutex m_personalStyleMutex;
+    QHash<QString, PersonalStyleSeat> m_personalStyleSeats;
+    QString m_personalStyleMatchId;
+    PersonalStyleUse *m_personalStyleSlash = nullptr;
+    ServerPlayer *m_personalStyleSlashTarget = nullptr;
+    PersonalStyleUse *m_personalStylePeach = nullptr;
+
     quint64 updateEquipAreaOccupier(ServerPlayer *areaOwner, ServerPlayer *occupier, bool renew,
                                     const QString &reason = QString());
     void releaseEquipAreasForPlayer(const ServerPlayer *player);
@@ -1074,6 +1118,7 @@ private:
     void removePlayerFromRoster(ServerPlayer *player);
     void replacePlayerOrder(const QList<ServerPlayer *> &players);
     void broadcastSeatRing();
+    void broadcastSeatPositions();
     void processScheduledExtraTurns();
 
     void notifySkillInstanceSnapshot(ServerPlayer *receiver);
@@ -1194,6 +1239,7 @@ private:
     QHash<QString, std::shared_ptr<ExternalAgentEndpoint>> m_externalAgents;
     std::unique_ptr<RoomHybrid50> m_hybrid50;
     bool m_hybrid50Selected = false;
+    bool m_jevPersonaSelected = false;
     bool m_noClock = false;
     std::unique_ptr<ExtraTurnScheduler> m_extraTurns;
     std::unique_ptr<RoomNotifier> m_notifier;
@@ -1257,6 +1303,20 @@ private:
     QElapsedTimer _m_timeSinceLastSurrenderRequest; // Timer used to ensure that surrender polls are not initiated too frequently
     bool _m_isFirstSurrenderRequest; // We allow the first surrender poll to go through regardless of the timer.
 
+    // A nested notification may have replaced this tag since it was read.
+    // Only edit the original value in place. Other readers retain their Qt
+    // snapshots. Never hold the returned pointer across an event or hook.
+    template<typename T>
+    T *editTagSnapshot(const QString &key, T &snapshot)
+    {
+        auto it = tag.find(key);
+        if (it == tag.end() || it->userType() != qMetaTypeId<T>()) return nullptr;
+        auto *value = static_cast<T *>(it->data());
+        if (value->size() != snapshot.size() || !value->isSharedWith(snapshot)) return nullptr;
+        snapshot = T();
+        return value;
+    }
+    void finishTagSet(const QString &key, bool changed);
     QVariantMap tag;
     // Presentation-only lifecycle, owned by the room execution thread.
     class ResolutionScope

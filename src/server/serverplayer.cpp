@@ -28,10 +28,15 @@
 #include <QScopeGuard>
 #include <QMetaMethod>
 #include <QThread>
+#include <algorithm>
+#include <atomic>
 
 using namespace QSanProtocol;
 
 namespace {
+
+thread_local const Room *reconnectWireRoom = nullptr;
+std::atomic<quint64> notificationGeneration{1};
 
 void updateHegemonyRole(ServerPlayer *player)
 {
@@ -262,6 +267,130 @@ void ServerPlayer::refreshUIState(bool force)
     room->notifyPlayerUIState(this, state);
 }
 
+bool ServerPlayer::hasNotificationConsumer() const
+{
+    static const QMetaMethod readySignal = QMetaMethod::fromSignal(&ServerPlayer::message_ready);
+    return recordBuffer || isSignalConnected(readySignal);
+}
+
+void ServerPlayer::connectNotify(const QMetaMethod &signal)
+{
+    // Qt may call this from another thread under an internal lock. Publish
+    // only the invalidation here, never inspect the room or its connections.
+    if (signal == QMetaMethod::fromSignal(&ServerPlayer::message_ready))
+        notificationGeneration.fetch_add(1, std::memory_order_release);
+    Player::connectNotify(signal);
+}
+
+namespace {
+
+struct NotificationRoster {
+    QList<ServerPlayer *> roster;
+    QList<qsizetype> indices;
+    quint64 connections = 0;
+    quint64 control = 0;
+    bool hasControllers = false;
+};
+
+NotificationRoster &notificationRoster(const QList<ServerPlayer *> &seats)
+{
+    // Regular broadcasts use room order, UI and hand-limit updates use turn order.
+    static thread_local NotificationRoster entries[2];
+    static thread_local int recent = 0;
+    for (int slot = 0; slot < 2; ++slot) {
+        auto &entry = entries[slot];
+        if (entry.roster.isSharedWith(seats) && entry.roster.size() == seats.size()) {
+            recent = slot;
+            return entry;
+        }
+    }
+    recent = 1 - recent;
+    auto &entry = entries[recent];
+    entry.roster = seats;
+    entry.connections = entry.control = 0;
+    return entry;
+}
+
+// Only a new connection or recording can add a receiver. A disconnected seat
+// may remain a candidate, so always check membership immediately before use.
+QList<qsizetype> notificationCandidates(const QList<ServerPlayer *> &seats, quint64 generation)
+{
+    auto &entry = notificationRoster(seats);
+    if (entry.connections == generation) return entry.indices;
+    entry.indices.clear();
+    for (qsizetype i = 0; i < seats.size(); ++i)
+        if (seats.at(i) && seats.at(i)->hasNotificationConsumer()) entry.indices.append(i);
+    entry.connections = generation;
+    return entry.indices;
+}
+
+} // namespace
+
+bool ServerPlayer::hasControllerLink() const
+{
+    return !getTag(QStringLiteral("Controller_Name")).toString().isEmpty();
+}
+
+bool ServerPlayer::hasControllerLinks(const QList<ServerPlayer *> &seats)
+{
+    const auto generation = Player::controllerTagGeneration();
+    if (!generation || seats.isEmpty()) return false;
+    if (seats.size() == 1) return seats.first() && seats.first()->hasControllerLink();
+    auto &entry = notificationRoster(seats);
+    if (entry.control != generation) {
+        entry.hasControllers = std::any_of(seats.cbegin(), seats.cend(), [](const ServerPlayer *seat) {
+            return seat && seat->hasControllerLink();
+        });
+        entry.control = generation;
+    }
+    return entry.hasControllers;
+}
+
+bool ServerPlayer::anyNotificationConsumer(const QList<ServerPlayer *> &seats)
+{
+    if (seats.isEmpty()) return false;
+    if (seats.size() == 1) return seats.first() && seats.first()->hasNotificationConsumer();
+    const quint64 generation = notificationGeneration.load(std::memory_order_acquire);
+    const auto candidates = notificationCandidates(seats, generation);
+    for (qsizetype i : candidates)
+        if (seats.at(i)->hasNotificationConsumer()) return true;
+    return false;
+}
+
+void ServerPlayer::forEachNotificationRecipient(const QList<ServerPlayer *> &seats,
+                                               const std::function<void(ServerPlayer *)> &send,
+                                               bool resolveControllers)
+{
+    const auto control = resolveControllers ? Player::controllerTagGeneration() : 0;
+    if (resolveControllers && hasControllerLinks(seats)) {
+        for (ServerPlayer *seat : seats)
+            if (seat) send(seat);
+        return;
+    }
+    if (seats.size() <= 1) {
+        if (anyNotificationConsumer(seats)) send(seats.first());
+        return;
+    }
+    const quint64 generation = notificationGeneration.load(std::memory_order_acquire);
+    const auto candidates = notificationCandidates(seats, generation);
+    qsizetype next = 0;
+    for (qsizetype i = 0; i < seats.size(); ++i) {
+        if (resolveControllers && control != Player::controllerTagGeneration()) {
+            for (; i < seats.size(); ++i)
+                if (seats.at(i)) send(seats.at(i));
+            return;
+        }
+        // Sending can synchronously attach a recorder or another connection.
+        // Resume in original seat order, including any newly observed seats.
+        if (generation == notificationGeneration.load(std::memory_order_acquire)) {
+            if (next == candidates.size()) break;
+            i = candidates.at(next++);
+        }
+        ServerPlayer *seat = seats.at(i);
+        if (seat && seat->hasNotificationConsumer()) send(seat);
+    }
+}
+
 bool ServerPlayer::handMaxObserved(Room *room)
 {
     // Native headless games have no frontend to consume this pre-trigger
@@ -270,14 +399,7 @@ bool ServerPlayer::handMaxObserved(Room *room)
     // entry: network rooms must retain their cached reconnect projection.
     if (room->property("to_test").toString() != QLatin1String("headless"))
         return true;
-    static const QMetaMethod readySignal = QMetaMethod::fromSignal(&ServerPlayer::message_ready);
-    for (const ServerPlayer *receiver : room->getAllPlayers(true)) {
-        // Match sendProtocolMessage's existing notification-consumer gate;
-        // a replay recorder or test/wire signal observer still needs it.
-        if (receiver->recordBuffer || receiver->isSignalConnected(readySignal))
-            return true;
-    }
-    return false;
+    return anyNotificationConsumer(room->getAllPlayers(true));
 }
 
 void ServerPlayer::broadcastHandMax()
@@ -588,10 +710,19 @@ int ServerPlayer::aliveCount(bool includeRemoved) const
 {
     if (includeRemoved)
         return room->alivePlayerCount();
-    int count = 0;
-    foreach (ServerPlayer *p, room->getAlivePlayers()) {
-        if (!p->isRemoved())
-            ++count;
+    // distanceTo asks once per candidate target. The roster also changes
+    // outside death/revival, and removal can change without a roster edit.
+    static thread_local QList<ServerPlayer *> roster;
+    static thread_local quint64 generation = 0;
+    static thread_local int count = 0;
+    const auto alive = room->getAlivePlayers();
+    const quint64 life = Player::lifeGeneration();
+    if (generation != life || !roster.isSharedWith(alive) || roster.size() != alive.size()) {
+        roster = alive;
+        generation = life;
+        count = 0;
+        for (const ServerPlayer *player : alive)
+            if (!player->isRemoved()) ++count;
     }
     return count;
 }
@@ -687,6 +818,7 @@ void ServerPlayer::startRecord()
 	recordBuffer = new RecordBuffer(
 		Sanguosha ? Sanguosha->getVersion() : QStringLiteral("unknown"),
 		Sanguosha ? Sanguosha->getMODName() : QStringLiteral("unknown"));
+    notificationGeneration.fetch_add(1, std::memory_order_release);
 }
 
 bool ServerPlayer::saveRecord(const QString &filename)
@@ -749,18 +881,36 @@ void ServerPlayer::sendMessage(const QByteArray &message)
 	}
 }
 
-quint64 ServerPlayer::sendProtocolMessage(ProtocolMessage message,
-	const std::function<void(quint64)> &onNumbered)
+quint64 ServerPlayer::protocolConnectionGeneration() const
 {
+    QMutexLocker outboundLocker(&m_outboundMutex);
+    return m_connectionGeneration;
+}
+
+QScopedValueRollback<const Room *> ServerPlayer::reconnectWireScope() const
+{
+    return QScopedValueRollback<const Room *>(reconnectWireRoom, room);
+}
+
+quint64 ServerPlayer::sendProtocolMessage(ProtocolMessage message,
+	const std::function<void(quint64)> &onNumbered, quint64 personalStyleConnection)
+{
+    const bool reconnectNotification = reconnectWireRoom != nullptr
+        && reconnectWireRoom == room && message.type == ProtocolMessageType::Notification;
+    QScopedValueRollback<const Room *> nestedSends(reconnectWireRoom, nullptr);
 	// Numbering, encoding and queueing happen together: a frame numbered here
 	// must also be queued here, or a send from another thread could overtake it.
 	QMutexLocker outboundLocker(&m_outboundMutex);
+    if (personalStyleConnection && personalStyleConnection != m_connectionGeneration) {
+        QVariantMap publicPayload = message.payload.toMap();
+        publicPayload.remove(QStringLiteral("personal_style"));
+        message.payload = publicPayload;
+    }
 	// Bots without a wire observer or replay recorder consume no notifications.
 	// Keep requests, numbering callbacks and replay-only recipients on the full
 	// path; controller forwarding has already happened in RoomNotifier.
-	static const QMetaMethod readySignal = QMetaMethod::fromSignal(&ServerPlayer::message_ready);
 	if (message.type == ProtocolMessageType::Notification && !onNumbered
-		&& !recordBuffer && !isSignalConnected(readySignal))
+		&& !hasNotificationConsumer())
 		return 0;
 	if (message.messageId == 0)
 		message.messageId = m_protocolMessageIds.next();
@@ -794,13 +944,23 @@ quint64 ServerPlayer::sendProtocolMessage(ProtocolMessage message,
 		return 0;
 	}
 
-	if (recordBuffer && ProtocolPayloadRegistry::isReplayEligible(canonical, false)
-		&& !recordBuffer->recordMessage(canonical, &error)) {
-		qWarning().noquote() << reportHeader() << "Replay recording failed: command"
-			<< message.command << ":" << error;
-		disconnectSocketFromOwnerThread();
-		return 0;
-	}
+    if (recordBuffer && !reconnectNotification
+        && ProtocolPayloadRegistry::isReplayEligible(canonical, false)) {
+        ProtocolMessage replayMessage = canonical;
+        if (personalStyleConnection) {
+            QVariantMap publicPayload = replayMessage.payload.toMap();
+            publicPayload.remove(QStringLiteral("personal_style"));
+            replayMessage.payload = publicPayload;
+        }
+
+        replayMessage.messageId = 0;
+        if (!recordBuffer->recordMessage(replayMessage, &error)) {
+            qWarning().noquote() << reportHeader() << "Replay recording failed: command"
+                                 << message.command << ":" << error;
+            disconnectSocketFromOwnerThread();
+            return 0;
+        }
+    }
 	// Still inside the outbound lock: the id is published before the frame can
 	// reach the socket, so a reply can never overtake the state that accepts it.
 	if (onNumbered)
@@ -992,10 +1152,13 @@ QList<int> ServerPlayer::getHandPile() const
 		int id = getTag("TaoxiId").toInt(&ok);
 		if (ok) handpile << id;
 	}
-	foreach (ServerPlayer *p, room->getAlivePlayers()) {
-		if (p!=this&&getMark("&bshaoshi+#"+p->objectName())>0)
-			handpile << p->handCards();
-	}
+    const QString prefix = QStringLiteral("&bshaoshi+#");
+    if (hasMarkWithPrefix(prefix)) {
+        const auto alive = room->getAlivePlayers();
+        for (ServerPlayer *p : alive)
+            if (p != this && getMark(prefix + p->objectName()) > 0)
+                handpile << p->handCards();
+    }
 	return handpile;
 }
 

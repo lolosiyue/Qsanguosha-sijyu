@@ -288,11 +288,12 @@ struct SkillChangeStruct {
 | 方法 | 返回值 | 說明 |
 |------|--------|------|
 | `recordEvent(event, room, target, data)` | `bool` | 自管記錄：每個 V2 定義、每個事件只呼叫一次（不逐 owner 實例）；回傳 true 即由技能自行完成記錄，框架跳過逐實例 `record()` |
+| `recordsAtOwnerSeat()` | `bool` | 原生技能僅在 `record()` 對 `ctx.owner != target` 一律直接返回時，才可在建構函式設定 `m_recordAtOwnerSeat = true`。逐實例計步維持原規則，`recordEvent()` 及觸發候選仍照常執行。 |
 | `usesEventPriority()` | `bool` | true 時本技能改在 legacy 迴圈按 `getPriority()` 分組、插回原 legacy 位置執行；`isEquipSkill()` 自動視同 true |
 | `getPriority(event)` | `int` | 觸發優先序（`TriggerSkill` 預設 2）；V2 全體先於 legacy 執行、內部按此排序，遷移一個技能即改變事件內相對順序 |
 | `acceptsRemovalEvent(event, data)` | `bool` | opt-in：接受（已驗證的）實例移除事件，不用於 revive 已退役實例 |
 | `collectTriggerContexts(event, room, player, data, contexts)` | `bool` | opt-in：自訂觸發來源收集（供應精確來源／決策者）；false 走一般 owner 索引 |
-| `triggerOrderPlayer(room, ctx)` | `ServerPlayer *` | 自訂 askForTriggerOrder 的決策者（預設 `ctx.owner`） |
+| `triggerOrderPlayer(room, ctx)` | `ServerPlayer *` | 唯讀查詢 `askForTriggerOrder` 的決策者（預設 `ctx.owner`）。同一次選人按候選各查一次，回答後再核對。 |
 
 ### 觸發流程
 
@@ -445,6 +446,43 @@ ctx = ctx_data.value<SkillContext>();  // 取回修改後的 ctx
 | `on_effect_target` | `LuaFunction` | `effectTarget()` | 對單一目標執行效果 |
 | `on_turn_broken` | `LuaFunction` | 回合被打斷 | - |
 | `check_custom_usage` | `LuaFunction` | `checkCustomUsage()` | 自定義次數限制 |
+
+### 候選的原生前置條件
+
+`CreateTriggerSkillV2` 與 `CreateEquipSkillV2` 可宣告 `triggerable_filter`。只有在條件不符時，原本的 `can_trigger` 會直接返回空候選且沒有副作用，才可宣告該條件。引擎每次掃描都按當下的房間、持有與事件資料檢查。
+
+- `triggerable_filter.events` 指定可產生候選的事件清單。`{}` 適用於只負責記錄的技能。外層 `events` 註冊的事件仍會派發 `on_record`。
+- `mark_names` 僅在 `MarkChange`、`MarkChanged` 以當下的 `MarkStruct.name` 精確比對清單。若事件資料型別不符，交由 Lua 判斷。其他事件不受影響。
+- `package` 指定必須啟用的套件。`any_owned` 指定房內必須至少有一席持有的技能。有效性、展示及精確實例由既有流程驗證。
+- `target_owned = true` 適用於先要求通知席持有技能本身的回呼。按當下名稱查詢實例。隱藏、失效、可觸發與否仍由原回呼判斷。允許其他持有者代為觸發的技能不可使用。
+- `before_except_skill` 只在 `BeforeCardsMove` 比對當前移牌原因的 `m_skillName`。完全相符時略過候選查詢。較早的攔截器改變原因後會重新判斷。
+- `before_move_from` 只在 `BeforeCardsMove` 要求至少一張牌原本位於指定區域。查詢時讀目前的移牌資料，先前技能改動的來源區域仍有效。
+- `move_active_target = true` 僅在 `CardsMoveOneTime` 檢查，通知席處於 `NotActive` 時略過候選查詢。
+- `move_target_marks` 僅在 `CardsMoveOneTime` 要求通知席至少一個指定標記大於零。每次檢查均讀當前數值，未指定通知席時交回原回呼。
+- `move_source = true` 在 `CardsMoveOneTime` 要求存在來源角色。從牌堆直接摸牌通常沒有來源角色。
+- `move_endpoint_or_discard = true` 保留所有進入棄牌堆的通知。其他移牌沿用 `move_endpoint` 的來源或接收者比對。
+- `partial_flag_after = {flag = "_InTempMoving", room_tag = "syext_globals_ensured"}` 只在指定房間標籤為真後，才用 `findPlayerWithFlag(flag, true)` 檢查有沒有含該片段的旗標。初始化尚未完成或標籤被移除時仍進入回呼。
+- `any_flag` 指定 `room:getAllPlayers()` 至少有一席持有的完整旗標名稱。每次掃描均讀取當下旗標。
+- `move_from`、`move_to`、`move_from_pile` 只用於 `CardsMoveOneTime`。同時填寫時，符合任一移牌條件即可繼續。資料型別無法原生讀取時，交由 Lua 判斷。
+- `move_endpoint = true` 要求移牌通知席的 objectName 與來源或接收者相符。僅檢查 CardsMoveOneTime，沒有通知席或資料型別不符時保留回呼。可與位置條件併用。
+- `move_card_property` 只用於 `CardsMoveOneTime`，可與上述位置條件併用。另須至少一張移動中的牌經 `sgs.Sanguosha:getCard(id):property(屬性名):toBool()` 判定為真。引擎逐次讀取當前牌號與屬性，遇到未知牌號交由 Lua 判斷。
+
+一般 Lua V2 觸發技與裝備技可用 `record_filter` 宣告 `on_record` 執行的必要條件。條件須同時成立。只有原回呼在條件不符時沒有副作用，才可略過該回呼。引擎仍按原座次計入持有實例的派發步數。
+
+- `package` 在記錄階段檢查當前套件是否啟用。
+- `move_room_tag` 指定 `CardsMoveOneTime` 記錄必須先存在的房間標籤。只有取不到有效值才排除，空清單與布林假值仍由原回呼處理。其他事件照常執行。
+- `before_recipient = true` 僅在 `BeforeCardsMove` 要求通知席與收牌者同名。`move_skill` 僅在 `CardsMoveOneTime` 比對當下的 `m_skillName`。兩者僅在移牌資料型別正確時篩選。
+- `after_room_tag` 填寫初始化標籤。只有標籤為真時才套用事件、套件和移牌條件，保留首次及標籤清除後的初始化。限原記錄在其他條件不符且初始化完成時能直接返回的情況。
+- `unless_skill_tag_prefix` 適用於只負責初始化的 `record_once` 記錄。將前綴與技能目前的名稱拼成房間布林標籤，標籤為真時略過該記錄。
+- `unless_room_tag` 適用於只負責補掛實例的 `record_once` 記錄。房間初始化完成標籤為真時可略過。標籤移除後恢復執行。
+- `owner_target_after` 填寫房間完成初始化的布林標籤名稱。標籤為真時，只保留持有者與通知席同名的實例記錄。沒有通知席時保留所有記錄。適用於先補掛全場技能、再核對通知席的 `on_record`。
+- `events` 限定記錄的事件，例如 `record_filter = {events = {sgs.GameStart}}`，其他事件仍可進入 `can_trigger`。
+- `move_source = true` 要求移牌有來源玩家。`move_from` 要求至少一張牌來自指定區域，`move_to` 要求目的區域相符。這三項只檢查 `CardsMoveOneTime`，同時指定時須全部符合。一般 V2 記錄與 `CreateRuleSkillV2` 的全域記錄均可使用。資料型別不符時保留回呼。
+- `move_endpoint = true` 僅在 `CardsMoveOneTime` 比對當前通知對象與來源或接收者的 `objectName()`。沒有通知對象或事件資料型別不符時，保留原回呼。
+
+`CreateRuleSkillV2` 的 `record_filter.move_any_mark` 只限制 `CardsMoveOneTime` 的規則記錄。當 `getAlivePlayers()` 無人持有該正值標記時略過記錄。有標記時保留逐席記錄次數。適用於確認無人持有該標記就不會產生任何效果的規則。
+
+即使這些條件成立，技能仍需經過原本的 `can_trigger`、裝備來源與候選驗證。會在回呼內補掛技能、寫入狀態或轉交其他技能候選的分支，須保留其回呼入口。
 
 
 ### Lua 工廠函數

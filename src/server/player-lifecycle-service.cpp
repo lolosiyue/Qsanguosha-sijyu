@@ -958,7 +958,10 @@ void PlayerLifecycleService::reconnect(ServerPlayer *player, ClientSocket *socke
         player->setSocket(socket);
     if (auto *lab = m_room.restrictedRewind()) { lab->connected(player); return; }
     player->setState("online");
-    marshal(player);
+    {
+        const auto wireScope = player->reconnectWireScope();
+        marshal(player);
+    }
     m_room.broadcastProperty(player, "state");
 }
 
