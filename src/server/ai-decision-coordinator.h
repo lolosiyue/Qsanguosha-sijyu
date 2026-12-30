@@ -10,6 +10,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 class Room;
 class DistanceSkill;
@@ -23,7 +24,30 @@ public:
     AiDecisionCoordinator(Room &room, SkillRuntimeCoordinator &skillRuntime);
 
     AIWorldView buildWorldView(ServerPlayer *viewer, bool compactPolicy = false,
-                               bool eventOnly = false) const;
+                               bool eventOnly = false, bool deferPrototypeRules = false,
+                               bool deferOwnerSeatRules = false, bool deferEventPlayerFields = false,
+                               bool deferViewerDistances = false) const;
+    std::optional<int> resolveWorldDistance(const AIWorldView &world, const QString &from,
+                                             const QString &to) const;
+    // Deferred reads resolve exactly one field. Avoid constructing the full
+    // seat (identity, equipment, skills and state) for a single scalar lookup.
+    struct EventFieldValue {
+        int statistic = 0;
+        bool canSlashWithoutCrossbow = false;
+        QList<AICardView> cards;
+        QList<AICardPileView> piles;
+        decltype(AIPlayerView::canDiscard) canDiscard;
+    };
+    bool resolveEventPlayerField(const AIWorldView &world, const AIPlayerView &seat,
+                                 AIEventPlayerField field, EventFieldValue &detail) const;
+    QJsonObject resolvePrototypeRules(const QString &playerName, const QString &viewerName,
+                                      quint64 revision, const QString &prototypeClass = {}) const;
+    QJsonValue resolveOwnCardSeatRule(const AIWorldView &world, const AICardView &issued,
+                                    const QString &targetName, bool residue) const;
+    bool resolveOwnPlayRules(const AIWorldView &world, const AICardView &issued, AICardView &result) const;
+    static bool defersChoiceCardEvaluations(const AIRequest &request);
+    bool resolveChoiceCardEvaluation(const AIRequest &request, const QString &key, bool printed,
+                                     AIChoiceCardEvaluation &evaluation, int &projectionBudget) const;
     // Read-only ordinary-card hypothesis, using the same face/rule/target DTOs as
     // offered cards. It never issues a conversion or a submission candidate ID.
     static bool evaluateCard(Room &room, const AIRequest &request, QJsonObject &spec,
@@ -36,6 +60,8 @@ public:
     // bounded target projector; never turn this into full-space coverage.
     static bool evaluateTargetSequence(Room &room, const AIRequest &request, const QJsonObject &spec,
                                        bool &accepted, int &projectionBudget, QString &error);
+    bool projectConversionTargets(const AIRequest &request, int conversionId,
+                                  AICardCandidateView &targets, int &projectionBudget) const;
     // Called once per trigger, while the structs are still alive, to keep a bounded
     // value log. Nothing from the QVariant survives the call.
     void recordEvent(int triggerEvent, ServerPlayer *target, const QVariant &data);
@@ -49,7 +75,10 @@ public:
                                 const QString &prompt, Card::HandlingMethod method) const;
     AIRequest makeRequest(ServerPlayer *player, AIRequest::DecisionKind kind,
                           CardUseStruct::CardUseReason reason, const QString &pattern,
-                          const QString &prompt, Card::HandlingMethod method) const;
+                          const QString &prompt, Card::HandlingMethod method,
+                          bool hybridNeedsWorldView = false,
+                          const AiSkillActionContext *personaSkillScope = nullptr,
+                          bool deferViewerDistances = false) const;
     bool buildCardConversions(ServerPlayer *player, AIRequest &request, int &projectionBudget) const;
     bool buildSkillActionContext(ServerPlayer *player, const SkillInstance &instance,
                                  CardUseStruct::CardUseReason reason, const QString &pattern,
@@ -65,7 +94,7 @@ public:
     bool decide(ServerPlayer *player, const AIRequest &request,
                 CardUseStruct &cardUse) const;
     bool applyResult(ServerPlayer *player, const AIRequest &request,
-                     const AIResult &result, CardUseStruct &cardUse) const;
+                     const AIResult &result, CardUseStruct &cardUse, bool externalProxy = false) const;
 
     // Value-typed decisions. Each builds an AIRequest, runs the configured route and
     // converts the AIResult back into the answer the gameplay call site expects.
@@ -80,7 +109,10 @@ public:
                        const QStringList &kingdoms, QString &answer) const;
     bool decideGeneral(ServerPlayer *player, const QStringList &generals,
                        const QString &defaultChoice, const QString &reason,
-                       QString &answer) const;
+                       QString &answer, bool externalOnly = false,
+                       const QStringList &draftSelected = {}, int draftCount = 0) const;
+    bool decidePersonaGeneralDraft(ServerPlayer *player, const QStringList &offered,
+                                   const QString &reason, int count, QStringList &selected) const;
     bool decideDiscard(ServerPlayer *player, const QString &reason, int discardNum,
                        int minNum, bool optional, bool includeEquip, const QString &pattern,
                        const QList<int> &candidates, QList<int> &cards) const;
@@ -153,7 +185,7 @@ private:
     void projectDecisionContext(ServerPlayer *viewer, const QVariant &data,
                                 AIRequest &request) const;
     Card *buildSpecCard(ServerPlayer *player, const AIRequest &request,
-                        const AICardSpec &spec) const;
+                        const AICardSpec &spec, bool attachSkillIdentity = true) const;
     typedef std::function<const Card *()> LegacyCard;
     AIRequest makeResponseRequest(ServerPlayer *player, const QString &question,
                                   const QString &reason, const QString &pattern,
@@ -162,6 +194,22 @@ private:
                                const QString &callbackName, const LegacyCard &legacy) const;
     const Card *responseCard(ServerPlayer *player, const AIRequest &request,
                              const AIResult &result) const;
+    void rememberRescueMaterials(ServerPlayer *player, const AIRequest &request) const;
+    void projectPriorRescueMaterials(ServerPlayer *player, AIRequest &request) const;
+
+    struct RescueMaterialWitness {
+        int cardId;
+        QString cardName;
+        int suit;
+        int number;
+        SkillInstanceRef activationRef;
+        SkillInstanceRef sourceRef;
+    };
+    struct RescueMaterialHistory {
+        QString matchId;
+        quint64 generation;
+        QList<RescueMaterialWitness> candidates;
+    };
 
     // Observer-independent facts for one board revision. Hidden cards, roles and
     // policy stay out of this snapshot and are filled per viewer.
@@ -179,6 +227,8 @@ private:
         ServerPlayer *player = nullptr;
         AIPlayerView view;
         QMap<QString, int> marks;
+        QMap<QString, int> restrictedMarks;
+        quint64 markVisibilityVersion = 0;
         QList<PublicPile> piles;
         QList<PublicSkill> skills;
         QString kingdom;
@@ -194,34 +244,51 @@ private:
         QString role;
         bool roleRevealed = false;
         bool armorBasis = false;
+        bool hasEquipExclusions = false;
         QString activeArmorName;
         QStringList armorEffectNames;
     };
     struct PublicBoard {
         quint64 revision = 0;
+        bool seatStatsDeferred = false;
         QString modeId;
         QString currentPlayer;
         int currentPhase = int(Player::NotActive);
         QStringList playerOrder;
         QStringList alivePlayerOrder;
+        QSet<QString> alivePlayerNames;
         bool customRoles = false;
         QList<PublicPlayer> players;
+        AIPolicyRoster policyRoster;
+        QHash<const ServerPlayer *, qsizetype> playerRows;
+        QList<qsizetype> deadRows;
     };
 
-    PublicBoard publicBoard() const;
-    PublicBoard buildPublicBoard() const;
+    PublicBoard publicBoard(bool deferSeatStats) const;
+    PublicBoard buildPublicBoard(bool deferSeatStats) const;
     bool publicBoardCurrent() const;
+    static QList<AICardPileView> projectVisiblePiles(const PublicPlayer &row, const ServerPlayer *viewer);
     // Basic prototype rules per player object name, paired with the cached board.
     QHash<QString, QJsonObject> prototypeRules() const;
     QHash<QString, QJsonObject> buildPrototypeRules() const;
     // Each alive player's distance to each alive lord, paired with the cached board.
     QMap<QString, QMap<QString, int>> lordDistances() const;
     AIWorldView projectWorldView(const PublicBoard &board, ServerPlayer *viewer,
-                                 bool compactPolicy, bool eventOnly) const;
+                                 bool compactPolicy, bool eventOnly, bool deferPrototypeRules,
+                                 bool deferOwnerSeatRules, bool deferEventPlayerFields,
+                                 bool deferViewerDistances) const;
 
-    Room &m_room;    SkillRuntimeCoordinator &m_skillRuntime;
+    Room &m_room;
+    SkillRuntimeCoordinator &m_skillRuntime;
     QHash<QString, QSet<QString>> m_markViewers;
+    quint64 m_markVisibilityVersion = 0;
+    QHash<QString, QJsonObject> m_moveTargets;
+    quint64 m_moveTargetNames = 0;
     QList<AIEventView> m_events;
+    mutable bool m_publicEventsReady = false;
+    mutable QList<AIEventView> m_publicEvents;
+    mutable QSet<QString> m_viewersWithPrivateEvents;
+    mutable QHash<QString, RescueMaterialHistory> m_rescueMaterialWitnesses;
     quint64 m_eventSequence = 0;
     // Extend the recordEvent memo across events and requests at the same revision.
     // Never memoize projections: visibility flags, private state and policy are live.
@@ -232,6 +299,7 @@ private:
     mutable QList<ServerPlayer *> m_publicBoardPlayers;
     mutable QList<ServerPlayer *> m_publicBoardAlivePlayers;
     mutable quint64 m_publicBoardStamp = 0;
+    mutable QHash<const ServerPlayer *, QList<AISkillView>> m_publicSkills;
     mutable bool m_prototypeRulesValid = false;
     mutable quint64 m_prototypeRulesStamp = 0;
     mutable QHash<QString, QJsonObject> m_prototypeRules;

@@ -804,6 +804,27 @@ namespace 當推演暫存使用，若視為權威 mutation，所有合法 legacy
 `request.world_view` 是 request 建立當下的 immutable value snapshot，不含 `Room *`、
 `ServerPlayer *`、`Card *`、`QVariant` userdata 或 Lua userdata。
 
+一般模式內建 AI 的逐席事件回呼在讀取手牌、牌區或己方棄牌規則時才投影該欄位，
+並在本次回呼重用結果。查詢受同一 viewer、Room revision 和技能版本約束，
+`pairs` 仍會列舉這次事件可見的欄位。回呼結束後，保留的 table 無法補查欄位。
+
+百人、千人標準身分局的模式評估會遍歷每席的可見標記，建立快照時就填入這些標記。
+每席都存活、回合計數都是零且觀察者從未確認清除時，三種清除次數都維持零。
+其餘情況按原順序核對出牌階段、回合與旗標的清除紀錄。
+隔離 AI 的事件回呼先取得其他席位的名稱，按存活順序索引關係。
+需要基本屬性或建立隱式存取方法時，從本次已過濾的快照補齊該席的純值。
+防具效果名稱只在已知時提供。`pairs` 會載入可列舉的欄位，`next` 與 `rawget` 只看已載入的值。
+決策請求、事件觀察者本人的資料及自訂身分和國戰沿用各自的投影流程。
+
+同一份快照內，各玩家的延遲讀取表共用同類型的查詢函式。弱鍵表（weak-key table）
+把 Lua 表對應到該次快照的席位或名稱。每次讀取會檢查 Lua 狀態和快照識別碼，
+並沿用該欄位的可見性與版本檢查。單欄位查詢只回傳所需數值、牌列或規則。
+
+標準身分模式的 `evaluateModeAI` 在同一次目標評分中重用該觀察者的存活座次、
+推測身分計數、角色分數表和防禦排序。排序從原座次開始，同分沿用既有順序處理，
+每個目標仍取得該次排序所用的估算依據。各目標的標記扣減、`unknown_rebel` 與
+局勢暫存分開處理。下一位觀察者或下一次評估會重新建立這些資料。
+
 `distances` 的權威計算可在同一 Room 的相同 stateRevision、技能 generation、
 存活名單及距離技能登錄下重用；各 viewer 仍分別投影手牌、技能私有狀態、身份與
 mode_policy。回傳值的修改不回寫共用距離表。玩家屬性、標記、旗標、tag、牌區、
@@ -825,6 +846,13 @@ Legacy SmartAI 的模式策略啟用判斷只查已註冊策略與自訂身份�
 | `hand_cards` | 僅 viewer 自己的手牌 `CardView` 值欄位與 `isKindOf` 型別名稱集合 |
 | `current_player`／`current_phase` | 當前回合權威狀態 |
 | `player_order`／`alive_player_order` | Room 的玩家名單與存活名單順序，元素只有 object_name；不以 self／players 的排列猜測座次 |
+
+20P、50P、100P 和 1000P 的原生查詢共用同一盤面建立的存活名稱集合。查詢禁制、次數修正和距離時用它確認成員資格，Lua 列舉及外部輸出仍沿用 `alive_player_order`。牌堆可見性按當次 viewer 判斷。
+
+這些模式在相同盤面與技能版本下可共用一般身分局的公開技能資料。本人技能狀態與
+國戰來源仍逐席判斷。有私人事件或私有牌號的接收者會取得各自過濾的事件紀錄。
+標記的授權名單有獨立版本，即使數值未變，名單變動也會重查權限。還原房間狀態
+會使既有的公開事件紀錄和標記授權版本失效。
 
 國戰未公開的武將、勢力與原生技能不進入其他 viewer 的 snapshot；透過
 `only_viewers` 設定的 mark 只會出現在授權 viewer 的 `public_marks`。Lua 端只以 primitive、
@@ -1120,6 +1148,100 @@ SmartAI，且 fallback 不算 isolated 驗收通過。
 
 #### 15.2.7 共用衍生資料：玩家、卡牌、技能與純值工具
 
+大型標準身份局的事件快照按觀察者先過濾可見資料。其他座位的 `equip_areas`、`equip_slots`、
+`effective_equips`、`change_skill_states`、`public_marks`、`display_cards` 在 Lua 首次讀取時
+從該次快照轉換。`skills` 在模式評估、意圖更新與隔離事件也按需轉換。其他座位的
+`PlayerView` 首次查詢技能索引時才按名稱和實例編號建立索引，限當次觀察者使用。
+事件意圖檢查直接使用同一個 `RoomView` 的成員表，包含已死亡的座位。
+使用一般欄位讀取或 `pairs` 枚舉，`next` 和 `rawget` 只能看到已填入的欄位。
+
+20P、50P、100P 和 1000P 共用同一版公開名冊的 UTF-8 名稱與排序索引。查詢仍從觀察者本人開始，
+遇到同名座位則按各自的查詢順序穩定排序。每位觀察者各自執行模式評估，關係、評分和記憶分開保存。
+原生端讀取模式附加資料時，沿用每次合計 4096 個值的上限。大型事件的純數字角色分數表
+可先按同一順序計數，確認超限時省去建立整批無法匯出的 JSON。其他結構仍逐欄解析。
+
+模式同步在同一份可見快照建立名字索引，一次計算回合及出牌階段的清理次數。
+旗標與回合標記沿用相同的回合次數，但分別核對及提交。逐一預覽目標時，
+同一評估內可重用只讀的完整局勢值和公開防禦值，每次仍回報原有估算依據。
+不完整的局勢資料與預覽用的標記扣減各自複製。大型事件的其他座位先提供
+objectName，其餘純量方法按需建立。每個代理仍讀取自己的快照列，延後載入的
+手牌上限、攻擊範圍不因查詢順序變成新的純量方法。
+
+20P、50P、100P 和 1000P 的本機 AI 選花色、勢力、多名角色或從明置候選牌選牌時，卡牌原型規則沿用單選角色的
+按需讀取流程。模式策略與隔離決策都依該次盤面版本、觀察者與查詢的角色求值，
+列舉時可取得完整規則。這四種模式的本機觸發順序選單沿用事件快照的欄位查詢，
+首次決策及重試都綁定該次觀察者與盤面版本。外接代理的資料格式維持原樣。
+
+20P、50P、100P 和 1000P 原生事件的模式評估先提供身份、存活和可見標記，其餘座位欄位
+仍由該次快照按需展開。只有內建身份模式、忠反兩方都在場、局勢值完整時，
+同一席的一次唯讀預覽才可重用隱藏中立者的分數與估算依據。排除自己、主公、
+控制者、死亡及有個別報復標記的目標。實際查詢、標記扣減及擴充回呼逐次執行。
+
+上述四種模式的隔離 AI 統計可見牌時，查詢殺、閃、桃和無懈可擊可略過無關的花色及顏色字串。
+轉化牌仍逐張判斷。20P 沿用自己的擬人化設定，身份推斷及技能目標條件不由效能開關控制。
+
+SmartAI 的已知手牌依原手牌順序，逐次以觀察者的整手權限、公開旗標及指定觀察者
+旗標篩選。公開的 `getKnownCards` 每次回傳獨立清單，`he` 先列可見手牌，再列實體裝備。
+`isGoodTarget` 仍會按候選順序查詢救援牌，保留完殺和每次技能及亂數判定。
+`getAllPeachNum` 在一次走訪內可一併讀取連續幾席的手牌數，限觀察者看不到任何手牌且
+該席沒有裝備的情況。遇到可見牌即停止，先按順序處理牌面、過濾和轉化回呼，才讀後續座位。
+可見清單為空時，手牌超過兩張且觀察者沒有 `Global_Dying` 仍估一張。受救者的桃與酒
+分別計算。有可見牌時，先判斷桃，查酒前重讀可見牌和旗標。
+特殊手牌堆仍按開放對象查詢。預測跳過階段的全桌正標記查詢沿用
+同一份行動順序及存活名冊，名冊或標記正負狀態改變即失效。
+
+同一席的標準評估可在該次查詢內重用角色關係和判斷依據。角色排序保留自己的
+座次副本。重新整理好友及敵人時按原順序消耗標記，逐個預覽分數時各自保留
+扣減量。公開身分計數、第三方模式回呼及未知身分的處理方式維持原有契約。
+
+延時錦囊的無懈估算保留兩套查詢順序。基礎策略按存活名冊先查友方，未命中才查敵方。
+`inovation-ai.lua` 按行動順序分開查友方、敵方，即使同一人符合兩項也各自計算。
+只有內建關係、沒有控制連結且不經模式接管時，才可在連續的純讀取中共用名稱索引。
+遇到可見牌或覆寫的估算，下一個關係判斷就要重查。
+
+原生 `containsTrick` 逐字比對物件名稱，空判定區可略過字串轉換。標準牌名為
+`indulgence`，基礎策略查 `indulgence`，`inovation-ai.lua` 則查 `Indulgence`。
+isolated 的 `PlayerView` 同時比對物件名稱及牌種。統一這些查詢會改變既有判斷。
+
+移牌時每席仍收到事件、清理快取並依序執行登記的回呼。無來源角色的抽牌
+若沒有從手牌區移出的牌且技能不是 fenji，只有同名收牌席需要逐張處理手牌。
+50P、100P 和 1000P 開啟 `QSAN_OPENING_MOVE_PROFILE=1` 後，`OPENING_AI_MOVES`
+分列收牌席和其他席的原生回呼總耗時，`OPENING_KEEP` 顯示手牌估值各階段的累計秒數。
+`OPENING_AI_QUERIES` 的 `friend_checks` 計算留牌時實際走訪的友方人次。
+其餘欄位累計同一 SmartAI 虛擬機至取樣點的 `he` 估值，包含旁觀席呼叫。
+`he_reads` 是估值次數，`he_empty` 是無可見牌的次數，`he_cards` 是逐次可見牌張數總和，
+`null_reads` 是其中查詢無懈可擊的次數。`OPENING_AI_LOOKUPS` 另計救援走訪 `rescue_walks`、
+無懈走訪 `null_walks`、無懈走訪人次 `null_seats` 和其中使用關係索引的人次 `null_indexed`。
+`grouped` 是透過上一段讀取取得手牌數的後續席次，`paired` 是桃與酒共用一次空清單判定的次數。
+`OPENING_AI_SEATS` 依序記錄各種座次查詢的次數及其中使用索引的次數。
+`friend_seats` 和 `friend_indexed` 對應友方，`enemy_seats` 和 `enemy_indexed` 對應敵方，
+`plain_seats` 和 `plain_indexed` 對應不問陣營的座次計數。每次呼叫只計一次。
+`OPENING_AI_MARKS` 的 `weak_calls` 計算逐人弱勢判斷，`weak_lists` 計算走到標記讀取的次數，
+`weak_filtered` 計算使用原生名稱篩選的次數，`weak_names` 累計 Lua 實際走訪的名稱數。
+這些統計不寫入牌號、玩家身分和分數。
+
+SmartAI 在一次內建的好友或敵人列舉中，按當下陣列建立名稱索引。名單列舉結束即丟棄，
+後續查詢會看到排序、替換與增減。控制者連結、自訂模式及覆寫判定方法的擴充保留原查詢路徑。
+選擇摸牌對象時依原生玩家身分查重，仍由原本的遍歷和排序決定次序。
+
+`getFriendNumBySeat` 比較兩席各自對觀察者的友方判定，兩席都為假時仍相等。
+`getEnemyNumBySeat` 保留兩個參數的方向與中立選項。兩者在至少 16 席且符合上述條件時，
+每次查詢各建一次所需的名稱索引。區間以存活人數取餘數，含起點、不含終點，保留同餘座號的重數。
+`getNumBySeat` 只計人數，使用前綴和（prefix sum）。原生端在存活名冊或座號改變時重建，
+isolated 只在同一次請求、座號完整且使用內建讀取方法時共用。
+
+`isWeak` 在原本的技能判斷之後才找名稱中含有 `ai_hp` 的標記，區分大小寫，
+依原順序逐項讀取數值。原生端每位玩家只保留最近一個查詢的名稱清單，標記版本或玩家生命週期
+變動後即重建。isolated 限於同一份公開標記快照，回傳獨立清單，數值仍逐次套用策略修正，
+缺少投影時沿用原本的未知值處理。兩者都不保存弱勢判斷的結果。
+
+isolated 在固定的引擎牌目錄上建立裝備名稱及防具清單，並重用已查過的牌種總張數。
+棄牌、已知牌及擬人化亂數仍逐次計算。座次、存活名單、主公和技能持有者索引限同一名
+觀察者的單次請求。行動順序按當前玩家重新起算，未指定當前玩家時沿用完整座次。首位持有者查詢
+遇到第一個符合者就停止。完整名單回傳獨立副本。涉及未公開技能的估計仍逐次執行。
+`getKnownCardById` 依原可見順序逐步索引 `effective_id` 和 `id`，兩者都以首次命中為準。
+不展開他人未開放的牌堆。每次取用都從原資料列重新建立牌面，最後才查本題選項。
+
 共用入口常問的衍生值改由快照提供，缺投影就沒有那個 getter，不會回一個看起來合理的預設值。
 
 標準身份模式缺少公開 `role_counts` 時，模式結果標記 `public_role_counts_unknown`，
@@ -1156,6 +1278,14 @@ mind 保留，不依賴配額的獨立 flag／mark 交易仍可提交。
 | `AIPlayerView` | `attack_range_without_weapon`、`skipped_phases`、`prototype_rules`（只在決策請求投影，事件與 TriggerOrder 不帶）：Slash／Jink／Peach／Analeptic／Nullification 原型的 `use_limited`、`response_limited`、`available`、`target_mod_residue`／`target_mod_distance`／`target_mod_extra`、`residue_unlimited`（`Engine::hasResidueUnlimited`，國戰只計明置來源；連弩的大額 Residue 不算），viewer 自己的 Slash 另有 `target_filter_empty`、`extra_target` | `getAttackRange(false)`、`isSkipped(phase)`、`sgs.Slash_IsAvailable`、`isResidueUnlimited(class_name)`；Lua 端組出的轉化牌評估沿用其原型規則 |
 | `AISkillView`（viewer 自己的 view-as 技能，只在決策請求投影，事件不帶） | `enabled_at_response`：對 `slash`、`jink`、`peach`、`analeptic`、`nullification`、`peach+analeptic` 的 `isEnabledAtResponse` | `getConversionPolicy(class)` 的 V1 列 |
 | `AIChoiceOptions`（AmazingGrace） | `context.acquired_card_evaluations[id]`：每張可拿的牌以 viewer 為持有者的 `card`（owner 欄位，`limits_hand` 照手牌算）、同一組規則的 `card_rules`、出牌 `candidate`（目標組合同手牌 candidate，`candidate_id` 為 -1，不是票）；`context.printed_card_evaluations[name]`：每個展示牌名的印刷牌（無花色、無子卡）同樣三欄 | `SmartAIView:getAcquiredCardEvaluation(card)`、`evaluateAcquiredCard(card)`；這些牌的 `isAvailable`／`isCardLimited` 也讀 `card_rules`。`getEvaluationCard(name)` 帶上印刷列的規則與 candidate；`evaluateOwnerViewAsCard` 則由共用原生唯讀評估器取得當次實際規則與 candidate，保持原生 coverage 狀態 |
+
+實體牌和轉化牌共用按存活座次排列的旗標快照。座次、房間版本、技能集合或旗標變動後重新取樣。規則執行期間若旗標曾改動，仍逐席核對內容。目標組合沿用原查詢次序、票數及預算。
+
+`Slash::IsAvailable` 共用由近至遠的探測順序，距離相同按原名單排列。換座、陣亡或復活後重新核對順序。每張牌仍執行自己的 `targetFilter`。
+
+`target_sequence` 以從 1 起算的 `candidate_id` 定位候選，核對 `card_id`。若名單經過篩選或重排，按兩個編號搜尋。查詢仍須核對決策、狀態版本、可用性、持有者與指定的目標序列。
+
+移牌事件、個人狀態與決策資料共用牌號可見性規則。裝備區、延時錦囊區、棄牌堆及桌面公開牌號。移入手牌或私人牌堆時，事件紀錄只向接收者提供牌號。
 
 `inherits` 只比對快照裡的類別鏈，所以 `LuaTriggerSkill` 也答得出 `TriggerSkill`；沒有類別
 投影回 nil，不會退回「不是」。主公技是否生效由權威端算好（`hasLordSkill`），不是由 AI 自己

@@ -23,13 +23,16 @@
 #include <QUuid>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace {
 
 thread_local AiLuaRuntime *currentAiRuntime = nullptr;
 thread_local const AIRequest *currentAiDecision = nullptr;
+thread_local const AiDecisionCoordinator *currentAiProjectionSource = nullptr;
 struct OwnerRangeQuery {
     AiLuaRuntime *runtime;
     const AIRequest *request;
@@ -97,7 +100,6 @@ const size_t AiSoftMemoryLimit = 64u * 1024u * 1024u;
 const size_t AiHardMemoryLimit = 128u * 1024u * 1024u;
 const size_t AiMaxResultStringBytes = 64u * 1024u;
 const size_t AiMaxSelectedCards = 2048u;
-const size_t AiMaxSelectedTargets = 64u;
 const int AiMaxIntentionDeltas = 64;
 
 struct AiIntentionDelta {
@@ -127,6 +129,26 @@ bool readBoundedString(lua_State *state, int index, QString &value)
         return false;
     value = QString::fromUtf8(data, qsizetype(size));
     return true;
+}
+
+QString readModeRelation(lua_State *state)
+{
+    if (lua_type(state, -1) != LUA_TSTRING) return {};
+    size_t size = 0;
+    const char *data = lua_tolstring(state, -1, &size);
+    if (!data || size > AiMaxResultStringBytes) return {};
+    const QByteArrayView value(data, qsizetype(size));
+    if (value == QByteArrayView("friend")) return QStringLiteral("friend");
+    if (value == QByteArrayView("enemy")) return QStringLiteral("enemy");
+    if (value == QByteArrayView("neutral")) return QStringLiteral("neutral");
+    if (value == QByteArrayView("unknown")) return QStringLiteral("unknown");
+    // Keep Qt's original UTF-8 decoding for non-ASCII input (e.g. a BOM).
+    if (size && static_cast<unsigned char>(*data) >= 0x80) {
+        const QString text = QString::fromUtf8(data, qsizetype(size));
+        if (text == QStringLiteral("friend") || text == QStringLiteral("enemy")
+            || text == QStringLiteral("neutral") || text == QStringLiteral("unknown")) return text;
+    }
+    return {};
 }
 
 bool readUnsupportedSignal(lua_State *state, QString &key)
@@ -214,16 +236,28 @@ bool readLuaPolicyValue(lua_State *state, int index, QJsonValue &value, int dept
             return true;
         }
         QJsonObject object;
+        // lua_next exposes hash order. Keep that traversal, its validation
+        // budget and duplicate-key order, but append large policy maps to
+        // the sorted JSON object in key order instead of shifting every row.
+        using Field = QPair<QString, QJsonValue>;
+        QList<Field> pending;
         lua_pushnil(state);
         while (lua_next(state, index) != 0) {
             QString key;
             QJsonValue item;
             if (lua_type(state, -2) == LUA_TSTRING && readBoundedString(state, -2, key)
-                && readLuaPolicyValue(state, -1, item, depth + 1, budget, strict))
-                object.insert(key, item);
-            else if (strict) { lua_pop(state, 2); return false; }
+                && readLuaPolicyValue(state, -1, item, depth + 1, budget, strict)) {
+                if (object.size() < 32) object.insert(key, item);
+                else pending.append(Field{std::move(key), std::move(item)});
+            } else if (strict) { lua_pop(state, 2); return false; }
             lua_pop(state, 1);
             if (budget < 0) { lua_pop(state, 1); return false; }
+        }
+        if (!pending.isEmpty()) {
+            std::stable_sort(pending.begin(), pending.end(), [](const Field &a, const Field &b) {
+                return a.first < b.first;
+            });
+            for (const auto &field : std::as_const(pending)) object.insert(field.first, field.second);
         }
         value = object;
         return true;
@@ -231,6 +265,34 @@ bool readLuaPolicyValue(lua_State *state, int index, QJsonValue &value, int dept
     default:
         return false;
     }
+}
+
+// An oversized policy map is discarded as a unit by readLuaPolicyValue.
+// For the large, plain numeric role matrix, count that exact prefix first
+// without decoding thousands of keys and constructing discarded JSON rows.
+// Any other shape goes through the full reader, with its original budget.
+bool numericRowsExceedBudget(lua_State *state, int remaining)
+{
+    const int top = lua_gettop(state);
+    if (remaining <= 0 || !isPlainTable(state, top) || lua_rawlen(state, top) != 0) return false;
+    const auto restore = qScopeGuard([&] { lua_settop(state, top); });
+    const auto keyValid = [state] {
+        return lua_type(state, -2) == LUA_TSTRING && lua_rawlen(state, -2) <= AiMaxResultStringBytes;
+    };
+    --remaining; // outer object
+    lua_pushnil(state);
+    while (lua_next(state, top)) {
+        if (!keyValid() || !isPlainTable(state, -1) || lua_rawlen(state, -1) != 0) return false;
+        if (--remaining < 0) return true;
+        lua_pushnil(state);
+        while (lua_next(state, top + 2)) {
+            if (!keyValid() || lua_type(state, -1) != LUA_TNUMBER) return false;
+            if (--remaining < 0) return true;
+            lua_pop(state, 1);
+        }
+        lua_pop(state, 1);
+    }
+    return false;
 }
 
 bool parseIntentionDeltas(lua_State *state, const AIWorldView &world,
@@ -242,11 +304,6 @@ bool parseIntentionDeltas(lua_State *state, const AIWorldView &world,
     const size_t count = lua_rawlen(state, resultIndex);
     if (count > size_t(AiMaxIntentionDeltas))
         return false;
-    QSet<QString> players;
-    players.insert(world.self.objectName);
-    for (const AIPlayerView &player : world.players)
-        players.insert(player.objectName);
-    players.remove(QString());
     // Reject sparse arrays, named fields and all metatables before any commit.
     int entries = 0;
     lua_pushnil(state);
@@ -263,6 +320,27 @@ bool parseIntentionDeltas(lua_State *state, const AIWorldView &world,
     }
     if (size_t(entries) != count)
         return false;
+    // A zero raw length alone does not rule out named fields or holes.
+    // Once the shape is verified an empty response needs no player index.
+    if (count == 0) return true;
+
+    // Intentions can refer to dead seats. Use the full snapshot's sorted
+    // names, never the living roster or the current (possibly nested) room.
+    const auto *roster = world.hasPolicyRoster() ? &world.policyRoster : nullptr;
+    QSet<QString> players;
+    if (!roster) {
+        players.reserve(world.players.size() + 1);
+        players.insert(world.self.objectName);
+        for (const AIPlayerView &player : world.players) players.insert(player.objectName);
+    }
+    const auto knownPlayer = [&](const QString &name) {
+        if (name.isEmpty()) return false;
+        if (!roster) return players.contains(name);
+        const auto &order = roster->sortedRows;
+        const auto it = std::lower_bound(order.cbegin(), order.cend(), name,
+            [roster](qsizetype row, const QString &key) { return roster->seats.at(row).name < key; });
+        return it != order.cend() && roster->seats.at(*it).name == name;
+    };
     for (size_t index = 1; index <= count; ++index) {
         lua_rawgeti(state, resultIndex, int(index));
         const int deltaIndex = lua_gettop(state);
@@ -281,7 +359,7 @@ bool parseIntentionDeltas(lua_State *state, const AIWorldView &world,
             if (valid && (key == QStringLiteral("from") || key == QStringLiteral("to"))) {
                 QString &name = key == QStringLiteral("from") ? delta.from : delta.to;
                 valid = lua_type(state, -1) == LUA_TSTRING
-                    && readBoundedString(state, -1, name) && players.contains(name);
+                    && readBoundedString(state, -1, name) && knownPlayer(name);
             } else if (valid && key == QStringLiteral("level")) {
                 delta.level = lua_tonumber(state, -1);
                 valid = lua_type(state, -1) == LUA_TNUMBER
@@ -303,10 +381,61 @@ bool parseIntentionDeltas(lua_State *state, const AIWorldView &world,
     return true;
 }
 
+// Most snapshot names are short ASCII identifiers. Keep the original Qt
+// conversion for all other text, including non-ASCII and malformed UTF-16.
+template<typename Use>
+void withUtf8(const QString &value, Use use)
+{
+    char bytes[64];
+    if (value.size() < qsizetype(sizeof(bytes))) {
+        qsizetype i = 0;
+        for (; i < value.size(); ++i) {
+            const ushort code = value.at(i).unicode();
+            if (code > 0x7f) break;
+            bytes[i] = char(code);
+        }
+        if (i == value.size()) {
+            bytes[i] = '\0';
+            use(bytes, i);
+            return;
+        }
+    }
+    const QByteArray utf8 = value.toUtf8();
+    use(utf8.constData(), utf8.size());
+}
+
 void pushQString(lua_State *state, const QString &value)
 {
-    const QByteArray utf8 = value.toUtf8();
-    lua_pushlstring(state, utf8.constData(), size_t(utf8.size()));
+    withUtf8(value, [state](const char *data, qsizetype size) {
+        lua_pushlstring(state, data, size_t(size));
+    });
+}
+
+void setNamedField(lua_State *state, const QString &key)
+{
+    withUtf8(key, [state](const char *data, qsizetype) { lua_setfield(state, -2, data); });
+}
+
+void pushCString(lua_State *state, const QString &text)
+{
+    withUtf8(text, [state](const char *data, qsizetype) { lua_pushstring(state, data); });
+}
+
+// Protocol identifiers are decimal strings, even above Lua's exact number
+// range. Card and method dictionaries likewise use string keys.
+void setDecimalField(lua_State *state, const char *name, quint64 value)
+{
+    char digits[std::numeric_limits<quint64>::digits10 + 1];
+    const auto end = std::to_chars(digits, digits + sizeof(digits), value).ptr;
+    lua_pushlstring(state, digits, size_t(end - digits));
+    lua_setfield(state, -2, name);
+}
+
+void setNumericKey(lua_State *state, int key)
+{
+    char digits[std::numeric_limits<int>::digits10 + 3]; // leading digit, sign and terminator
+    *std::to_chars(digits, digits + sizeof(digits) - 1, key).ptr = '\0';
+    lua_setfield(state, -2, digits);
 }
 
 void setStringField(lua_State *state, const char *name, const QString &value)
@@ -319,6 +448,36 @@ void setIntegerField(lua_State *state, const char *name, int value)
 {
     lua_pushinteger(state, value);
     lua_setfield(state, -2, name);
+}
+
+// Facade scalar methods are shared by field name. Read the current snapshot
+// on every call; Lua retains its missing-field, metatable and error contracts.
+int readFacadeScalar(lua_State *state)
+{
+    if (lua_istable(state, 1)) {
+        lua_pushliteral(state, "_view");
+        lua_rawget(state, 1);
+        if (lua_istable(state, -1)) {
+            lua_pushvalue(state, lua_upvalueindex(1));
+            const int type = lua_rawget(state, -2);
+            if (type == LUA_TSTRING || type == LUA_TNUMBER || type == LUA_TBOOLEAN)
+                return 1;
+        }
+    }
+    lua_settop(state, 1);
+    lua_pushvalue(state, lua_upvalueindex(2));
+    lua_insert(state, 1);
+    lua_call(state, 1, 1);
+    return 1;
+}
+
+int makeFacadeScalarGetter(lua_State *state)
+{
+    luaL_checktype(state, 1, LUA_TSTRING);
+    luaL_checktype(state, 2, LUA_TFUNCTION);
+    lua_settop(state, 2);
+    lua_pushcclosure(state, &readFacadeScalar, 2);
+    return 1;
 }
 
 bool setMetaEnumFields(lua_State *state, const QMetaObject &metaObject,
@@ -336,9 +495,25 @@ bool setMetaEnumFields(lua_State *state, const QMetaObject &metaObject,
     return true;
 }
 
+void pushDeferredOwnCardSeatRules(lua_State *state, const AICardView &card, bool residue);
+
+void attachDeferredOwnPlayRules(lua_State *state, const AICardView &card);
+
+static void pushOwnPlayRules(lua_State *state, const AICardView &card)
+{
+    lua_pushboolean(state, card.available);
+    lua_setfield(state, -2, "available");
+    lua_pushinteger(state, card.targetModResidue);
+    lua_setfield(state, -2, "target_mod_residue");
+    lua_pushinteger(state, card.targetModDistance);
+    lua_setfield(state, -2, "target_mod_distance");
+    lua_pushinteger(state, card.targetModExtra);
+    lua_setfield(state, -2, "target_mod_extra");
+}
+
 void pushAICardView(lua_State *state, const AICardView &card)
 {
-    lua_createtable(state, 0, 10);
+    lua_createtable(state, 0, card.ownerRulesKnown || card.ownerStateKnown ? 44 : 32);
     lua_pushinteger(state, card.cardId);
     lua_setfield(state, -2, "id");
     lua_pushinteger(state, card.effectiveId);
@@ -391,42 +566,44 @@ void pushAICardView(lua_State *state, const AICardView &card)
     // Issued conversions and evaluations have viewer rules without physical
     // owner state. Each capability is disclosed under its own known flag.
     if (card.ownerRulesKnown) {
-        lua_pushboolean(state, card.available);
-        lua_setfield(state, -2, "available");
+        if (!card.ownerPlayRulesDeferred) pushOwnPlayRules(state, card);
         if (card.analepticStaticKnown) {
             lua_pushboolean(state, card.analepticStaticAvailable);
             lua_setfield(state, -2, "analeptic_static_available");
         }
-        lua_pushinteger(state, card.targetModResidue);
-        lua_setfield(state, -2, "target_mod_residue");
-        lua_pushinteger(state, card.targetModDistance);
-        lua_setfield(state, -2, "target_mod_distance");
-        lua_pushinteger(state, card.targetModExtra);
-        lua_setfield(state, -2, "target_mod_extra");
         const auto pushMethods = [state](const QMap<int, bool> &values, const char *field) {
             if (values.isEmpty()) return;
             lua_createtable(state, 0, int(values.size()));
             for (auto it = values.constBegin(); it != values.constEnd(); ++it) {
                 lua_pushboolean(state, it.value());
-                lua_setfield(state, -2, QByteArray::number(it.key()).constData());
+                setNumericKey(state, it.key());
             }
             lua_setfield(state, -2, field);
         };
         pushMethods(card.limits, "limits");
         pushMethods(card.limitsHand, "limits_hand");
-        lua_createtable(state, 0, int(card.prohibited.size()));
-        for (auto it = card.prohibited.constBegin(); it != card.prohibited.constEnd(); ++it) {
-            lua_pushboolean(state, it.value());
-            lua_setfield(state, -2, it.key().toUtf8().constData());
-        }
-        lua_setfield(state, -2, "prohibited");
-        if (!card.targetResidue.isEmpty()) {
-            lua_createtable(state, 0, int(card.targetResidue.size()));
-            for (auto it = card.targetResidue.constBegin(); it != card.targetResidue.constEnd(); ++it) {
-                lua_pushinteger(state, it.value());
-                lua_setfield(state, -2, it.key().toUtf8().constData());
+        if (card.ownerSeatRulesDeferred) {
+            pushDeferredOwnCardSeatRules(state, card, false);
+            lua_setfield(state, -2, "prohibited");
+            if (card.hasTargetResidue()) {
+                pushDeferredOwnCardSeatRules(state, card, true);
+                lua_setfield(state, -2, "target_residue");
             }
-            lua_setfield(state, -2, "target_residue");
+        } else {
+            lua_createtable(state, 0, int(card.prohibited.size()));
+            for (auto it = card.prohibited.constBegin(); it != card.prohibited.constEnd(); ++it) {
+                lua_pushboolean(state, it.value());
+                setNamedField(state, it.key());
+            }
+            lua_setfield(state, -2, "prohibited");
+            if (!card.targetResidue.isEmpty()) {
+                lua_createtable(state, 0, int(card.targetResidue.size()));
+                for (auto it = card.targetResidue.constBegin(); it != card.targetResidue.constEnd(); ++it) {
+                    lua_pushinteger(state, it.value());
+                    setNamedField(state, it.key());
+                }
+                lua_setfield(state, -2, "target_residue");
+            }
         }
     }
     lua_createtable(state, int(card.flags.size()), 0);
@@ -472,6 +649,7 @@ void pushAICardView(lua_State *state, const AICardView &card)
         lua_rawseti(state, -2, index + 1);
     }
     lua_setfield(state, -2, "kind_of");
+    if (card.ownerPlayRulesDeferred) attachDeferredOwnPlayRules(state, card);
 }
 
 void pushAICards(lua_State *state, const QList<AICardView> &cards)
@@ -480,6 +658,17 @@ void pushAICards(lua_State *state, const QList<AICardView> &cards)
     for (int index = 0; index < cards.size(); ++index) {
         pushAICardView(state, cards.at(index));
         lua_rawseti(state, -2, index + 1);
+    }
+}
+
+void pushAIJsonValue(lua_State *state, const QJsonValue &value);
+
+void pushAIJsonValue(lua_State *state, const QJsonObject &object)
+{
+    lua_createtable(state, 0, int(object.size()));
+    for (auto item = object.constBegin(); item != object.constEnd(); ++item) {
+        pushAIJsonValue(state, item.value());
+        setNamedField(state, item.key());
     }
 }
 
@@ -514,22 +703,15 @@ void pushAIJsonValue(lua_State *state, const QJsonValue &value)
         }
         break;
     }
-    case QJsonValue::Object: {
-        const QJsonObject object = value.toObject();
-        lua_createtable(state, 0, object.size());
-        for (auto item = object.constBegin(); item != object.constEnd(); ++item) {
-            pushAIJsonValue(state, item.value());
-            const QByteArray key = item.key().toUtf8();
-            lua_setfield(state, -2, key.constData());
-        }
+    case QJsonValue::Object:
+        pushAIJsonValue(state, value.toObject());
         break;
-    }
     }
 }
 
 void pushAISkillView(lua_State *state, const AISkillView &skill)
 {
-    lua_createtable(state, 0, 8);
+    lua_createtable(state, 0, 22);
     setStringField(state, "name", skill.skillName);
     lua_pushinteger(state, skill.instanceId);
     lua_setfield(state, -2, "instance_id");
@@ -575,7 +757,7 @@ void pushAISkillView(lua_State *state, const AISkillView &skill)
         lua_createtable(state, 0, int(skill.enabledAtResponse.size()));
         for (auto it = skill.enabledAtResponse.constBegin(); it != skill.enabledAtResponse.constEnd(); ++it) {
             lua_pushboolean(state, it.value());
-            lua_setfield(state, -2, it.key().toUtf8().constData());
+            setNamedField(state, it.key());
         }
         lua_setfield(state, -2, "enabled_at_response");
     }
@@ -608,86 +790,483 @@ void pushAISkills(lua_State *state, const QList<AISkillView> &skills)
     }
 }
 
-void pushAIPlayerView(lua_State *state, const AIPlayerView &player)
+// A snapshot needs one pair of resolvers per table kind. Keep their binding
+// outside the visible fields so next(), pairs() and writes see the same data.
+// Weak keys let a retained player table outlive the other seats. Only Lua
+// strings, row numbers and a scope token cross into the VM.
+struct ViewBindings {
+    int keys = 0;
+    int meta = 0;
+
+    static ViewBindings create(lua_State *state, int count, lua_Integer token,
+                               lua_CFunction lookup, lua_CFunction iterate, const char *label)
+    {
+        lua_createtable(state, 0, count);
+        const int keys = lua_gettop(state);
+        lua_createtable(state, 0, 1);
+        lua_pushliteral(state, "k");
+        lua_setfield(state, -2, "__mode");
+        lua_setmetatable(state, keys);
+
+        lua_createtable(state, 0, 3);
+        const int meta = lua_gettop(state);
+        const auto add = [=](const char *name, lua_CFunction function) {
+            lua_pushinteger(state, token);
+            lua_pushvalue(state, keys);
+            lua_pushcclosure(state, function, 2);
+            lua_setfield(state, meta, name);
+        };
+        add("__index", lookup);
+        add("__pairs", iterate);
+        if (label) lua_pushstring(state, label);
+        else lua_pushboolean(state, false);
+        lua_setfield(state, meta, "__metatable");
+        return {keys, meta};
+    }
+
+    // Stack: ..., view, binding -> ..., view
+    void attach(lua_State *state) const
+    {
+        lua_pushvalue(state, -2);
+        lua_insert(state, -2);
+        lua_rawset(state, keys);
+        lua_pushvalue(state, meta);
+        lua_setmetatable(state, -2);
+    }
+
+    static void pushBinding(lua_State *state)
+    {
+        lua_pushvalue(state, 1);
+        lua_rawget(state, lua_upvalueindex(2));
+    }
+};
+
+// Rule lookups usually address one player and card class. Preserve the full
+// table when a policy enumerates the rules.
+// Lua may keep a table after the call; its token never resolves another snapshot.
+class DeferredWorldRules
 {
-    lua_createtable(state, 0, 23);
-    setStringField(state, "object_name", player.objectName);
-    lua_pushinteger(state, player.seat);
-    lua_setfield(state, -2, "seat");
-    lua_pushinteger(state, player.hp);
-    lua_setfield(state, -2, "hp");
-    lua_pushinteger(state, player.maxHp);
-    lua_setfield(state, -2, "max_hp");
-    lua_pushinteger(state, player.handcardCount);
-    lua_setfield(state, -2, "handcard_count");
-    lua_pushinteger(state, player.phase);
-    lua_setfield(state, -2, "phase");
-    lua_pushboolean(state, player.alive);
-    lua_setfield(state, -2, "alive");
-    lua_pushboolean(state, player.dead);
-    lua_setfield(state, -2, "dead");
-    lua_pushboolean(state, player.removed);
-    lua_setfield(state, -2, "removed");
-    lua_pushboolean(state, player.inYinniState);
-    lua_setfield(state, -2, "in_yinni_state");
-    lua_pushboolean(state, player.turnOpen);
-    lua_setfield(state, -2, "turn_open");
-    lua_pushboolean(state, player.playOpen);
-    lua_setfield(state, -2, "play_open");
-    lua_pushinteger(state, player.attackRangeWithoutWeapon);
-    lua_setfield(state, -2, "attack_range_without_weapon");
-    pushAIJsonValue(state, player.prototypeRules);
-    lua_setfield(state, -2, "prototype_rules");
-    lua_pushboolean(state, player.hasJudgeArea);
-    lua_setfield(state, -2, "has_judge_area");
+public:
+    DeferredWorldRules(lua_State *state, const AIWorldView &world, const AiDecisionCoordinator *prototypeSource,
+                       const AiDecisionCoordinator *ownerSource, const char *stage)
+        : m_state(state), m_world(world), m_prototypeSource(prototypeSource), m_ownerSource(ownerSource),
+          m_stage(stage), m_token(++s_nextToken),
+          m_measureSeatRules(ownerSource && qEnvironmentVariableIntValue("QSAN_AI_WV_DETAIL") == 1),
+          m_scope(s_current, prototypeSource || ownerSource ? this : nullptr)
+    {
+    }
+
+    ~DeferredWorldRules()
+    {
+        if (m_measureSeatRules && m_seatSlots)
+            qInfo().noquote() << "[AI_OWN_CARD_SEAT_RULES]" << m_stage << m_world.self.objectName
+                << m_world.revision << m_seatSlots << m_seatQueries << m_knownQueries << m_seatQueryNs / 1000;
+    }
+
+    static bool activeFor(lua_State *state, const AIWorldView &world)
+    {
+        return s_current && s_current->m_prototypeSource
+            && s_current->m_state == state && &s_current->m_world == &world;
+    }
+
+    static lua_Integer choiceToken(lua_State *state, const AIRequest &request)
+    {
+        const auto *scope = s_current;
+        return scope && scope->m_ownerSource && scope->m_state == state
+            && &scope->m_world == &request.worldView ? scope->m_token : 0;
+    }
+
+    static bool resolveChoiceCard(lua_State *state, const AIRequest &request, lua_Integer token,
+                                  const QString &key, bool printed, AIChoiceCardEvaluation &evaluation)
+    {
+        if (token == 0 || token != choiceToken(state, request)) return false;
+        auto *scope = s_current;
+        QElapsedTimer timer;
+        if (scope->m_measureSeatRules) timer.start();
+        const bool known = scope->m_ownerSource->resolveChoiceCardEvaluation(
+            request, key, printed, evaluation, scope->m_choiceCardProjectionBudget);
+        if (scope->m_measureSeatRules)
+            qInfo().noquote() << "[AI_CHOICE_CARD_EVALUATION]" << request.decisionId << key
+                << printed << known << evaluation.candidate.completeCoverage << timer.nsecsElapsed() / 1000;
+        return known;
+    }
+
+    static ViewBindings bindings(lua_State *state, int count)
+    {
+        return ViewBindings::create(state, count, s_current->m_token, &lookup, &iterate, nullptr);
+    }
+
+    static void pushOwned(lua_State *state, const AICardView &card, bool residue)
+    {
+        lua_newtable(state);
+        if (!s_current || !s_current->m_ownerSource || s_current->m_state != state) return;
+        s_current->m_ownedCards.insert(card.effectiveId, &card);
+        s_current->m_seatSlots += residue && card.targetFixed ? 1 : s_current->m_world.alivePlayerOrder.size();
+        lua_createtable(state, 0, 3);
+        lua_newtable(state);
+        const int cache = lua_gettop(state);
+        const auto setResolver = [&](const char *field, lua_CFunction resolver) {
+            lua_pushinteger(state, s_current->m_token);
+            lua_pushinteger(state, card.effectiveId);
+            lua_pushboolean(state, residue);
+            lua_pushvalue(state, cache);
+            lua_pushcclosure(state, resolver, 4);
+            lua_setfield(state, cache - 1, field);
+        };
+        setResolver("__index", &lookupOwnedRule);
+        setResolver("__pairs", &iterateOwnedRules);
+        lua_pop(state, 1);
+        lua_pushliteral(state, "qsan.owned_card_seat_rules");
+        lua_setfield(state, -2, "__metatable");
+        lua_setmetatable(state, -2);
+    }
+
+    static void attachPlayRules(lua_State *state, const AICardView &card)
+    {
+        if (!s_current || !s_current->m_ownerSource || s_current->m_state != state) return;
+        s_current->m_ownedCards.insert(card.effectiveId, &card);
+        lua_createtable(state, 0, 3);
+        for (const auto &[key, fn] : {std::pair{"__index", &lookupPlayRule},
+                                       std::pair{"__pairs", &iteratePlayRules}}) {
+            lua_pushinteger(state, s_current->m_token);
+            lua_pushinteger(state, card.effectiveId);
+            lua_pushcclosure(state, fn, 2);
+            lua_setfield(state, -2, key);
+        }
+        lua_pushliteral(state, "qsan.owned_card_play_rules");
+        lua_setfield(state, -2, "__metatable");
+        lua_setmetatable(state, -2);
+    }
+
+private:
+    static DeferredWorldRules *activeOwnedScope(lua_State *state)
+    {
+        auto *scope = s_current;
+        return scope && scope->m_ownerSource && scope->m_state == state
+            && scope->m_token == lua_tointeger(state, lua_upvalueindex(1)) ? scope : nullptr;
+    }
+
+    static bool isPlayRule(lua_State *state)
+    {
+        if (lua_type(state, 2) != LUA_TSTRING) return false;
+        size_t size;
+        const char *key = lua_tolstring(state, 2, &size);
+        const QByteArrayView name(key, qsizetype(size));
+        return name == "available" || name == "target_mod_residue"
+            || name == "target_mod_distance" || name == "target_mod_extra";
+    }
+
+    static void materializePlayRules(lua_State *state)
+    {
+        auto *scope = activeOwnedScope(state);
+        if (!scope) return;
+        const int id = int(lua_tointeger(state, lua_upvalueindex(2)));
+        const auto *issued = scope->m_ownedCards.value(id);
+        if (!issued) return;
+        // Copies of a card in this invocation share only the read-only native answers.
+        // Materialize into each Lua table separately so policy edits stay local.
+        auto found = scope->m_playRules.constFind(id);
+        if (found == scope->m_playRules.cend()) {
+            AICardView rules;
+            if (!scope->m_ownerSource->resolveOwnPlayRules(scope->m_world, *issued, rules)) return;
+            found = scope->m_playRules.insert(id, rules);
+        }
+        lua_createtable(state, 0, 4);
+        pushOwnPlayRules(state, found.value());
+        lua_pushnil(state);
+        while (lua_next(state, -2)) {
+            lua_pushvalue(state, -2);
+            lua_rawget(state, 1);
+            const bool missing = lua_isnil(state, -1);
+            lua_pop(state, 1);
+            if (missing) {
+                lua_pushvalue(state, -2);
+                lua_pushvalue(state, -2);
+                lua_rawset(state, 1);
+            }
+            lua_pop(state, 1);
+        }
+        lua_pop(state, 1);
+        lua_pushnil(state);
+        lua_setmetatable(state, 1);
+    }
+
+    static int lookupPlayRule(lua_State *state)
+    {
+        if (isPlayRule(state)) {
+            materializePlayRules(state);
+            lua_pushvalue(state, 2);
+            lua_rawget(state, 1);
+            return 1;
+        }
+        if (lua_type(state, 2) == LUA_TSTRING
+            && QByteArrayView(lua_tostring(state, 2), qsizetype(lua_rawlen(state, 2))) == "_copy_play_rules") {
+            lua_pushcfunction(state, &copyPlayRules);
+            return 1;
+        }
+        return 0;
+    }
+
+    static int copyPlayRules(lua_State *state)
+    {
+        if (!lua_istable(state, 1) || !lua_getmetatable(state, 1)) return 0;
+        lua_getfield(state, -1, "__index");
+        if (lua_tocfunction(state, -1) != &lookupPlayRule) return 0;
+        lua_pop(state, 1);
+        lua_newtable(state);
+        lua_pushvalue(state, -2);
+        lua_setmetatable(state, -2);
+        return 1;
+    }
+
+    static int iteratePlayRules(lua_State *state)
+    {
+        materializePlayRules(state);
+        lua_pushcfunction(state, &next);
+        lua_pushvalue(state, 1);
+        lua_pushnil(state);
+        return 3;
+    }
+
+    static bool pushOwnedRule(lua_State *state, const QString &name)
+    {
+        auto *scope = activeOwnedScope(state);
+        if (!scope) return false;
+        const auto *card = scope->m_ownedCards.value(int(lua_tointeger(state, lua_upvalueindex(2))));
+        const bool residue = lua_toboolean(state, lua_upvalueindex(3));
+        if (!card || (residue && card->targetFixed
+                ? name != scope->m_world.self.objectName : !scope->m_world.hasAlivePlayer(name)))
+            return false;
+        const int cache = lua_upvalueindex(4);
+        const QByteArray key = name.toUtf8();
+        lua_getfield(state, cache, key.constData());
+        if (!lua_isnil(state, -1)) return true;
+        lua_pop(state, 1);
+        ++scope->m_seatQueries;
+        QElapsedTimer timer;
+        if (scope->m_measureSeatRules) timer.start();
+        const QJsonValue value = scope->m_ownerSource->resolveOwnCardSeatRule(scope->m_world, *card, name, residue);
+        if (scope->m_measureSeatRules) scope->m_seatQueryNs += timer.nsecsElapsed();
+        if (value.isUndefined()) return false;
+        ++scope->m_knownQueries;
+        if (residue) lua_pushinteger(state, value.toInt());
+        else lua_pushboolean(state, value.toBool());
+        lua_pushvalue(state, -1);
+        lua_setfield(state, cache, key.constData());
+        return true;
+    }
+
+    static int copyOwnedRuleMap(lua_State *state)
+    {
+        if (!lua_istable(state, 1) || !lua_getmetatable(state, 1)) return 0;
+        lua_getfield(state, -1, "__index");
+        if (lua_tocfunction(state, -1) != &lookupOwnedRule) return 0;
+        lua_pop(state, 1);
+        lua_newtable(state);
+        lua_pushvalue(state, -2);
+        lua_setmetatable(state, -2);
+        return 1;
+    }
+
+    static int lookupOwnedRule(lua_State *state)
+    {
+        QString name;
+        if (lua_type(state, 2) != LUA_TSTRING || !readBoundedString(state, 2, name)) return 0;
+        if (name == QLatin1String("_copy_seat_rules")) {
+            lua_pushcfunction(state, &copyOwnedRuleMap);
+            return 1;
+        }
+        return pushOwnedRule(state, name) ? 1 : 0;
+    }
+
+    static int nextOwnedRule(lua_State *state)
+    {
+        lua_settop(state, 2);
+        lua_pushvalue(state, 2);
+        return lua_next(state, lua_upvalueindex(1)) ? 2 : 0;
+    }
+
+    static int iterateOwnedRules(lua_State *state)
+    {
+        if (auto *scope = activeOwnedScope(state)) {
+            const auto *card = scope->m_ownedCards.value(int(lua_tointeger(state, lua_upvalueindex(2))));
+            const bool residue = lua_toboolean(state, lua_upvalueindex(3));
+            const auto names = card && residue && card->targetFixed
+                ? QStringList{scope->m_world.self.objectName} : scope->m_world.alivePlayerOrder;
+            for (const QString &name : names)
+                if (pushOwnedRule(state, name)) lua_pop(state, 1);
+        }
+        lua_pushvalue(state, lua_upvalueindex(4));
+        lua_pushcclosure(state, &nextOwnedRule, 1);
+        lua_pushnil(state);
+        lua_pushnil(state);
+        return 3;
+    }
+
+    static void materialize(lua_State *state, const QString &prototypeClass = {})
+    {
+        const DeferredWorldRules *projection = s_current;
+        if (!projection || !projection->m_prototypeSource || projection->m_state != state
+            || projection->m_token != lua_tointeger(state, lua_upvalueindex(1))) return;
+        QString playerName;
+        ViewBindings::pushBinding(state);
+        const bool valid = lua_type(state, -1) == LUA_TSTRING && readBoundedString(state, -1, playerName);
+        lua_pop(state, 1);
+        if (!valid) return;
+        const QJsonObject rules = projection->m_prototypeSource->resolvePrototypeRules(playerName,
+            projection->m_world.self.objectName, projection->m_world.revision, prototypeClass);
+        for (auto rule = rules.constBegin(); rule != rules.constEnd(); ++rule) {
+            pushQString(state, rule.key());
+            pushAIJsonValue(state, rule.value());
+            lua_rawset(state, 1);
+        }
+        if (prototypeClass.isEmpty()) {
+            lua_pushnil(state);
+            lua_setmetatable(state, 1);
+        }
+    }
+
+    static int lookup(lua_State *state)
+    {
+        QString prototypeClass;
+        if (lua_type(state, 2) != LUA_TSTRING || !readBoundedString(state, 2, prototypeClass)
+            || prototypeClass.isEmpty()) return 0;
+        materialize(state, prototypeClass);
+        lua_pushvalue(state, 2);
+        lua_rawget(state, 1);
+        return 1;
+    }
+
+    static int next(lua_State *state)
+    {
+        lua_settop(state, 2);
+        return lua_next(state, 1) ? 2 : 0;
+    }
+
+    static int iterate(lua_State *state)
+    {
+        materialize(state);
+        lua_pushcfunction(state, &next);
+        lua_pushvalue(state, 1);
+        lua_pushnil(state);
+        return 3;
+    }
+
+    lua_State *m_state;
+    const AIWorldView &m_world;
+    const AiDecisionCoordinator *m_prototypeSource;
+    const AiDecisionCoordinator *m_ownerSource;
+    const char *m_stage;
+    const lua_Integer m_token;
+    QHash<int, const AICardView *> m_ownedCards;
+    QHash<int, AICardView> m_playRules;
+    int m_seatSlots = 0;
+    int m_seatQueries = 0;
+    int m_knownQueries = 0;
+    int m_choiceCardProjectionBudget = 16384;
+    qint64 m_seatQueryNs = 0;
+    const bool m_measureSeatRules;
+    QScopedValueRollback<DeferredWorldRules *> m_scope;
+    static thread_local DeferredWorldRules *s_current;
+    static thread_local lua_Integer s_nextToken;
+};
+
+thread_local DeferredWorldRules *DeferredWorldRules::s_current = nullptr;
+thread_local lua_Integer DeferredWorldRules::s_nextToken = 0;
+
+void attachDeferredOwnPlayRules(lua_State *state, const AICardView &card)
+{
+    DeferredWorldRules::attachPlayRules(state, card);
+}
+
+void pushDeferredOwnCardSeatRules(lua_State *state, const AICardView &card, bool residue)
+{
+    DeferredWorldRules::pushOwned(state, card, residue);
+}
+
+static void pushDiscardRules(lua_State *state, const QMap<QString, QMap<QString, bool>> &rules)
+{
+    lua_createtable(state, 0, int(rules.size()));
+    for (auto who = rules.cbegin(); who != rules.cend(); ++who) {
+        lua_createtable(state, 0, int(who.value().size()));
+        for (auto zone = who.value().cbegin(); zone != who.value().cend(); ++zone) {
+            lua_pushboolean(state, zone.value());
+            setNamedField(state, zone.key());
+        }
+        setNamedField(state, who.key());
+    }
+}
+
+static void pushCardPiles(lua_State *state, const QList<AICardPileView> &piles)
+{
+    lua_createtable(state, int(piles.size()), 0);
+    for (int index = 0; index < piles.size(); ++index) {
+        const AICardPileView &pile = piles.at(index);
+        lua_createtable(state, 0, 5);
+        setStringField(state, "name", pile.name);
+        lua_pushinteger(state, pile.count);
+        lua_setfield(state, -2, "count");
+        lua_pushboolean(state, pile.open);
+        lua_setfield(state, -2, "open");
+        lua_pushboolean(state, pile.handPile);
+        lua_setfield(state, -2, "hand_pile");
+        // A closed pile exposes its count and no card identities.
+        if (pile.open) {
+            lua_createtable(state, int(pile.cardIds.size()), 0);
+            for (int cardIndex = 0; cardIndex < pile.cardIds.size(); ++cardIndex) {
+                lua_pushinteger(state, pile.cardIds.at(cardIndex));
+                lua_rawseti(state, -2, cardIndex + 1);
+            }
+            lua_setfield(state, -2, "card_ids");
+            pushAICards(state, pile.cards);
+            lua_setfield(state, -2, "cards");
+        }
+        lua_rawseti(state, -2, index + 1);
+    }
+}
+
+// Already filtered by projectWorldView. Delaying serialization never re-reads
+// Room state, even if a callback changes the board before the first access.
+bool deferSnapshotTables(const AIWorldView &world)
+{
+    return world.eventPlayerFieldsDeferred && world.isLargeIdentityRoom()
+        && !world.enableHegemony && !world.customRoles;
+}
+
+struct SnapshotTable {
+    const char *name;
+    void (*push)(lua_State *, const AIPlayerView &);
+};
+
+void pushEquipAreas(lua_State *state, const AIPlayerView &player)
+{
     lua_createtable(state, int(player.equipAreas.size()), 0);
     for (int index = 0; index < player.equipAreas.size(); ++index) {
         lua_pushinteger(state, player.equipAreas.at(index));
         lua_rawseti(state, -2, index + 1);
     }
-    lua_setfield(state, -2, "equip_areas");
+}
+
+void pushChangeSkillStates(lua_State *state, const AIPlayerView &player)
+{
     lua_createtable(state, 0, int(player.changeSkillStates.size()));
     for (auto entry = player.changeSkillStates.cbegin(); entry != player.changeSkillStates.cend(); ++entry) {
         lua_pushinteger(state, entry.value());
-        lua_setfield(state, -2, entry.key().toUtf8().constData());
+        setNamedField(state, entry.key());
     }
-    lua_setfield(state, -2, "change_skill_states");
-    lua_pushboolean(state, player.kongcheng);
-    lua_setfield(state, -2, "kongcheng");
-    lua_pushboolean(state, player.wounded);
-    lua_setfield(state, -2, "wounded");
-    lua_pushboolean(state, player.faceUp);
-    lua_setfield(state, -2, "face_up");
-    lua_pushboolean(state, player.chained);
-    lua_setfield(state, -2, "chained");
-    setStringField(state, "state", player.playerState);
-    lua_pushinteger(state, player.maxCards);
-    lua_setfield(state, -2, "max_cards");
-    lua_pushinteger(state, player.hujia);
-    lua_setfield(state, -2, "hujia");
-    lua_pushinteger(state, player.attackRange);
-    lua_setfield(state, -2, "attack_range");
-    lua_pushinteger(state, player.gender);
-    lua_setfield(state, -2, "gender");
-    lua_pushboolean(state, player.lord);
-    lua_setfield(state, -2, "lord");
+}
+
+void pushEquipSlots(lua_State *state, const AIPlayerView &player)
+{
     lua_createtable(state, 0, int(player.equipSlots.size()));
     for (auto slot = player.equipSlots.constBegin(); slot != player.equipSlots.constEnd(); ++slot) {
         lua_pushinteger(state, slot.value());
         lua_rawseti(state, -2, slot.key() + 1);
     }
-    lua_setfield(state, -2, "equip_slots");
-    setStringField(state, "kingdom", player.kingdom);
-    setStringField(state, "role", player.role);
-    setStringField(state, "controller", player.controller);
-    lua_pushboolean(state, player.roleRevealed);
-    lua_setfield(state, -2, "role_revealed");
-    lua_pushboolean(state, player.roleVisible);
-    lua_setfield(state, -2, "role_visible");
-    setStringField(state, "general", player.generalName);
-    setStringField(state, "general2", player.general2Name);
-    pushAICards(state, player.equips);
-    lua_setfield(state, -2, "equips");
+}
+
+void pushEffectiveEquips(lua_State *state, const AIPlayerView &player)
+{
     lua_createtable(state, int(player.effectiveEquips.size()), 0);
     for (int index = 0; index < player.effectiveEquips.size(); ++index) {
         const AIEffectiveEquipView &equip = player.effectiveEquips.at(index);
@@ -708,10 +1287,572 @@ void pushAIPlayerView(lua_State *state, const AIPlayerView &player)
         lua_setfield(state, -2, "nullified_for");
         lua_rawseti(state, -2, index + 1);
     }
-    lua_setfield(state, -2, "effective_equips");
-    setStringField(state, "equip_area_beneficiary", player.equipAreaBeneficiary);
-    lua_pushboolean(state, player.equipSourceEffectsKnown);
-    lua_setfield(state, -2, "equip_source_effects_known");
+}
+
+void pushPublicMarks(lua_State *state, const AIPlayerView &player)
+{
+    lua_createtable(state, 0, int(player.publicMarks.size()));
+    for (auto mark = player.publicMarks.constBegin(); mark != player.publicMarks.constEnd(); ++mark) {
+        lua_pushinteger(state, mark.value());
+        setNamedField(state, mark.key());
+    }
+}
+
+void pushDisplayCards(lua_State *state, const AIPlayerView &player)
+{
+    lua_createtable(state, int(player.displayCards.size()), 0);
+    for (int index = 0; index < player.displayCards.size(); ++index) {
+        lua_pushinteger(state, player.displayCards.at(index));
+        lua_rawseti(state, -2, index + 1);
+    }
+}
+
+void pushArmorEffectNames(lua_State *state, const AIPlayerView &player)
+{
+    lua_createtable(state, int(player.armorEffectNames.size()), 0);
+    for (int index = 0; index < player.armorEffectNames.size(); ++index) {
+        pushQString(state, player.armorEffectNames.at(index));
+        lua_rawseti(state, -2, index + 1);
+    }
+}
+
+// Keep each observer's peer table small during the roster walk. All of these
+// scalar values come from this immutable projection and are always present.
+// Materialize them together when the facade discovers implicit getters.
+static constexpr SnapshotTable peerScalars[] = {
+    {"dead", [](lua_State *state, const AIPlayerView &player) { lua_pushboolean(state, player.dead); }},
+    {"removed", [](lua_State *state, const AIPlayerView &player) { lua_pushboolean(state, player.removed); }},
+    {"in_yinni_state", [](lua_State *state, const AIPlayerView &player) { lua_pushboolean(state, player.inYinniState); }},
+    {"has_judge_area", [](lua_State *state, const AIPlayerView &player) { lua_pushboolean(state, player.hasJudgeArea); }},
+    {"kongcheng", [](lua_State *state, const AIPlayerView &player) { lua_pushboolean(state, player.kongcheng); }},
+    {"wounded", [](lua_State *state, const AIPlayerView &player) { lua_pushboolean(state, player.wounded); }},
+    {"face_up", [](lua_State *state, const AIPlayerView &player) { lua_pushboolean(state, player.faceUp); }},
+    {"chained", [](lua_State *state, const AIPlayerView &player) { lua_pushboolean(state, player.chained); }},
+    {"state", [](lua_State *state, const AIPlayerView &player) { pushQString(state, player.playerState); }},
+    {"gender", [](lua_State *state, const AIPlayerView &player) { lua_pushinteger(state, player.gender); }},
+    {"general", [](lua_State *state, const AIPlayerView &player) { pushQString(state, player.generalName); }},
+    {"general2", [](lua_State *state, const AIPlayerView &player) { pushQString(state, player.general2Name); }},
+    {"equip_area_beneficiary", [](lua_State *state, const AIPlayerView &player) { pushQString(state, player.equipAreaBeneficiary); }},
+    {"equip_source_effects_known", [](lua_State *state, const AIPlayerView &player) { lua_pushboolean(state, player.equipSourceEffectsKnown); }},
+    {"usable_wooden_ox_count", [](lua_State *state, const AIPlayerView &player) { lua_pushinteger(state, player.usableWoodenOxCount); }},
+    {"offensive_horse_correction", [](lua_State *state, const AIPlayerView &player) { lua_pushinteger(state, player.offensiveHorseCorrection); }},
+    {"defensive_horse_correction", [](lua_State *state, const AIPlayerView &player) { lua_pushinteger(state, player.defensiveHorseCorrection); }},
+    {"marks_complete", [](lua_State *state, const AIPlayerView &player) { lua_pushboolean(state, player.marksComplete); }},
+    {"skills_complete", [](lua_State *state, const AIPlayerView &player) { lua_pushboolean(state, player.skillsComplete); }},
+    {"hand_visible", [](lua_State *state, const AIPlayerView &player) { lua_pushboolean(state, player.handVisible); }},
+};
+
+// Isolated events first index names. Mode policies also inspect the
+// projected identities of every peer. Other public scalars can stay in
+// the same immutable snapshot until that peer is actually inspected.
+static constexpr SnapshotTable rosterScalars[] = {
+    {"seat", [](lua_State *state, const AIPlayerView &player) { lua_pushinteger(state, player.seat); }},
+    {"hp", [](lua_State *state, const AIPlayerView &player) { lua_pushinteger(state, player.hp); }},
+    {"max_hp", [](lua_State *state, const AIPlayerView &player) { lua_pushinteger(state, player.maxHp); }},
+    {"handcard_count", [](lua_State *state, const AIPlayerView &player) { lua_pushinteger(state, player.handcardCount); }},
+    {"phase", [](lua_State *state, const AIPlayerView &player) { lua_pushinteger(state, player.phase); }},
+    {"alive", [](lua_State *state, const AIPlayerView &player) { lua_pushboolean(state, player.alive); }},
+    {"turn_open", [](lua_State *state, const AIPlayerView &player) { lua_pushboolean(state, player.turnOpen); }},
+    {"play_open", [](lua_State *state, const AIPlayerView &player) { lua_pushboolean(state, player.playOpen); }},
+    {"hujia", [](lua_State *state, const AIPlayerView &player) { lua_pushinteger(state, player.hujia); }},
+    {"lord", [](lua_State *state, const AIPlayerView &player) { lua_pushboolean(state, player.lord); }},
+    {"kingdom", [](lua_State *state, const AIPlayerView &player) { pushQString(state, player.kingdom); }},
+    {"role", [](lua_State *state, const AIPlayerView &player) { pushQString(state, player.role); }},
+    {"controller", [](lua_State *state, const AIPlayerView &player) { pushQString(state, player.controller); }},
+    {"role_revealed", [](lua_State *state, const AIPlayerView &player) { lua_pushboolean(state, player.roleRevealed); }},
+    {"role_visible", [](lua_State *state, const AIPlayerView &player) { lua_pushboolean(state, player.roleVisible); }},
+};
+
+static constexpr SnapshotTable snapshotTables[] = {
+    {"prototype_rules", [](lua_State *state, const AIPlayerView &player) { pushAIJsonValue(state, player.prototypeRules); }},
+    {"armor_effect_names", &pushArmorEffectNames},
+    {"equip_areas", &pushEquipAreas},
+    {"change_skill_states", &pushChangeSkillStates},
+    {"equip_slots", &pushEquipSlots},
+    {"effective_equips", &pushEffectiveEquips},
+    {"public_marks", &pushPublicMarks},
+    {"skills", [](lua_State *state, const AIPlayerView &player) { pushAISkills(state, player.skills); }},
+    {"display_cards", &pushDisplayCards},
+};
+
+class DeferredWorldFields
+{
+public:
+    DeferredWorldFields(lua_State *state, const AIWorldView &world, const AiDecisionCoordinator *source,
+                        const char *stage)
+        : m_state(state), m_world(world), m_source(source), m_stage(stage),
+          m_token(++s_nextToken), m_scope(s_current,
+              source && (world.defersDiscardRules() || world.distancesDeferred) ? this : nullptr)
+    {
+        m_measure = s_current == this && qEnvironmentVariableIntValue("QSAN_AI_WV_DETAIL") == 1;
+        if (s_current == this && world.distancesDeferred && world.distanceScope == QStringLiteral("lord")) {
+            if (world.hasPolicyRoster()) {
+                m_lords = world.policyRoster.aliveLords;
+                // The viewer precedes peers, even in a mode with several lords.
+                if (world.self.lord && m_lords.size() > 1) {
+                    const qsizetype index = m_lords.indexOf(world.self.objectName);
+                    if (index > 0) m_lords.move(index, 0);
+                }
+            } else {
+                const auto addLord = [&](const AIPlayerView &seat) {
+                    if (seat.lord && world.hasAlivePlayer(seat.objectName)) m_lords << seat.objectName;
+                };
+                addLord(world.self);
+                for (const AIPlayerView &seat : world.players) addLord(seat);
+            }
+        }
+    }
+
+    ~DeferredWorldFields()
+    {
+        if (m_measure && m_decisionDiscardQueries)
+            qInfo().noquote() << "[AI_DECISION_DISCARD]" << m_stage << m_world.self.objectName
+                << m_world.revision << m_decisionDiscardQueries << m_decisionDiscardNs / 1000;
+        if (m_measure && m_distanceQueries)
+            qInfo().noquote() << (m_world.distanceScope == QStringLiteral("lord") ? "[AI_LORD_DISTANCES]" : "[AI_VIEWER_DISTANCES]")
+                << m_stage << m_world.self.objectName << m_world.revision << m_distanceQueries << m_distanceNs / 1000;
+        if (m_measure && m_queries)
+            qInfo().noquote() << "[AI_EVENT_FIELDS]"
+                << m_stage << m_world.self.objectName
+                << m_world.revision << m_queries << m_queryNs / 1000;
+    }
+
+    static bool activeFor(lua_State *state, const AIWorldView &world)
+    {
+        return s_current && s_current->m_state == state && &s_current->m_world == &world;
+    }
+
+    static ViewBindings bindings(lua_State *state, int count)
+    {
+        return ViewBindings::create(state, count, s_current->m_token, &lookup, &iterate,
+                                    "qsan.event_player_view");
+    }
+
+    static bool deferRosterScalars()
+    {
+        if (!s_current || !s_current->m_world.seatStatsDeferred) return false;
+        const QByteArrayView stage(s_current->m_stage);
+        return stage == QByteArrayView("event") || stage == QByteArrayView("policy");
+    }
+
+    // The single world table uses a constant row. Player rows start at zero
+    // for the viewer and follow the snapshot's player list.
+    static void attachWorld(lua_State *state)
+    {
+        lua_createtable(state, 0, 3);
+        const auto add = [state](const char *name, lua_CFunction function) {
+            lua_pushinteger(state, s_current->m_token);
+            lua_pushinteger(state, -1);
+            lua_pushcclosure(state, function, 2);
+            lua_setfield(state, -2, name);
+        };
+        add("__index", &lookup);
+        add("__pairs", &iterate);
+        lua_pushliteral(state, "qsan.event_world_view");
+        lua_setfield(state, -2, "__metatable");
+        lua_setmetatable(state, -2);
+    }
+
+    static void pushDistances(lua_State *state)
+    {
+        lua_newtable(state);
+        attachDistanceTable(state, 0);
+    }
+
+private:
+    struct Field {
+        const char *name;
+        AIEventPlayerField type;
+        // No default member initializers: Clang rejects them for a nested type whose
+        // constexpr table is initialized inside the enclosing class definition.
+        bool ownerOnly;
+        bool world;
+
+        bool applies(int row, const AIWorldView &view) const
+        {
+            if (type == AIEventPlayerField::CanDiscard) return row == 0 && view.defersDiscardRules();
+            if (isSeatStatistic(type)) return row >= 0 && view.seatStatsDeferred;
+            return view.eventPlayerFieldsDeferred && (world ? row < 0 : row >= 0 && (!ownerOnly || row == 0));
+        }
+    };
+
+    static constexpr Field fields[] = {
+        {"hand_cards", AIEventPlayerField::Hand, true, true},
+        {"equips", AIEventPlayerField::Equips, false, false},
+        {"judging_area", AIEventPlayerField::JudgingArea, false, false},
+        {"piles", AIEventPlayerField::Piles, false, false},
+        {"known_cards", AIEventPlayerField::KnownCards, false, false},
+        {"can_discard", AIEventPlayerField::CanDiscard, true, false},
+        {"can_slash_without_crossbow", AIEventPlayerField::CanSlashWithoutCrossbow, true, false},
+        {"max_cards", AIEventPlayerField::MaxCards, false, false},
+        {"attack_range", AIEventPlayerField::AttackRange, false, false},
+        {"attack_range_without_weapon", AIEventPlayerField::AttackRangeWithoutWeapon, false, false}
+    };
+
+    static DeferredWorldFields *current(lua_State *state)
+    {
+        auto *scope = s_current;
+        const auto token = lua_tointeger(state, lua_upvalueindex(1));
+        return scope && scope->m_state == state && scope->m_token == token ? scope : nullptr;
+    }
+
+    static void attachDistanceTable(lua_State *state, int source)
+    {
+        lua_createtable(state, 0, 3);
+        const auto add = [state, source](const char *name, lua_CFunction function) {
+            lua_pushinteger(state, s_current->m_token);
+            if (source == 0) lua_pushnil(state);
+            else lua_pushvalue(state, source);
+            lua_pushcclosure(state, function, 2);
+            lua_setfield(state, -2, name);
+        };
+        add("__index", &lookupDistance);
+        add("__pairs", &iterateDistances);
+        lua_pushliteral(state, "qsan.viewer_distances");
+        lua_setfield(state, -2, "__metatable");
+        lua_setmetatable(state, -2);
+    }
+
+    static int lookupDistance(lua_State *state)
+    {
+        auto *scope = current(state);
+        if (!scope || lua_type(state, 2) != LUA_TSTRING) return 0;
+        QString name;
+        if (!readBoundedString(state, 2, name)) return 0;
+        const AIWorldView &world = scope->m_world;
+        const int source = lua_upvalueindex(2);
+        if (lua_isnil(state, source)) {
+            if (world.distanceScope == QStringLiteral("lord")) {
+                if (!world.hasAlivePlayer(name) || scope->m_lords.isEmpty()
+                    || (scope->m_lords.size() == 1 && scope->m_lords.first() == name)) return 0;
+            } else if (name != world.self.objectName && !world.hasAlivePlayer(name)) return 0;
+            lua_newtable(state);
+            attachDistanceTable(state, 2);
+        } else {
+            QString from;
+            if (!readBoundedString(state, source, from)) return 0;
+            QElapsedTimer timer;
+            if (scope->m_measure) timer.start();
+            const auto distance = scope->m_source->resolveWorldDistance(world, from, name);
+            if (!distance) return 0;
+            if (scope->m_measure) {
+                ++scope->m_distanceQueries;
+                scope->m_distanceNs += timer.nsecsElapsed();
+            }
+            lua_pushinteger(state, *distance);
+        }
+        lua_pushvalue(state, 2);
+        lua_pushvalue(state, -2);
+        lua_rawset(state, 1);
+        return 1;
+    }
+
+    static int iterateDistances(lua_State *state)
+    {
+        if (const auto *scope = current(state)) {
+            const auto &world = scope->m_world;
+            const auto load = [state](const QString &name) {
+                pushQString(state, name);
+                lua_gettable(state, 1);
+                lua_pop(state, 1);
+            };
+            const int source = lua_upvalueindex(2);
+            if (lua_isnil(state, source)) {
+                for (const QString &name : world.alivePlayerOrder) load(name);
+                if (world.distanceScope != QStringLiteral("lord")) load(world.self.objectName);
+            } else if (world.distanceScope == QStringLiteral("lord")) {
+                for (const QString &lord : scope->m_lords) load(lord);
+            } else {
+                QString from;
+                if (readBoundedString(state, source, from) && from == world.self.objectName) {
+                    for (const QString &name : world.alivePlayerOrder)
+                        if (name != world.self.objectName) load(name);
+                } else {
+                    load(world.self.objectName);
+                }
+            }
+        }
+        lua_pushcfunction(state, &next);
+        lua_pushvalue(state, 1);
+        lua_pushnil(state);
+        return 3;
+    }
+
+    static int boundRow(lua_State *state)
+    {
+        if (lua_isinteger(state, lua_upvalueindex(2))) return -1;
+        ViewBindings::pushBinding(state);
+        const int row = lua_isinteger(state, -1) ? int(lua_tointeger(state, -1)) : -2;
+        lua_pop(state, 1);
+        return row;
+    }
+
+    template<size_t N>
+    static void materializeGroup(lua_State *state, const AIPlayerView &seat, const SnapshotTable (&items)[N])
+    {
+        for (const auto &item : items) {
+            lua_pushstring(state, item.name);
+            lua_pushvalue(state, -1);
+            lua_rawget(state, 1);
+            if (lua_isnil(state, -1)) {
+                lua_pop(state, 1);
+                item.push(state, seat);
+                lua_rawset(state, 1);
+            } else {
+                lua_pop(state, 2);
+            }
+        }
+    }
+
+    static void materializeScalars(lua_State *state, const AIPlayerView &seat)
+    {
+        if (deferRosterScalars()) materializeGroup(state, seat, rosterScalars);
+        materializeGroup(state, seat, peerScalars);
+    }
+
+    static int lookup(lua_State *state)
+    {
+        auto *scope = current(state);
+        if (!scope || lua_type(state, 2) != LUA_TSTRING) return 0;
+        size_t length = 0;
+        const char *key = lua_tolstring(state, 2, &length);
+        const QByteArrayView name(key, qsizetype(length));
+        const auto field = std::find_if(std::begin(fields), std::end(fields), [&](const Field &item) {
+            return name == QByteArrayView(item.name);
+        });
+        const AIWorldView &world = scope->m_world;
+        if (field == std::end(fields)) {
+            if (!deferSnapshotTables(world)) return 0;
+            for (const auto &table : snapshotTables) {
+                if (name != QByteArrayView(table.name)) continue;
+                const int row = boundRow(state);
+                if (row <= 0 || row > world.players.size()) return 0;
+                luaL_checkstack(state, 32, "AI event snapshot");
+                const auto &seat = world.players.at(row - 1);
+                if (table.push == &pushArmorEffectNames && !seat.armorEffectNamesKnown) return 0;
+                table.push(state, seat);
+                lua_pushvalue(state, 2);
+                lua_pushvalue(state, -2);
+                lua_rawset(state, 1);
+                return 1;
+            }
+            const auto matches = [name](const SnapshotTable &item) { return name == QByteArrayView(item.name); };
+            const bool roster = deferRosterScalars()
+                && std::any_of(std::begin(rosterScalars), std::end(rosterScalars), matches);
+            if (roster || std::any_of(std::begin(peerScalars), std::end(peerScalars), matches)) {
+                const int row = boundRow(state);
+                if (row <= 0 || row > world.players.size()) return 0;
+                const auto &seat = world.players.at(row - 1);
+                if (roster) materializeGroup(state, seat, rosterScalars);
+                else materializeGroup(state, seat, peerScalars);
+                lua_pushvalue(state, 2);
+                lua_rawget(state, 1);
+                return 1;
+            }
+            return 0;
+        }
+        const int row = boundRow(state);
+        if (row < -1 || row > world.players.size() || !field->applies(row, world)) return 0;
+        const AIPlayerView &seat = row <= 0 ? world.self : world.players.at(row - 1);
+        QElapsedTimer timer;
+        if (scope->m_measure) timer.start();
+        AiDecisionCoordinator::EventFieldValue detail;
+        if (!scope->m_source->resolveEventPlayerField(world, seat, field->type, detail)) return 0;
+        if (scope->m_measure) {
+            if (field->type == AIEventPlayerField::CanDiscard && !world.eventPlayerFieldsDeferred) {
+                ++scope->m_decisionDiscardQueries;
+                scope->m_decisionDiscardNs += timer.nsecsElapsed();
+            } else {
+                ++scope->m_queries;
+                scope->m_queryNs += timer.nsecsElapsed();
+            }
+        }
+        switch (field->type) {
+        case AIEventPlayerField::MaxCards:
+        case AIEventPlayerField::AttackRange:
+        case AIEventPlayerField::AttackRangeWithoutWeapon: lua_pushinteger(state, detail.statistic); break;
+        case AIEventPlayerField::Hand:
+        case AIEventPlayerField::KnownCards:
+        case AIEventPlayerField::Equips:
+        case AIEventPlayerField::JudgingArea: pushAICards(state, detail.cards); break;
+        case AIEventPlayerField::Piles: pushCardPiles(state, detail.piles); break;
+        case AIEventPlayerField::CanDiscard: pushDiscardRules(state, detail.canDiscard); break;
+        case AIEventPlayerField::CanSlashWithoutCrossbow:
+            lua_pushboolean(state, detail.canSlashWithoutCrossbow);
+            break;
+        }
+        lua_pushvalue(state, 2);
+        lua_pushvalue(state, -2);
+        lua_rawset(state, 1);
+        return 1;
+    }
+
+    static int next(lua_State *state)
+    {
+        lua_settop(state, 2);
+        return lua_next(state, 1) ? 2 : 0;
+    }
+
+    static int iterate(lua_State *state)
+    {
+        if (const auto *scope = current(state)) {
+            const int row = boundRow(state);
+            if (row >= -1 && row <= scope->m_world.players.size()) {
+                if (row > 0 && deferSnapshotTables(scope->m_world)) {
+                    materializeScalars(state, scope->m_world.players.at(row - 1));
+                    for (const auto &table : snapshotTables) {
+                        lua_getfield(state, 1, table.name);
+                        lua_pop(state, 1);
+                    }
+                }
+                for (const Field &field : fields) {
+                    if (!field.applies(row, scope->m_world)) continue;
+                    lua_getfield(state, 1, field.name);
+                    lua_pop(state, 1);
+                }
+            }
+        }
+        lua_pushcfunction(state, &next);
+        lua_pushvalue(state, 1);
+        lua_pushnil(state);
+        return 3;
+    }
+
+    lua_State *m_state;
+    const AIWorldView &m_world;
+    const AiDecisionCoordinator *m_source;
+    const char *m_stage;
+    lua_Integer m_token;
+    bool m_measure = false;
+    int m_queries = 0;
+    qint64 m_queryNs = 0;
+    int m_decisionDiscardQueries = 0;
+    qint64 m_decisionDiscardNs = 0;
+    QStringList m_lords;
+    int m_distanceQueries = 0;
+    qint64 m_distanceNs = 0;
+    QScopedValueRollback<DeferredWorldFields *> m_scope;
+    static thread_local DeferredWorldFields *s_current;
+    static thread_local lua_Integer s_nextToken;
+};
+
+thread_local DeferredWorldFields *DeferredWorldFields::s_current = nullptr;
+thread_local lua_Integer DeferredWorldFields::s_nextToken = 0;
+
+void pushAIPlayerView(lua_State *state, const AIPlayerView &player, const ViewBindings &prototypes,
+                      const ViewBindings &fields, int row, const QByteArray *encodedName,
+                      bool deferEvent, bool deferDiscardRules, bool deferStats,
+                      bool deferTables = false, bool deferRoster = false, bool preloadPolicy = false)
+{
+    const int capacity = deferRoster ? (preloadPolicy ? 8 : 1) : (deferTables ? (preloadPolicy ? 17 : 16) : 56);
+    lua_createtable(state, 0, capacity);
+    if (encodedName) lua_pushlstring(state, encodedName->constData(), size_t(encodedName->size()));
+    else pushQString(state, player.objectName);
+    lua_setfield(state, -2, "object_name");
+    if (!deferRoster) {
+        lua_pushinteger(state, player.seat);
+        lua_setfield(state, -2, "seat");
+        lua_pushinteger(state, player.hp);
+        lua_setfield(state, -2, "hp");
+        lua_pushinteger(state, player.maxHp);
+        lua_setfield(state, -2, "max_hp");
+        lua_pushinteger(state, player.handcardCount);
+        lua_setfield(state, -2, "handcard_count");
+        lua_pushinteger(state, player.phase);
+        lua_setfield(state, -2, "phase");
+    }
+    if (!deferRoster || preloadPolicy) {
+        lua_pushboolean(state, player.alive);
+        lua_setfield(state, -2, "alive");
+    }
+    if (!deferTables) {
+        lua_pushboolean(state, player.dead);
+        lua_setfield(state, -2, "dead");
+        lua_pushboolean(state, player.removed);
+        lua_setfield(state, -2, "removed");
+        lua_pushboolean(state, player.inYinniState);
+        lua_setfield(state, -2, "in_yinni_state");
+    }
+    if (!deferRoster) {
+        lua_pushboolean(state, player.turnOpen);
+        lua_setfield(state, -2, "turn_open");
+        lua_pushboolean(state, player.playOpen);
+        lua_setfield(state, -2, "play_open");
+    }
+    if (!deferStats) {
+        lua_pushinteger(state, player.attackRangeWithoutWeapon);
+        lua_setfield(state, -2, "attack_range_without_weapon");
+        lua_pushinteger(state, player.maxCards);
+        lua_setfield(state, -2, "max_cards");
+        lua_pushinteger(state, player.attackRange);
+        lua_setfield(state, -2, "attack_range");
+    }
+    if (prototypes.meta) {
+        lua_newtable(state);
+        pushQString(state, player.objectName);
+        prototypes.attach(state);
+        lua_setfield(state, -2, "prototype_rules");
+    } else if (!deferTables) {
+        pushAIJsonValue(state, player.prototypeRules);
+        lua_setfield(state, -2, "prototype_rules");
+    }
+    if (!deferTables) {
+        lua_pushboolean(state, player.hasJudgeArea);
+        lua_setfield(state, -2, "has_judge_area");
+        pushEquipAreas(state, player);
+        lua_setfield(state, -2, "equip_areas");
+        pushChangeSkillStates(state, player);
+        lua_setfield(state, -2, "change_skill_states");
+        lua_pushboolean(state, player.kongcheng);
+        lua_setfield(state, -2, "kongcheng");
+        lua_pushboolean(state, player.wounded);
+        lua_setfield(state, -2, "wounded");
+        lua_pushboolean(state, player.faceUp);
+        lua_setfield(state, -2, "face_up");
+        lua_pushboolean(state, player.chained);
+        lua_setfield(state, -2, "chained");
+        setStringField(state, "state", player.playerState);
+    }
+    if (!deferRoster) {
+        lua_pushinteger(state, player.hujia);
+        lua_setfield(state, -2, "hujia");
+    }
+    if (!deferTables) {
+        lua_pushinteger(state, player.gender);
+        lua_setfield(state, -2, "gender");
+    }
+    if (!deferRoster || preloadPolicy) {
+        lua_pushboolean(state, player.lord);
+        lua_setfield(state, -2, "lord");
+    }
+    if (!deferTables) {
+        pushEquipSlots(state, player);
+        lua_setfield(state, -2, "equip_slots");
+    }
+    if (!deferRoster) setStringField(state, "kingdom", player.kingdom);
+    if (!deferRoster || preloadPolicy) {
+        setStringField(state, "role", player.role);
+        setStringField(state, "controller", player.controller);
+        lua_pushboolean(state, player.roleRevealed);
+        lua_setfield(state, -2, "role_revealed");
+        lua_pushboolean(state, player.roleVisible);
+        lua_setfield(state, -2, "role_visible");
+    }
+    if (!deferTables) {
+        setStringField(state, "general", player.generalName);
+        setStringField(state, "general2", player.general2Name);
+    }
+    if (!deferEvent) {
+        pushAICards(state, player.equips);
+        lua_setfield(state, -2, "equips");
+    }
+    if (!deferTables) {
+        pushEffectiveEquips(state, player);
+        lua_setfield(state, -2, "effective_equips");
+        setStringField(state, "equip_area_beneficiary", player.equipAreaBeneficiary);
+        lua_pushboolean(state, player.equipSourceEffectsKnown);
+        lua_setfield(state, -2, "equip_source_effects_known");
+    }
     if (!player.armorEffectsBySource.isEmpty()) {
         lua_createtable(state, 0, int(player.armorEffectsBySource.size()));
         for (auto entry = player.armorEffectsBySource.cbegin(); entry != player.armorEffectsBySource.cend(); ++entry) {
@@ -720,53 +1861,60 @@ void pushAIPlayerView(lua_State *state, const AIPlayerView &player)
                 pushQString(state, entry.value().at(armor));
                 lua_rawseti(state, -2, armor + 1);
             }
-            lua_setfield(state, -2, entry.key().toUtf8().constData());
+            setNamedField(state, entry.key());
         }
         lua_setfield(state, -2, "armor_effects_by_source");
     }
-    lua_pushinteger(state, player.usableWoodenOxCount);
-    lua_setfield(state, -2, "usable_wooden_ox_count");
-    lua_pushinteger(state, player.offensiveHorseCorrection);
-    lua_setfield(state, -2, "offensive_horse_correction");
-    lua_pushinteger(state, player.defensiveHorseCorrection);
-    lua_setfield(state, -2, "defensive_horse_correction");
+    if (!deferTables) {
+        lua_pushinteger(state, player.usableWoodenOxCount);
+        lua_setfield(state, -2, "usable_wooden_ox_count");
+        lua_pushinteger(state, player.offensiveHorseCorrection);
+        lua_setfield(state, -2, "offensive_horse_correction");
+        lua_pushinteger(state, player.defensiveHorseCorrection);
+        lua_setfield(state, -2, "defensive_horse_correction");
+    }
     if (player.usableHandPileKnown) {
         pushAICards(state, player.usableHandPile);
         lua_setfield(state, -2, "usable_hand_pile");
     }
-    pushAICards(state, player.judgingArea);
-    lua_setfield(state, -2, "judging_area");
-    lua_createtable(state, 0, int(player.publicMarks.size()));
-    for (auto mark = player.publicMarks.constBegin(); mark != player.publicMarks.constEnd(); ++mark) {
-        lua_pushinteger(state, mark.value());
-        const QByteArray key = mark.key().toUtf8();
-        lua_setfield(state, -2, key.constData());
+    if (!deferEvent) {
+        pushAICards(state, player.judgingArea);
+        lua_setfield(state, -2, "judging_area");
     }
-    lua_setfield(state, -2, "public_marks");
-    lua_pushboolean(state, player.marksComplete);
-    lua_setfield(state, -2, "marks_complete");
-    pushAISkills(state, player.skills);
-    lua_setfield(state, -2, "skills");
-    lua_pushboolean(state, player.skillsComplete);
-    lua_setfield(state, -2, "skills_complete");
-    pushAICards(state, player.knownCards);
-    lua_setfield(state, -2, "known_cards");
-    lua_pushboolean(state, player.handVisible);
-    lua_setfield(state, -2, "hand_visible");
+    if (!deferTables || preloadPolicy) {
+        pushPublicMarks(state, player);
+        lua_setfield(state, -2, "public_marks");
+    }
+    if (!deferTables) {
+        lua_pushboolean(state, player.marksComplete);
+        lua_setfield(state, -2, "marks_complete");
+    }
+    // The isolated event facade builds its per-observer skill index on first
+    // access. DeferredWorldFields supplies the original projected rows.
+    if (!deferTables) {
+        pushAISkills(state, player.skills);
+        lua_setfield(state, -2, "skills");
+        lua_pushboolean(state, player.skillsComplete);
+        lua_setfield(state, -2, "skills_complete");
+    }
+    if (!deferEvent) {
+        pushAICards(state, player.knownCards);
+        lua_setfield(state, -2, "known_cards");
+    }
+    if (!deferTables) {
+        lua_pushboolean(state, player.handVisible);
+        lua_setfield(state, -2, "hand_visible");
+    }
     if (player.armorEffectKnown)
         setStringField(state, "active_armor_name", player.activeArmorName);
-    if (player.armorEffectNamesKnown) {
-        lua_createtable(state, int(player.armorEffectNames.size()), 0);
-        for (int index = 0; index < player.armorEffectNames.size(); ++index) {
-            pushQString(state, player.armorEffectNames.at(index));
-            lua_rawseti(state, -2, index + 1);
-        }
+    if (player.armorEffectNamesKnown && !deferTables) {
+        pushArmorEffectNames(state, player);
         lua_setfield(state, -2, "armor_effect_names");
     }
     if (player.privateFlagsVisible) {
         lua_createtable(state, int(player.privateFlags.size()), 0);
         for (int index = 0; index < player.privateFlags.size(); ++index) {
-            lua_pushstring(state, player.privateFlags.at(index).toUtf8().constData());
+            pushCString(state, player.privateFlags.at(index));
             lua_rawseti(state, -2, index + 1);
         }
         lua_setfield(state, -2, "flags");
@@ -781,18 +1929,14 @@ void pushAIPlayerView(lua_State *state, const AIPlayerView &player)
         lua_setfield(state, -2, "skipped_phases");
     }
     if (player.ownStateVisible) {
-        lua_pushboolean(state, player.canSlashWithoutCrossbow);
-        lua_setfield(state, -2, "can_slash_without_crossbow");
-        lua_createtable(state, 0, int(player.canDiscard.size()));
-        for (auto who = player.canDiscard.cbegin(); who != player.canDiscard.cend(); ++who) {
-            lua_createtable(state, 0, int(who.value().size()));
-            for (auto zone = who.value().cbegin(); zone != who.value().cend(); ++zone) {
-                lua_pushboolean(state, zone.value());
-                lua_setfield(state, -2, zone.key().toUtf8().constData());
+        if (!deferEvent) {
+            lua_pushboolean(state, player.canSlashWithoutCrossbow);
+            lua_setfield(state, -2, "can_slash_without_crossbow");
+            if (!deferDiscardRules) {
+                pushDiscardRules(state, player.canDiscard);
+                lua_setfield(state, -2, "can_discard");
             }
-            lua_setfield(state, -2, who.key().toUtf8().constData());
         }
-        lua_setfield(state, -2, "can_discard");
         pushAIJsonValue(state, player.tags);
         lua_setfield(state, -2, "tags");
         pushAIJsonValue(state, player.properties);
@@ -802,41 +1946,22 @@ void pushAIPlayerView(lua_State *state, const AIPlayerView &player)
         lua_createtable(state, 0, int(player.usedHistory.size()));
         for (auto entry = player.usedHistory.cbegin(); entry != player.usedHistory.cend(); ++entry) {
             lua_pushinteger(state, entry.value());
-            lua_setfield(state, -2, entry.key().toUtf8().constData());
+            setNamedField(state, entry.key());
         }
         lua_setfield(state, -2, "used_history");
     }
-    lua_createtable(state, int(player.piles.size()), 0);
-    for (int index = 0; index < player.piles.size(); ++index) {
-        const AICardPileView &pile = player.piles.at(index);
-        lua_createtable(state, 0, 5);
-        setStringField(state, "name", pile.name);
-        lua_pushinteger(state, pile.count);
-        lua_setfield(state, -2, "count");
-        lua_pushboolean(state, pile.open);
-        lua_setfield(state, -2, "open");
-        lua_pushboolean(state, pile.handPile);
-        lua_setfield(state, -2, "hand_pile");
-        // A closed pile has no id list at all: absent means unknown, not empty.
-        if (pile.open) {
-            lua_createtable(state, int(pile.cardIds.size()), 0);
-            for (int cardIndex = 0; cardIndex < pile.cardIds.size(); ++cardIndex) {
-                lua_pushinteger(state, pile.cardIds.at(cardIndex));
-                lua_rawseti(state, -2, cardIndex + 1);
-            }
-            lua_setfield(state, -2, "card_ids");
-            pushAICards(state, pile.cards);
-            lua_setfield(state, -2, "cards");
-        }
-        lua_rawseti(state, -2, index + 1);
+    if (!deferEvent) {
+        pushCardPiles(state, player.piles);
+        lua_setfield(state, -2, "piles");
     }
-    lua_setfield(state, -2, "piles");
-    lua_createtable(state, int(player.displayCards.size()), 0);
-    for (int index = 0; index < player.displayCards.size(); ++index) {
-        lua_pushinteger(state, player.displayCards.at(index));
-        lua_rawseti(state, -2, index + 1);
+    if (!deferTables) {
+        pushDisplayCards(state, player);
+        lua_setfield(state, -2, "display_cards");
     }
-    lua_setfield(state, -2, "display_cards");
+    if (deferEvent || deferStats || deferDiscardRules) {
+        lua_pushinteger(state, row);
+        fields.attach(state);
+    }
 }
 
 void pushAIEvent(lua_State *state, const AIEventView &event)
@@ -844,7 +1969,7 @@ void pushAIEvent(lua_State *state, const AIEventView &event)
     lua_createtable(state, 0, 22);
     lua_pushinteger(state, lua_Integer(event.sequence));
     lua_setfield(state, -2, "sequence");
-    setStringField(state, "revision", QString::number(event.revision));
+    setDecimalField(state, "revision", event.revision);
     lua_pushinteger(state, event.triggerEvent);
     lua_setfield(state, -2, "trigger_event");
     setStringField(state, "kind", event.kind);
@@ -866,13 +1991,13 @@ void pushAIEvent(lua_State *state, const AIEventView &event)
         lua_rawseti(state, -2, targetIndex + 1);
     }
     lua_setfield(state, -2, "targets");
-    QList<int> ids = event.cardIds;
-    ids << event.privateCardIds;
-    lua_createtable(state, int(ids.size()), 0);
-    for (int idIndex = 0; idIndex < ids.size(); ++idIndex) {
-        lua_pushinteger(state, ids.at(idIndex));
-        lua_rawseti(state, -2, idIndex + 1);
-    }
+    lua_createtable(state, int(event.cardIds.size() + event.privateCardIds.size()), 0);
+    lua_Integer idIndex = 0;
+    for (const auto *ids : {&event.cardIds, &event.privateCardIds})
+        for (int id : *ids) {
+            lua_pushinteger(state, id);
+            lua_rawseti(state, -2, ++idIndex);
+        }
     lua_setfield(state, -2, "card_ids");
     setStringField(state, "card_class", event.cardClass);
     setStringField(state, "card_skill", event.cardSkill);
@@ -888,9 +2013,9 @@ void pushAIEvent(lua_State *state, const AIEventView &event)
     lua_setfield(state, -2, "details");
 }
 
-void pushAIWorldView(lua_State *state, const AIWorldView &world)
+void pushAIWorldView(lua_State *state, const AIWorldView &world, bool policy = false)
 {
-    lua_createtable(state, 0, 11);
+    lua_createtable(state, 0, 24);
     setStringField(state, "mode_id", world.modeId);
     setStringField(state, "distance_scope", world.distanceScope);
     lua_pushboolean(state, world.customRoles);
@@ -901,42 +2026,76 @@ void pushAIWorldView(lua_State *state, const AIWorldView &world)
         pushAIJsonValue(state, world.hegemonyFacts);
         lua_setfield(state, -2, "hegemony_facts");
     }
-    setStringField(state, "revision", QString::number(world.revision));
-    pushAIPlayerView(state, world.self);
-    lua_setfield(state, -2, "self");
+    setDecimalField(state, "revision", world.revision);
+    const bool deferPrototypeRules = DeferredWorldRules::activeFor(state, world);
+    const bool deferWorldFields = DeferredWorldFields::activeFor(state, world);
+    const bool deferEventFields = deferWorldFields && world.eventPlayerFieldsDeferred;
+    const bool deferStats = deferWorldFields && world.seatStatsDeferred;
+    const bool deferDiscard = deferWorldFields && world.defersDiscardRules();
+    const int worldIndex = lua_gettop(state);
+    const int seats = int(world.players.size()) + 1;
+    luaL_checkstack(state, 32, "AI world view");
+    const auto prototypes = deferPrototypeRules ? DeferredWorldRules::bindings(state, seats) : ViewBindings{};
+    const auto fields = deferEventFields || deferStats || deferDiscard
+        ? DeferredWorldFields::bindings(state, deferEventFields || deferStats ? seats : 1) : ViewBindings{};
+    const auto *roster = world.hasPolicyRoster() ? &world.policyRoster : nullptr;
+    const auto encodedName = [&](qsizetype slot) -> const QByteArray * {
+        if (!roster) return nullptr;
+        return &roster->seats.at(AIPolicyRoster::rowForSlot(slot, world.policyViewerRow)).key;
+    };
+    pushAIPlayerView(state, world.self, prototypes, fields, 0, encodedName(0), deferEventFields, deferDiscard, deferStats);
+    lua_setfield(state, worldIndex, "self");
     lua_createtable(state, int(world.players.size()), 0);
+    const bool deferTables = deferEventFields && deferSnapshotTables(world);
+    const bool deferRoster = deferTables && DeferredWorldFields::deferRosterScalars();
+    // Every policy invocation reads the projected clear epochs, so put
+    // public_marks in the original allocation instead of rehashing each peer.
+    const bool preloadPolicy = policy && deferTables;
     for (int index = 0; index < world.players.size(); ++index) {
-        pushAIPlayerView(state, world.players.at(index));
+        pushAIPlayerView(state, world.players.at(index), prototypes, fields, index + 1, encodedName(index + 1),
+                         deferEventFields, false, deferStats, deferTables, deferRoster, preloadPolicy);
         lua_rawseti(state, -2, index + 1);
     }
-    lua_setfield(state, -2, "players");
-    pushAICards(state, world.handCards);
-    lua_setfield(state, -2, "hand_cards");
+    lua_setfield(state, worldIndex, "players");
+    lua_settop(state, worldIndex);
+    if (!deferEventFields) {
+        pushAICards(state, world.handCards);
+        lua_setfield(state, -2, "hand_cards");
+    }
     pushAICards(state, world.discardPile);
     lua_setfield(state, -2, "discard_pile");
     // IDs only: RoomView resolves these against this request's visible players.
-    lua_createtable(state, int(world.playerOrder.size()), 0);
-    for (int index = 0; index < world.playerOrder.size(); ++index) {
-        pushQString(state, world.playerOrder.at(index));
-        lua_rawseti(state, -2, index + 1);
-    }
-    lua_setfield(state, -2, "player_order");
-    lua_createtable(state, int(world.alivePlayerOrder.size()), 0);
-    for (int index = 0; index < world.alivePlayerOrder.size(); ++index) {
-        pushQString(state, world.alivePlayerOrder.at(index));
-        lua_rawseti(state, -2, index + 1);
-    }
-    lua_setfield(state, -2, "alive_player_order");
-    lua_createtable(state, 0, int(world.distances.size()));
-    for (auto from = world.distances.constBegin(); from != world.distances.constEnd(); ++from) {
-        lua_createtable(state, 0, int(from.value().size()));
-        for (auto to = from.value().constBegin(); to != from.value().constEnd(); ++to) {
-            lua_pushinteger(state, to.value());
-            const QByteArray key = to.key().toUtf8();
-            lua_setfield(state, -2, key.constData());
+    const auto pushOrder = [state](const QStringList &names, const QList<QByteArray> *keys) {
+        lua_createtable(state, int(names.size()), 0);
+        if (keys && keys->size() == names.size()) {
+            int slot = 0;
+            for (const auto &key : *keys) {
+                lua_pushlstring(state, key.constData(), size_t(key.size()));
+                lua_rawseti(state, -2, ++slot);
+            }
+        } else {
+            for (int i = 0; i < names.size(); ++i) {
+                pushQString(state, names.at(i));
+                lua_rawseti(state, -2, i + 1);
+            }
         }
-        const QByteArray key = from.key().toUtf8();
-        lua_setfield(state, -2, key.constData());
+    };
+    pushOrder(world.playerOrder, roster ? &roster->playerOrder : nullptr);
+    lua_setfield(state, -2, "player_order");
+    pushOrder(world.alivePlayerOrder, roster ? &roster->alivePlayerOrder : nullptr);
+    lua_setfield(state, -2, "alive_player_order");
+    if (deferWorldFields && world.distancesDeferred) {
+        DeferredWorldFields::pushDistances(state);
+    } else {
+        lua_createtable(state, 0, int(world.distances.size()));
+        for (auto from = world.distances.constBegin(); from != world.distances.constEnd(); ++from) {
+            lua_createtable(state, 0, int(from.value().size()));
+            for (auto to = from.value().constBegin(); to != from.value().constEnd(); ++to) {
+                lua_pushinteger(state, to.value());
+                setNamedField(state, to.key());
+            }
+            setNamedField(state, from.key());
+        }
     }
     lua_setfield(state, -2, "distances");
     lua_createtable(state, int(world.events.size()), 0);
@@ -961,13 +2120,16 @@ void pushAIWorldView(lua_State *state, const AIWorldView &world)
     lua_setfield(state, -2, "ai_humanized");
     lua_pushboolean(state, world.aiChatEnabled);
     lua_setfield(state, -2, "ai_chat_enabled");
-    pushAIJsonValue(state, QJsonObject{{"origin_ai_delay", world.originAiDelay},
-                                     {"humanized", world.aiHumanized}});
+    lua_createtable(state, 0, 2);
+    lua_pushboolean(state, world.aiHumanized);
+    lua_setfield(state, -2, "humanized");
+    setIntegerField(state, "origin_ai_delay", world.originAiDelay);
     lua_setfield(state, -2, "response_policy");
     if (world.roleCountsKnown) {
         pushAIJsonValue(state, world.roleCounts);
         lua_setfield(state, -2, "role_counts");
     }
+    if (deferEventFields) DeferredWorldFields::attachWorld(state);
 }
 
 }
@@ -977,7 +2139,10 @@ void AiLuaRuntime::pushWorldView(lua_State *state, const AIWorldView &world)
     pushAIWorldView(state, world);
 }
 
-void AiLuaRuntime::evaluateModePolicy(LuaRuntime &runtime, AIWorldView &world, bool viewerOnly)
+void AiLuaRuntime::evaluateModePolicy(LuaRuntime &runtime, AIWorldView &world, bool viewerOnly,
+                                     const AiDecisionCoordinator *projectionSource,
+                                     const AiDecisionCoordinator *ownerRuleSource,
+                                     const AiDecisionCoordinator *eventSource)
 {
     world.modePolicy = QJsonObject{{"managed", world.customRoles},
         {"relations", QJsonObject()}, {"objectives", QJsonObject()}};
@@ -1016,7 +2181,9 @@ void AiLuaRuntime::evaluateModePolicy(LuaRuntime &runtime, AIWorldView &world, b
     }
     lua_pushboolean(state, true);
     lua_setfield(state, LUA_REGISTRYINDEX, "qsan.mode_ai.active");
-    pushAIWorldView(state, world);
+    DeferredWorldRules deferredRules(state, world, projectionSource, ownerRuleSource, "policy");
+    DeferredWorldFields worldFields(state, world, eventSource, "policy");
+    pushAIWorldView(state, world, true);
     lua_pushboolean(state, viewerOnly);
     const int status = LuaRuntime::protectedCall(state, 2, 1, 0);
     lua_pushboolean(state, false);
@@ -1050,27 +2217,50 @@ void AiLuaRuntime::evaluateModePolicy(LuaRuntime &runtime, AIWorldView &world, b
     lua_getfield(state, result, "predictable");
     world.modePolicy.insert("predictable", bool(lua_toboolean(state, -1)));
     lua_pop(state, 1);
-    QStringList names{world.self.objectName};
-    for (const AIPlayerView &player : world.players) names << player.objectName;
+    // Query Lua in viewer-first order, including any __index calls. Keep
+    // values local to this invocation; only names and sorted indices are shared.
+    const qsizetype viewer = viewerOnly && world.hasPolicyRoster() ? world.policyViewerRow : -1;
+    AIPolicyRoster local;
+    if (viewer < 0) {
+        local.seats.reserve(world.players.size() + 1);
+        local.sortedRows.reserve(world.players.size() + 1);
+        local.append(world.self.objectName);
+        for (const auto &player : std::as_const(world.players)) local.append(player.objectName);
+        if (world.isLargeIdentityRoom()) {
+            std::stable_sort(local.sortedRows.begin(), local.sortedRows.end(), [&](qsizetype a, qsizetype b) {
+                return local.seats.at(a).name < local.seats.at(b).name;
+            });
+        }
+    }
+    const AIPolicyRoster &roster = viewer < 0 ? local : world.policyRoster;
+    const auto &seats = roster.seats;
+    const auto rowForSlot = [viewer](qsizetype slot) { return AIPolicyRoster::rowForSlot(slot, viewer); };
+    struct PolicyValue {
+        QString relation;
+        double objective = std::numeric_limits<double>::quiet_NaN();
+    };
+    QList<PolicyValue> values(seats.size());
     QJsonObject relations;
     lua_getfield(state, result, "relations");
     if (lua_istable(state, -1)) {
-        const QStringList sources = viewerOnly ? QStringList{world.self.objectName} : names;
-        for (const QString &from : sources) {
-            lua_getfield(state, -1, from.toUtf8().constData());
+        const qsizetype sourceCount = viewerOnly ? 1 : seats.size();
+        for (qsizetype i = 0; i < sourceCount; ++i) {
+            const auto &source = seats.at(rowForSlot(i));
+            lua_getfield(state, -1, source.key.constData());
             QJsonObject row;
             if (lua_istable(state, -1)) {
-                for (const QString &to : names) {
-                    lua_getfield(state, -1, to.toUtf8().constData());
-                    QString relation;
-                    if (lua_type(state, -1) == LUA_TSTRING && readBoundedString(state, -1, relation)
-                        && (relation == "friend" || relation == "enemy"
-                            || relation == "neutral" || relation == "unknown"))
-                        row.insert(to, relation);
+                for (qsizetype slot = 0; slot < seats.size(); ++slot) {
+                    const qsizetype index = rowForSlot(slot);
+                    lua_getfield(state, -1, seats.at(index).key.constData());
+                    values[index].relation = readModeRelation(state);
                     lua_pop(state, 1);
                 }
+                for (qsizetype index : roster.sortedRows) {
+                    const auto &relation = values.at(index).relation;
+                    if (!relation.isEmpty()) row.insert(seats.at(index).name, relation);
+                }
             }
-            relations.insert(from, row);
+            relations.insert(source.name, row);
             lua_pop(state, 1);
         }
     }
@@ -1079,12 +2269,17 @@ void AiLuaRuntime::evaluateModePolicy(LuaRuntime &runtime, AIWorldView &world, b
     QJsonObject objectives;
     lua_getfield(state, result, "objectives");
     if (lua_istable(state, -1)) {
-        for (const QString &name : names) {
-            lua_getfield(state, -1, name.toUtf8().constData());
+        for (qsizetype slot = 0; slot < seats.size(); ++slot) {
+            const qsizetype index = rowForSlot(slot);
+            lua_getfield(state, -1, seats.at(index).key.constData());
             const double value = lua_tonumber(state, -1);
             if (lua_type(state, -1) == LUA_TNUMBER && std::isfinite(value)
-                && value >= -5 && value <= 5) objectives.insert(name, value);
+                && value >= -5 && value <= 5) values[index].objective = value;
             lua_pop(state, 1);
+        }
+        for (qsizetype index : roster.sortedRows) {
+            const double value = values.at(index).objective;
+            if (std::isfinite(value)) objectives.insert(seats.at(index).name, value);
         }
     }
     lua_pop(state, 1);
@@ -1106,8 +2301,13 @@ void AiLuaRuntime::evaluateModePolicy(LuaRuntime &runtime, AIWorldView &world, b
              "strategy_flags", "strategy_marks", "strategy_flags_cleared"}) {
         lua_getfield(state, result, key);
         QJsonValue value;
-        if (!lua_isnil(state, -1) && readLuaPolicyValue(state, -1, value, 0, budget))
+        // Count a row and its four role values only to decide if a preflight may pay off.
+        if (viewerOnly && QByteArrayView(key) == QByteArrayView("role_values") && deferSnapshotTables(world)
+            && world.players.size() > budget / 5 && numericRowsExceedBudget(state, budget)) {
+            budget = -1; // Same first rejected node. Still probe every remaining policy field.
+        } else if (!lua_isnil(state, -1) && readLuaPolicyValue(state, -1, value, 0, budget)) {
             world.modePolicy.insert(QString::fromLatin1(key), value);
+        }
         lua_pop(state, 1);
     }
     lua_settop(state, top);
@@ -1273,7 +2473,8 @@ qint64 AiLuaRuntime::scaledInstructionBudget() const
     return m_instructionBudget;
 }
 
-AIResult AiLuaRuntime::decideIsolated(const AIRequest &request, int budgetScale)
+AIResult AiLuaRuntime::decideIsolated(const AIRequest &request, const AiDecisionCoordinator *projectionSource,
+                                      int budgetScale, const AiDecisionCoordinator *ownerRuleSource)
 {
     AiDecisionPhase attemptPhase(request, "isolated_attempt", budgetScale);
     AIResult result;
@@ -1287,10 +2488,13 @@ AIResult AiLuaRuntime::decideIsolated(const AIRequest &request, int budgetScale)
         LuaRuntime::Binding luaBinding(m_lua);
         ExecutionBinding executionBinding(*this);
         QScopedValueRollback<const AIRequest *> decisionScope(currentAiDecision, &request);
+        QScopedValueRollback<const AiDecisionCoordinator *> projectionScope(currentAiProjectionSource, projectionSource);
         // Interrupted Lua callbacks must not retain native planning handles.
         const auto clearSDScopes = qScopeGuard([&] { m_originalSDScopes.clear(); });
         QScopedValueRollback<int> scaleScope(currentAiBudgetScale, budgetScale);
         lua_State *state = m_lua.state();
+        DeferredWorldRules deferredRules(state, request.worldView, projectionSource, ownerRuleSource, "decision");
+        DeferredWorldFields worldFields(state, request.worldView, ownerRuleSource, "decision");
         lua_getglobal(state, "ai_decide");
         if (!lua_isfunction(state, -1)) {
             lua_pop(state, 1);
@@ -1456,7 +2660,8 @@ AIResult AiLuaRuntime::decideIsolated(const AIRequest &request, int budgetScale)
 }
 
 bool AiLuaRuntime::processEvent(const AIWorldView &world, const AIEventView &event,
-                                LuaRuntime &modeRuntime, QString *error)
+                                LuaRuntime &modeRuntime, QString *error,
+                                const AiDecisionCoordinator *eventSource)
 {
     if (error)
         error->clear();
@@ -1485,6 +2690,7 @@ bool AiLuaRuntime::processEvent(const AIWorldView &world, const AIEventView &eve
             lua_settop(state, top);
             return fail(QStringLiteral("AI_EVENT_UNHANDLED"));
         }
+        DeferredWorldFields eventFields(state, world, eventSource, "event");
         pushAIWorldView(state, world);
         pushAIEvent(state, event);
         m_instructionsRemaining = scaledInstructionBudget();
@@ -1553,6 +2759,7 @@ bool AiLuaRuntime::processEvent(const AIWorldView &world, const AIEventView &eve
         lua_settop(state, top);
         return fail(QStringLiteral("AI_EVENT_MODE_UNAVAILABLE"));
     }
+    DeferredWorldFields eventFields(state, world, eventSource, "intentions");
     pushAIWorldView(state, world);
     lua_createtable(state, deltas.size(), 0);
     for (int index = 0; index < deltas.size(); ++index) {
@@ -1686,7 +2893,7 @@ void AiLuaRuntime::commitOriginalSDChoices(const AIRequest &request, const AIRes
 void AiLuaRuntime::observeOriginalSDUse(int triggerEvent, const CardUseStruct &use)
 {
     if (!use.from || !use.card || (triggerEvent != CardUsed && triggerEvent != CardFinished)) return;
-    const qint64 event = m_room->historyParent(m_room->currentHistoryEventId(), "use_card", true).value("id").toLongLong();
+    const qint64 event = m_room->resolutionHistory().currentEventIdOfKind(QStringLiteral("use_card"));
     if (event <= 0) return;
     const QVariantMap source = m_room->historyCardSnapshot(use.card);
     for (auto it = m_originalSDSelections.begin(); it != m_originalSDSelections.end();) {
@@ -2030,6 +3237,8 @@ bool AiLuaRuntime::installSandbox(QString *error)
     lua_setglobal(state, "ai_evaluate_card");
     lua_pushcfunction(state, &AiLuaRuntime::luaMakeFacadeIndex);
     lua_setglobal(state, "ai_make_facade_index");
+    lua_pushcfunction(state, &makeFacadeScalarGetter);
+    lua_setglobal(state, "ai_make_scalar_getter");
     lua_pushlightuserdata(state, this);
     lua_pushcclosure(state, &AiLuaRuntime::luaWithOwnerRange, 1);
     lua_setglobal(state, "ai_with_owner_range");
@@ -2449,19 +3658,9 @@ static const char *aiDecisionKindName(AIRequest::DecisionKind kind)
     return "unknown";
 }
 
-static void pushAICardCandidate(lua_State *state, const AICardCandidateView &candidate)
+template <typename TargetView>
+static void pushAICardTargets(lua_State *state, const TargetView &candidate)
 {
-    lua_createtable(state, 0, 8);
-    lua_pushinteger(state, candidate.candidateId);
-    lua_setfield(state, -2, "candidate_id");
-    lua_pushinteger(state, candidate.cardId);
-    lua_setfield(state, -2, "card_id");
-    lua_pushboolean(state, candidate.available);
-    lua_setfield(state, -2, "available");
-    lua_pushboolean(state, candidate.limited);
-    lua_setfield(state, -2, "limited");
-    lua_pushboolean(state, candidate.jilei);
-    lua_setfield(state, -2, "jilei");
     lua_pushboolean(state, candidate.targetFixed);
     lua_setfield(state, -2, "target_fixed");
     lua_pushboolean(state, candidate.feasibleWithNoTarget);
@@ -2494,7 +3693,7 @@ static void pushAICardCandidate(lua_State *state, const AICardCandidateView &can
         for (auto it = candidate.maxVotes.constBegin();
              it != candidate.maxVotes.constEnd(); ++it) {
             lua_pushinteger(state, it.value());
-            lua_setfield(state, -2, it.key().toUtf8().constData());
+            setNamedField(state, it.key());
         }
         lua_setfield(state, -2, "max_votes");
     }
@@ -2511,7 +3710,7 @@ static void pushAICardCandidate(lua_State *state, const AICardCandidateView &can
         for (auto it = candidate.extraTargetByPlayer.constBegin();
              it != candidate.extraTargetByPlayer.constEnd(); ++it) {
             lua_pushinteger(state, it.value());
-            lua_setfield(state, -2, it.key().toUtf8().constData());
+            setNamedField(state, it.key());
         }
         lua_setfield(state, -2, "extra_target_by_player");
     }
@@ -2520,11 +3719,62 @@ static void pushAICardCandidate(lua_State *state, const AICardCandidateView &can
         for (auto it = candidate.targetFilterEmpty.constBegin();
              it != candidate.targetFilterEmpty.constEnd(); ++it) {
             lua_pushboolean(state, it.value());
-            lua_setfield(state, -2, it.key().toUtf8().constData());
+            setNamedField(state, it.key());
         }
         lua_setfield(state, -2, "target_filter_empty");
     }
 }
+
+static void pushAICardCandidate(lua_State *state, const AICardCandidateView &candidate)
+{
+    lua_createtable(state, 0, 15);
+    setIntegerField(state, "candidate_id", candidate.candidateId);
+    setIntegerField(state, "card_id", candidate.cardId);
+    lua_pushboolean(state, candidate.available);
+    lua_setfield(state, -2, "available");
+    lua_pushboolean(state, candidate.limited);
+    lua_setfield(state, -2, "limited");
+    lua_pushboolean(state, candidate.jilei);
+    lua_setfield(state, -2, "jilei");
+    pushAICardTargets(state, candidate);
+}
+
+int AiLuaRuntime::luaResolveConversionTargets(lua_State *state)
+{
+    AiLuaRuntime *runtime = fromUpvalue(state);
+    const AIRequest *request = currentAiDecision;
+    if (!runtime || current() != runtime || !request || !currentAiProjectionSource
+        || runtime->m_lua.state() != state
+        || request->decisionId != quint64(lua_tointeger(state, lua_upvalueindex(2)))
+        || runtime->m_room->roomRuntime()->stateRevision() != request->stateRevision)
+        return 0;
+
+    if (runtime->m_conversionTargetDecision != request->decisionId) {
+        runtime->m_conversionTargetDecision = request->decisionId;
+        runtime->m_conversionTargetBudget = request->conversionTargetBudget;
+        runtime->m_conversionTargets.clear();
+    }
+    const int id = int(lua_tointeger(state, lua_upvalueindex(3)));
+    auto found = runtime->m_conversionTargets.constFind(id);
+    if (found == runtime->m_conversionTargets.cend()) {
+        AICardCandidateView targets;
+        QElapsedTimer timer;
+        const bool probe = qgetenv("QSAN_10P_LAG_PROBE") == "1";
+        if (probe) timer.start();
+        const bool known = currentAiProjectionSource->projectConversionTargets(
+            *request, id, targets, runtime->m_conversionTargetBudget);
+        if (probe)
+            qWarning().noquote() << "[AI_CONVERSION_TARGETS_QUERY]" << request->decisionId
+                << id << known << (known && targets.completeCoverage) << timer.elapsed() << "ms";
+        found = runtime->m_conversionTargets.insert(id, known
+            ? std::optional<AICardCandidateView>(std::move(targets)) : std::nullopt);
+    }
+    if (!found.value()) return 0;
+    lua_createtable(state, 0, 10);
+    pushAICardTargets(state, *found.value());
+    return 1;
+}
+
 static void pushAiSkillAction(lua_State *state, const AiSkillActionContext &action)
 {
     lua_createtable(state, 0, 8);
@@ -2559,56 +3809,125 @@ static void pushAiSkillAction(lua_State *state, const AiSkillActionContext &acti
 // context.acquired_card_evaluations[id] / printed_card_evaluations[name]: the card as
 // the viewer would hold it, those owner rules again as card_rules, and its play
 // candidate. Read-only evaluation.
+static void pushChoiceCardEvaluation(lua_State *state, const AIChoiceCardEvaluation &row,
+                                    const QString &viewer)
+{
+    const AICardView &card = row.card;
+    lua_createtable(state, 0, 4);
+    lua_pushboolean(state, true);
+    lua_setfield(state, -2, "evaluation_only");
+    pushAICardView(state, card);
+    lua_pushboolean(state, true);
+    lua_setfield(state, -2, "evaluation_only");
+    setStringField(state, "evaluation_owner", viewer);
+    lua_setfield(state, -2, "card");
+    lua_createtable(state, 0, 8);
+    const auto pushMethods = [state](const QMap<int, bool> &values, const char *field) {
+        lua_createtable(state, 0, int(values.size()));
+        for (auto it = values.constBegin(); it != values.constEnd(); ++it) {
+            lua_pushboolean(state, it.value());
+            setNumericKey(state, it.key());
+        }
+        lua_setfield(state, -2, field);
+    };
+    pushMethods(card.limits, "limits");
+    pushMethods(card.limitsHand, "limits_hand");
+    lua_createtable(state, 0, int(card.prohibited.size()));
+    for (auto it = card.prohibited.constBegin(); it != card.prohibited.constEnd(); ++it) {
+        lua_pushboolean(state, it.value());
+        setNamedField(state, it.key());
+    }
+    lua_setfield(state, -2, "prohibited");
+    lua_pushboolean(state, card.available);
+    lua_setfield(state, -2, "available");
+    lua_pushinteger(state, card.targetModResidue);
+    lua_setfield(state, -2, "target_mod_residue");
+    lua_pushinteger(state, card.targetModDistance);
+    lua_setfield(state, -2, "target_mod_distance");
+    lua_pushinteger(state, card.targetModExtra);
+    lua_setfield(state, -2, "target_mod_extra");
+    if (card.analepticStaticKnown) {
+        lua_pushboolean(state, card.analepticStaticAvailable);
+        lua_setfield(state, -2, "analeptic_static_available");
+    }
+    lua_setfield(state, -2, "card_rules");
+    pushAICardCandidate(state, row.candidate);
+    lua_setfield(state, -2, "candidate");
+}
+
 static void pushChoiceCardEvaluations(lua_State *state, const QList<AIChoiceCardEvaluation> &rows,
                                       const QString &viewer, bool byName)
 {
     lua_createtable(state, 0, int(rows.size()));
     for (const AIChoiceCardEvaluation &row : rows) {
         const AICardView &card = row.card;
-        lua_createtable(state, 0, 4);
-        lua_pushboolean(state, true);
-        lua_setfield(state, -2, "evaluation_only");
-        pushAICardView(state, card);
-        lua_pushboolean(state, true);
-        lua_setfield(state, -2, "evaluation_only");
-        setStringField(state, "evaluation_owner", viewer);
-        lua_setfield(state, -2, "card");
-        lua_createtable(state, 0, 8);
-        const auto pushMethods = [state](const QMap<int, bool> &values, const char *field) {
-            lua_createtable(state, 0, int(values.size()));
-            for (auto it = values.constBegin(); it != values.constEnd(); ++it) {
-                lua_pushboolean(state, it.value());
-                lua_setfield(state, -2, QByteArray::number(it.key()).constData());
-            }
-            lua_setfield(state, -2, field);
-        };
-        pushMethods(card.limits, "limits");
-        pushMethods(card.limitsHand, "limits_hand");
-        lua_createtable(state, 0, int(card.prohibited.size()));
-        for (auto it = card.prohibited.constBegin(); it != card.prohibited.constEnd(); ++it) {
-            lua_pushboolean(state, it.value());
-            lua_setfield(state, -2, it.key().toUtf8().constData());
-        }
-        lua_setfield(state, -2, "prohibited");
-        lua_pushboolean(state, card.available);
-        lua_setfield(state, -2, "available");
-        lua_pushinteger(state, card.targetModResidue);
-        lua_setfield(state, -2, "target_mod_residue");
-        lua_pushinteger(state, card.targetModDistance);
-        lua_setfield(state, -2, "target_mod_distance");
-        lua_pushinteger(state, card.targetModExtra);
-        lua_setfield(state, -2, "target_mod_extra");
-        if (card.analepticStaticKnown) {
-            lua_pushboolean(state, card.analepticStaticAvailable);
-            lua_setfield(state, -2, "analeptic_static_available");
-        }
-        lua_setfield(state, -2, "card_rules");
-        pushAICardCandidate(state, row.candidate);
-        lua_setfield(state, -2, "candidate");
-        lua_setfield(state, -2, byName ? card.objectName.toUtf8().constData()
-                                       : QByteArray::number(card.effectiveId).constData());
+        pushChoiceCardEvaluation(state, row, viewer);
+        if (byName) setNamedField(state, card.objectName);
+        else setNumericKey(state, card.effectiveId);
     }
 }
+
+static int lookupChoiceCardEvaluation(lua_State *state)
+{
+    const AIRequest *request = currentAiDecision;
+    const auto token = lua_tointeger(state, lua_upvalueindex(1));
+    if (!request || token == 0 || token != DeferredWorldRules::choiceToken(state, *request)) return 0;
+    QString key;
+    if (lua_type(state, 2) != LUA_TSTRING || !readBoundedString(state, 2, key)) return 0;
+    AIChoiceCardEvaluation evaluation;
+    if (!DeferredWorldRules::resolveChoiceCard(state, *request, token, key,
+                                               lua_toboolean(state, lua_upvalueindex(2)), evaluation))
+        return 0;
+    pushChoiceCardEvaluation(state, evaluation, request->viewerObjectName);
+    lua_pushvalue(state, 2);
+    lua_pushvalue(state, -2);
+    lua_rawset(state, 1);
+    return 1;
+}
+
+static int nextChoiceCardEvaluation(lua_State *state)
+{
+    lua_settop(state, 2);
+    return lua_next(state, 1) ? 2 : 0;
+}
+
+static int iterateChoiceCardEvaluations(lua_State *state)
+{
+    const AIRequest *request = currentAiDecision;
+    const auto token = lua_tointeger(state, lua_upvalueindex(1));
+    if (request && token != 0 && token == DeferredWorldRules::choiceToken(state, *request)) {
+        const bool printed = lua_toboolean(state, lua_upvalueindex(2));
+        for (const AICardView &offered : request->choiceOptions.cards) {
+            const auto key = printed ? offered.objectName.toUtf8() : QByteArray::number(offered.effectiveId);
+            lua_getfield(state, 1, key.constData());
+            lua_pop(state, 1);
+        }
+    }
+    lua_pushcfunction(state, &nextChoiceCardEvaluation);
+    lua_pushvalue(state, 1);
+    lua_pushnil(state);
+    return 3;
+}
+
+static void pushDeferredChoiceCardEvaluations(lua_State *state, const AIRequest &request, bool printed)
+{
+    lua_newtable(state);
+    const auto token = DeferredWorldRules::choiceToken(state, request);
+    if (token == 0) return;
+    lua_createtable(state, 0, 3);
+    lua_pushinteger(state, token);
+    lua_pushboolean(state, printed);
+    lua_pushcclosure(state, &lookupChoiceCardEvaluation, 2);
+    lua_setfield(state, -2, "__index");
+    lua_pushinteger(state, token);
+    lua_pushboolean(state, printed);
+    lua_pushcclosure(state, &iterateChoiceCardEvaluations, 2);
+    lua_setfield(state, -2, "__pairs");
+    lua_pushliteral(state, "qsan.choice_card_evaluations");
+    lua_setfield(state, -2, "__metatable");
+    lua_setmetatable(state, -2);
+}
+
 int AiLuaRuntime::luaMakeFacadeIndex(lua_State *state)
 {
     luaL_checktype(state, 1, LUA_TTABLE);
@@ -2630,7 +3949,14 @@ int AiLuaRuntime::luaFacadeIndex(lua_State *state)
     lua_pop(state, 1);
     lua_pushliteral(state, "_scalar_methods");
     lua_rawget(state, 1);
-    if (lua_istable(state, -1)) {
+    if (lua_isfunction(state, -1)) {
+        // A deferred event peer initially has just the objectName getter.
+        // Installed providers above still take precedence over this method.
+        lua_pushliteral(state, "objectName");
+        const bool name = lua_rawequal(state, 2, -1);
+        lua_pop(state, 1);
+        if (name) return 1;
+    } else if (lua_istable(state, -1)) {
         lua_pushvalue(state, 2);
         lua_rawget(state, -2);
         if (!lua_isnil(state, -1)) return 1;
@@ -2732,7 +4058,7 @@ int AiLuaRuntime::luaEvaluateOwnerRangeCard(lua_State *state)
     lua_pop(state, 1);
     for (auto it = queries.begin(); it != queries.end(); ++it) {
         pushAIJsonValue(state, it.value());
-        lua_setfield(state, -2, it.key().toUtf8().constData());
+        setNamedField(state, it.key());
     }
     return 1;
 }
@@ -2763,7 +4089,8 @@ int AiLuaRuntime::luaEvaluateCard(lua_State *state)
         if (!AiDecisionCoordinator::evaluateTargetSequence(*runtime->m_room, *request, spec, accepted,
                                                            runtime->m_cardEvaluationBudget, error))
             return unknown(error);
-        if (qEnvironmentVariableIntValue("QSAN_AI_DIAGNOSTICS") == 1)
+        if (qEnvironmentVariableIntValue("QSAN_AI_DIAGNOSTICS") == 1
+            || qEnvironmentVariableIntValue("QSAN_10P_LAG_PROBE") == 1)
             qInfo().noquote() << "[AI_TARGET_SEQUENCE] decision=" << request->decisionId
                 << "candidate_id=" << spec.value("candidate_id").toInt()
                 << "card_id=" << spec.value("card_id").toInt()
@@ -2807,20 +4134,18 @@ int AiLuaRuntime::luaEvaluateCard(lua_State *state)
 
 void AiLuaRuntime::pushRequest(lua_State *state, const AIRequest &request) const
 {
-    lua_createtable(state, 0, 10);
+    lua_createtable(state, 0, 24);
     lua_pushstring(state, aiDecisionKindName(request.kind));
     lua_setfield(state, -2, "kind");
-    lua_pushstring(state, request.getDecisionId().toUtf8().constData());
-    lua_setfield(state, -2, "decision_id");
-    lua_pushstring(state, request.getStateRevision().toUtf8().constData());
-    lua_setfield(state, -2, "state_revision");
-    lua_pushstring(state, request.viewerObjectName.toUtf8().constData());
+    setDecimalField(state, "decision_id", request.decisionId);
+    setDecimalField(state, "state_revision", request.stateRevision);
+    pushCString(state, request.viewerObjectName);
     lua_setfield(state, -2, "viewer");
     lua_pushinteger(state, request.reason);
     lua_setfield(state, -2, "reason");
-    lua_pushstring(state, request.pattern.toUtf8().constData());
+    pushCString(state, request.pattern);
     lua_setfield(state, -2, "pattern");
-    lua_pushstring(state, request.prompt.toUtf8().constData());
+    pushCString(state, request.prompt);
     lua_setfield(state, -2, "prompt");
     lua_pushinteger(state, request.handlingMethod);
     lua_setfield(state, -2, "handling_method");
@@ -2881,74 +4206,26 @@ void AiLuaRuntime::pushRequest(lua_State *state, const AIRequest &request) const
             lua_setfield(state, -2, "locked");
             lua_pushboolean(state, conversion.jilei);
             lua_setfield(state, -2, "jilei");
-            lua_pushboolean(state, conversion.targetFixed);
-            lua_setfield(state, -2, "target_fixed");
-            lua_pushboolean(state, conversion.feasibleWithNoTarget);
-            lua_setfield(state, -2, "feasible_with_no_target");
-            lua_pushboolean(state, conversion.completeCoverage);
-            lua_setfield(state, -2, "complete_coverage");
-            if (conversion.affectedTargetsKnown) {
-                lua_createtable(state, int(conversion.affectedTargets.size()), 0);
-                for (int i = 0; i < conversion.affectedTargets.size(); ++i) {
-                    pushQString(state, conversion.affectedTargets.at(i));
-                    lua_rawseti(state, -2, i + 1);
-                }
-                lua_setfield(state, -2, "affected_targets");
+            if (conversion.targetsDeferred) {
+                lua_pushboolean(state, conversion.targetFixed);
+                lua_setfield(state, -2, "target_fixed");
+                lua_pushlightuserdata(state, current());
+                lua_pushinteger(state, lua_Integer(request.decisionId));
+                lua_pushinteger(state, conversion.conversionId);
+                lua_pushcclosure(state, &AiLuaRuntime::luaResolveConversionTargets, 3);
+                lua_setfield(state, -2, "_resolve_conversion_targets");
+            } else {
+                pushAICardTargets(state, conversion);
             }
-            lua_createtable(state, int(conversion.targetCombinations.size()), 0);
-            for (int i = 0; i < conversion.targetCombinations.size(); ++i) {
-                const QStringList &targets = conversion.targetCombinations.at(i);
-                lua_createtable(state, int(targets.size()), 0);
-                for (int j = 0; j < targets.size(); ++j) {
-                    pushQString(state, targets.at(j));
-                    lua_rawseti(state, -2, j + 1);
-                }
-                lua_rawseti(state, -2, i + 1);
-            }
-            lua_setfield(state, -2, "target_combinations");
             // Keep the conversion ABI alias without building the face list twice.
             lua_getfield(state, -1, "kind_of");
             lua_setfield(state, -2, "kind_of_names");
-            if (conversion.extraTargetKnown) {
-                lua_pushinteger(state, conversion.extraTargetCount);
-                lua_setfield(state, -2, "extra_target_count");
-                lua_createtable(state, 0, int(conversion.extraTargetByPlayer.size()));
-                for (auto it = conversion.extraTargetByPlayer.constBegin();
-                     it != conversion.extraTargetByPlayer.constEnd(); ++it) {
-                    lua_pushinteger(state, it.value());
-                    lua_setfield(state, -2, it.key().toUtf8().constData());
-                }
-                lua_setfield(state, -2, "extra_target_by_player");
-                lua_createtable(state, 0, int(conversion.targetFilterEmpty.size()));
-                for (auto it = conversion.targetFilterEmpty.constBegin();
-                     it != conversion.targetFilterEmpty.constEnd(); ++it) {
-                    lua_pushboolean(state, it.value());
-                    lua_setfield(state, -2, it.key().toUtf8().constData());
-                }
-                lua_setfield(state, -2, "target_filter_empty");
-            }
             lua_createtable(state, int(conversion.subcardIds.size()), 0);
             for (int cardIndex = 0; cardIndex < conversion.subcardIds.size(); ++cardIndex) {
                 lua_pushinteger(state, conversion.subcardIds.at(cardIndex));
                 lua_rawseti(state, -2, cardIndex + 1);
             }
             lua_setfield(state, -2, "subcards");
-            if (!conversion.maxVotes.isEmpty()) {
-                lua_createtable(state, 0, int(conversion.maxVotes.size()));
-                for (auto it = conversion.maxVotes.constBegin();
-                     it != conversion.maxVotes.constEnd(); ++it) {
-                    lua_pushinteger(state, it.value());
-                    lua_setfield(state, -2, it.key().toUtf8().constData());
-                }
-                lua_setfield(state, -2, "max_votes");
-            }
-            lua_createtable(state, int(conversion.legalTargets.size()), 0);
-            for (int targetIndex = 0; targetIndex < conversion.legalTargets.size();
-                 ++targetIndex) {
-                pushQString(state, conversion.legalTargets.at(targetIndex));
-                lua_rawseti(state, -2, targetIndex + 1);
-            }
-            lua_setfield(state, -2, "legal_targets");
             lua_rawseti(state, -2, index + 1);
         }
         lua_setfield(state, -2, "card_conversions");
@@ -3006,13 +4283,20 @@ void AiLuaRuntime::pushRequest(lua_State *state, const AIRequest &request) const
         lua_pushboolean(state, choiceOptions.candidatesComplete);
         lua_setfield(state, -2, "candidates_complete");
         pushAIJsonValue(state, choiceOptions.context);
-        if (!choiceOptions.acquiredCards.isEmpty()) {
-            pushChoiceCardEvaluations(state, choiceOptions.acquiredCards, request.viewerObjectName, false);
+        if (AiDecisionCoordinator::defersChoiceCardEvaluations(request)) {
+            pushDeferredChoiceCardEvaluations(state, request, false);
             lua_setfield(state, -2, "acquired_card_evaluations");
-        }
-        if (!choiceOptions.printedCards.isEmpty()) {
-            pushChoiceCardEvaluations(state, choiceOptions.printedCards, request.viewerObjectName, true);
+            pushDeferredChoiceCardEvaluations(state, request, true);
             lua_setfield(state, -2, "printed_card_evaluations");
+        } else {
+            if (!choiceOptions.acquiredCards.isEmpty()) {
+                pushChoiceCardEvaluations(state, choiceOptions.acquiredCards, request.viewerObjectName, false);
+                lua_setfield(state, -2, "acquired_card_evaluations");
+            }
+            if (!choiceOptions.printedCards.isEmpty()) {
+                pushChoiceCardEvaluations(state, choiceOptions.printedCards, request.viewerObjectName, true);
+                lua_setfield(state, -2, "printed_card_evaluations");
+            }
         }
         lua_setfield(state, -2, "context");
         lua_createtable(state, int(choiceOptions.playerNames.size()), 0);
@@ -3132,7 +4416,7 @@ static bool readSelectedTargets(lua_State *state, AIResult &result)
         return false;
     }
     const size_t count = lua_rawlen(state, -1);
-    if (count > AiMaxSelectedTargets) {
+    if (count > AIResult::MaxSelectedTargets) {
         lua_pop(state, 1);
         return false;
     }

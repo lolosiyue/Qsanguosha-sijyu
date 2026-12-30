@@ -8,7 +8,10 @@
 #include <QHash>
 #include <QElapsedTimer>
 
+#include <optional>
+
 class Room;
+class AiDecisionCoordinator;
 class RoomManagedState;
 struct lua_Debug;
 
@@ -62,8 +65,10 @@ public:
     bool initialize(QString *error = nullptr);
     static bool requiresLegacyRuntime();
     static void pushWorldView(lua_State *state, const AIWorldView &world);
-    static void evaluateModePolicy(LuaRuntime &runtime, AIWorldView &world,
-                                   bool viewerOnly = false);
+    static void evaluateModePolicy(LuaRuntime &runtime, AIWorldView &world, bool viewerOnly,
+                                   const AiDecisionCoordinator *projectionSource,
+                                   const AiDecisionCoordinator *ownerRuleSource,
+                                   const AiDecisionCoordinator *eventSource = nullptr);
     void shutdown();
     void seed(quint64 seed);
 
@@ -84,9 +89,11 @@ public:
     AiRouteRegistry &routes() { return m_routes; }
     const AiRouteRegistry &routes() const { return m_routes; }
     // budgetScale multiplies the room-scaled budget for one fault-containment retry.
-    AIResult decideIsolated(const AIRequest &request, int budgetScale = 1);
+    AIResult decideIsolated(const AIRequest &request, const AiDecisionCoordinator *projectionSource,
+                            int budgetScale = 1, const AiDecisionCoordinator *ownerRuleSource = nullptr);
     bool processEvent(const AIWorldView &world, const AIEventView &event,
-                      LuaRuntime &modeRuntime, QString *error = nullptr);
+                      LuaRuntime &modeRuntime, QString *error = nullptr,
+                      const AiDecisionCoordinator *eventSource = nullptr);
     // Immutable printed-deck composition, cached per Room rather than in AI
     // belief memory. It contains no draw order or concealed card locations.
     QJsonObject publicCardCounts();
@@ -119,6 +126,7 @@ private:
     static int luaAiDataWrite(lua_State *state);
     static int luaOriginalSDChoice(lua_State *state);
     static int luaEvaluateCard(lua_State *state);
+    static int luaResolveConversionTargets(lua_State *state);
     static int luaMakeFacadeIndex(lua_State *state);
     static int luaFacadeIndex(lua_State *state);
     static int luaWithOwnerRange(lua_State *state);
@@ -159,6 +167,10 @@ private:
     quint64 m_cardEvaluationDecision = 0;
     int m_cardEvaluationCalls = 0;
     int m_cardEvaluationBudget = 0;
+    // Native projections are shared by every view and retry of this request.
+    quint64 m_conversionTargetDecision = 0;
+    int m_conversionTargetBudget = 0;
+    QHash<int, std::optional<AICardCandidateView>> m_conversionTargets;
 
     struct OriginalSDScope {
         quint64 decision = 0;

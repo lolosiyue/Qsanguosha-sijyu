@@ -2,6 +2,7 @@
 #include "player-decision-service.h"
 
 #include "ai.h"
+#include "character-growth-definition.h"
 #include "engine.h"
 #include "qt-collection-utils.h"
 #include "event-dispatcher.h"
@@ -32,6 +33,19 @@
 using namespace QSanProtocol;
 
 namespace {
+void waitForAiDecision(Room &room, const QElapsedTimer &timer)
+{
+    int budget = Config.AIDelay;
+    if (budget <= 0 || !room.getThread()) return;
+    // Repeated prompts come from many seats in the same turn. Count the actual
+    // decision time toward the shorter presentation pause at these tables.
+    const QString mode = room.getMode();
+    if (AIWorldView::isLargeIdentityMode(mode))
+        budget = qMax(1, budget / 4);
+    const qint64 remaining = budget - timer.elapsed();
+    if (remaining > 0) room.getThread()->delay(static_cast<long>(remaining));
+}
+
 auto cardRequestScope(RoomState &state)
 {
     const auto reason = state.getCurrentCardUseReason();
@@ -124,8 +138,7 @@ bool PlayerDecisionService::askForSkillInvoke(ServerPlayer *player, const QStrin
             if (!aiDecision)
                 recordHegemonyNativeDefault(m_room, player, QStringLiteral("askForSkillInvoke"),
                     skillName, QStringLiteral("refuse"), QStringLiteral("isolated_rejected"));
-            if (Config.AIDelay > timer.elapsed())
-                m_room.thread->delay(Config.AIDelay - timer.elapsed());
+            waitForAiDecision(m_room, timer);
         } else {
             JsonArray skillCommand;
             skillCommand << skillName;
@@ -234,8 +247,7 @@ QString PlayerDecisionService::askForChoice(ServerPlayer *player, const QString 
                 QElapsedTimer timer;
                 timer.start();
                 aiDecision = m_room.decideAiChoice(player, skill_name, effectiveChoices, data, answer);
-                if (Config.AIDelay > timer.elapsed())
-                    m_room.thread->delay(Config.AIDelay - timer.elapsed());
+                waitForAiDecision(m_room, timer);
             } else {
                 answer = "cancel";
                 if (m_room.doRequest(player, S_COMMAND_MULTIPLE_CHOICE,
@@ -428,16 +440,18 @@ QString PlayerDecisionService::askForGeneral(ServerPlayer *player, const QString
         QElapsedTimer timer;
         timer.start();
         aiDecision = m_room.decideAiGeneral(player, actualGenerals, default_choice, reason, chosenGeneral);
-        if (m_room.thread && Config.AIDelay - timer.elapsed() > 0)
-            m_room.thread->delay(Config.AIDelay - timer.elapsed());
+        waitForAiDecision(m_room, timer);
     } else if (player->isOnline()) {
         if (m_room.doRequest(player, S_COMMAND_CHOOSE_GENERAL,
                              JsonUtils::toJsonArray(actualGenerals), true)) {
             QVariant clientResponse = player->getClientReply();
             if (JsonUtils::isString(clientResponse)) {
-                if (actualGenerals.contains(clientResponse.toString()) || Config.FreeChoose
-                    || m_room.mode.startsWith("_mini_") || m_room.mode == "custom_scenario")
-                    chosenGeneral = clientResponse.toString();
+                const QString requested = clientResponse.toString();
+                const QString companion = CharacterGrowthDefinition::neutral().value(QStringLiteral("id")).toString();
+                const bool freeChoose = Config.FreeChoose || m_room.mode.startsWith("_mini_")
+                    || m_room.mode == "custom_scenario";
+                if (actualGenerals.contains(requested) || (freeChoose && requested != companion))
+                    chosenGeneral = requested;
             }
         }
     }
@@ -522,8 +536,7 @@ int PlayerDecisionService::askForAG(ServerPlayer *player, const QList<int> &card
                     reason, refusable || card_ids.isEmpty() ? QStringLiteral("cancel")
                                                             : QStringLiteral("first_card"),
                     QStringLiteral("isolated_rejected"));
-            if (Config.AIDelay > timer.elapsed())
-                m_room.thread->delay(Config.AIDelay - timer.elapsed());
+            waitForAiDecision(m_room, timer);
         } else {
             if (m_room.doRequest(player, S_COMMAND_AMAZING_GRACE,
                                  JsonArray() << refusable << reason << prompt, true)) {
@@ -586,8 +599,7 @@ ServerPlayer *PlayerDecisionService::askForPlayerChosen(
                 QElapsedTimer timer;
                 timer.start();
                 aiDecision = m_room.decideAiPlayerChosen(player, targets, log.arg, choice, optional);
-                if (Config.AIDelay > timer.elapsed())
-                    m_room.thread->delay(Config.AIDelay - timer.elapsed());
+                waitForAiDecision(m_room, timer);
             } else {
                 choice = nullptr;
                 JsonArray req, req_targets;
@@ -633,6 +645,67 @@ ServerPlayer *PlayerDecisionService::askForPlayerChosen(
     return choice;
 }
 
+// Use the ordered player picker as a permutation editor. These are seat
+// labels, not skill targets: neither animate arrows nor emit playerChosen.
+QList<ServerPlayer *> PlayerDecisionService::askForSeatOrder(
+    ServerPlayer *player, const QList<ServerPlayer *> &seats, const QString &reason, const QString &prompt)
+{
+    CardLifetimeScope cardScope(globalCardLifetimeManager());
+    m_room.tryPause();
+    m_room.notifyMoveFocus(player, S_COMMAND_CHOOSE_PLAYER);
+    QList<ServerPlayer *> order;
+    if (!player->getAI()) {
+        QHash<QString, ServerPlayer *> offered;
+        JsonArray names, request;
+        for (ServerPlayer *seat : seats) {
+            const QString name = seat->objectName();
+            if (name.isEmpty() || name.contains(QLatin1Char('+')) || offered.contains(name)) return {};
+            offered.insert(name, seat);
+            names << name;
+        }
+        request << QVariant(names) << reason << prompt << int(seats.size()) << 0;
+        if (m_room.doRequest(player, S_COMMAND_CHOOSE_PLAYER, request, true)) {
+            const QVariant reply = player->getClientReply();
+            if (!JsonUtils::isString(reply) || reply.toString().isEmpty()) return seats;
+            for (const QString &name : reply.toString().split(QLatin1Char('+'))) {
+                ServerPlayer *picked = offered.take(name);
+                if (!picked) return {};
+                order.append(picked);
+            }
+            // A partial selection fixes a prefix. Keep the other seats in
+            // their previous order, so even a single click can move a seat.
+            for (ServerPlayer *seat : seats)
+                if (offered.contains(seat->objectName())) order.append(seat);
+            return order;
+        }
+        if (!player->getAI()) return seats;
+    }
+
+    // Keep the normal decision route and its target limit. Each choice can
+    // draw from the entire remaining list, never just the next block of seats.
+    QElapsedTimer timer;
+    timer.start();
+    auto remaining = seats;
+    while (remaining.size() > 1) {
+        const int count = qMin(int(remaining.size()), AIResult::MaxSelectedTargets);
+        QList<ServerPlayer *> picked;
+        if (!m_room.decideAiPlayersChosen(player, remaining, reason, count, count, picked)
+            || picked.size() != count) {
+            recordHegemonyNativeDefault(m_room, player, QStringLiteral("askForPlayersChosen"),
+                reason, QStringLiteral("original_seats"), QStringLiteral("seat_order_rejected"));
+            return {};
+        }
+        const auto selected = qsanToSet(picked);
+        if (selected.size() != count || remaining.removeIf([&](ServerPlayer *p) {
+                return selected.contains(p);
+            }) != count) return {};
+        order.append(picked);
+    }
+    order.append(remaining);
+    waitForAiDecision(m_room, timer);
+    return order;
+}
+
 QList<ServerPlayer *> PlayerDecisionService::askForPlayersChosen(
     ServerPlayer *player, const QList<ServerPlayer *> &targets,
     const QString &skillName, int min_num, int max_num, const QString &prompt,
@@ -660,8 +733,7 @@ QList<ServerPlayer *> PlayerDecisionService::askForPlayersChosen(
             QElapsedTimer timer;
             timer.start();
             aiDecision = m_room.decideAiPlayersChosen(player, targets, log.arg, max_num, min_num, log.to);
-            if (Config.AIDelay > timer.elapsed())
-                m_room.thread->delay(Config.AIDelay - timer.elapsed());
+            waitForAiDecision(m_room, timer);
         } else {
             log.to.clear();
             JsonArray req, req_targets;
@@ -788,8 +860,7 @@ int PlayerDecisionService::askForCardChosen(ServerPlayer *player, ServerPlayer *
             timer.start();
             player->setTag("cardChosenForAI", ListI2V(disabled_ids));
             aiDecision = m_room.decideAiCardChosen(player, who, flags_copy, reason, method, card_id, disabled_ids, can_cancel);
-            if (Config.AIDelay > timer.elapsed())
-                m_room.thread->delay(Config.AIDelay - timer.elapsed());
+            waitForAiDecision(m_room, timer);
         } else {
             JsonArray arg;
             arg << who->objectName() << flags_copy << reason << handcard_visible;
@@ -905,8 +976,7 @@ const Card *PlayerDecisionService::askForPindian(ServerPlayer *player, ServerPla
         if (!card)
             recordHegemonyNativeDefault(m_room, player, QStringLiteral("askForPindian"),
                 reason, QStringLiteral("random_hand_card"), QStringLiteral("isolated_rejected"));
-        if (Config.AIDelay > timer.elapsed())
-            m_room.thread->delay(Config.AIDelay - timer.elapsed());
+        waitForAiDecision(m_room, timer);
     } else if (m_room.doRequest(player, S_COMMAND_PINDIAN,
                                 JsonArray() << from->objectName() << player->objectName(),
                                 true)) {
@@ -980,8 +1050,7 @@ QList<const Card *> PlayerDecisionService::askForPindianRace(ServerPlayer *from,
         players << to;
     }
     if (players.isEmpty()) {
-        if (Config.AIDelay > timer.elapsed())
-            m_room.thread->delay(Config.AIDelay - timer.elapsed());
+        waitForAiDecision(m_room, timer);
     } else {
         m_room.doBroadcastRequest(players, S_COMMAND_PINDIAN);
         foreach (ServerPlayer *player, players) {
@@ -1085,8 +1154,7 @@ QString PlayerDecisionService::askForTriggerOrder(ServerPlayer*player, const QSt
             }
             aiDecision = m_room.decideAiTriggerOrder(player, reason, triggerCandidates, skillsMap,
                                                      optional, data, answer);
-            if (Config.AIDelay > timer.elapsed())
-                m_room.thread->delay(Config.AIDelay - timer.elapsed());
+            waitForAiDecision(m_room, timer);
         } else {
             JsonArray args;
             JsonArray skillOptions;
@@ -1339,8 +1407,7 @@ const Card* PlayerDecisionService::_askForNullification(const Card*trick, Server
                     use.card = m_room.decideAiNullification(player, trickEffect.card, trickEffect.from, trickEffect.to, positive);
                     if (use.card){
                         use.from = player;
-                        if (Config.AIDelay>timer.elapsed())
-                            m_room.thread->delay(Config.AIDelay-timer.elapsed());
+                        waitForAiDecision(m_room, timer);
                         break;
                     }
                 }
@@ -1462,9 +1529,13 @@ const Card* PlayerDecisionService::askForCard(ServerPlayer*player, const QString
 		m_room.m_runtime->state().setCurrentCardUsePattern(_pattern);
 	}
 	CardResponseStruct resp(nullptr, m_who, method == Card::MethodUse);
+	const bool trackJink = !isRetrial && !isProvision && _pattern == QLatin1String("jink")
+		&& (method == Card::MethodUse || method == Card::MethodResponse);
+	const Card *personalJink = nullptr;
 	for (int i = 0; i < 9; i++){
 		if(!player->isAlive()) return nullptr;
 		if(resp.m_card) break;
+		personalJink = nullptr;
 		CardUseStruct use = m_room.getTag("provided").value<CardUseStruct>();
 		if (use.card){
 			resp.m_card = use.card;
@@ -1500,12 +1571,12 @@ const Card* PlayerDecisionService::askForCard(ServerPlayer*player, const QString
 				QElapsedTimer timer;
 				timer.start();
 				resp.m_card = m_room.decideAiResponseCard(player, _pattern, prompt, data, method);
-				if (Config.AIDelay>timer.elapsed())
-					m_room.thread->delay(Config.AIDelay-timer.elapsed());
+				waitForAiDecision(m_room, timer);
 			} else {
 				JsonArray arg;
 				arg << _pattern << prompt << int(method);
-				if (m_room.doRequest(player, S_COMMAND_RESPONSE_CARD, arg, true)){
+				bool personal = false;
+				if (requestPersonalStyleDecision(player, S_COMMAND_RESPONSE_CARD, arg, trackJink ? &personal : nullptr)){
 					arg = player->getClientReply().value<JsonArray>();
 					if (arg.size()>0){
 						m_room.tag["AiResult"] = player->getClientReply();
@@ -1513,6 +1584,9 @@ const Card* PlayerDecisionService::askForCard(ServerPlayer*player, const QString
 						parsed.from = player;
 						if (parsed.tryParse(player->getClientReply(), &m_room) && m_room.resolveCardSkillInstance(parsed)) {
 							resp.m_card = parsed.card;
+							if (personal && resp.m_card && resp.m_card->isKindOf("Jink")
+								&& m_room.isOwnedPersonalStyleHandCard(player, resp.m_card))
+								personalJink = resp.m_card->getRealCard();
 							resp.sourceRef = parsed.sourceRef;
 							resp.physicalEquipSource = parsed.physicalEquipSource;
 							resp.activationRef = parsed.activationRef;
@@ -2203,6 +2277,9 @@ const Card* PlayerDecisionService::askForCard(ServerPlayer*player, const QString
         for (auto &receipt : provisionFrame.receipts)
             for (int id : returnedIds) receipt.materials.removeAll(id);
     }
+	if (personalJink && resp.m_card && !resp.nullified && !paidProvisionAccepted
+		&& personalJink == resp.m_card->getRealCard())
+		m_room.recordPersonalStyleJink(player);
 	return resp.m_card;
 }
 
@@ -2239,8 +2316,10 @@ CardUseStruct PlayerDecisionService::askForUseCardStruct(ServerPlayer*player, co
 	}
 	QVariant asked_data = asked;
 	m_eventDispatcher.dispatch(CardAsked, player, asked_data);
+	const bool trackJink = pattern == QLatin1String("jink") && method == Card::MethodUse;
 	for (int i = 0; i < 9; i++){
 		if(!player->isAlive()) break;
+		const Card *personalStyleCard = nullptr;
 		CardUseStruct card_use = m_room.getTag("provided").value<CardUseStruct>();
 		card_use.from = player;
 		card_use.whocard = whocard;
@@ -2264,13 +2343,16 @@ CardUseStruct PlayerDecisionService::askForUseCardStruct(ServerPlayer*player, co
 				if (!actionAccepted)
 					recordHegemonyNativeDefault(m_room, player, QStringLiteral("askForUseCard"),
 						pattern, QStringLiteral("cancel"), QStringLiteral("isolated_rejected"));
-				if (Config.AIDelay>timer.elapsed())
-					m_room.thread->delay(Config.AIDelay-timer.elapsed());
+				waitForAiDecision(m_room, timer);
 			} else {
 				JsonArray ask_str;
 				ask_str << pattern << prompt << int(method) << notice_index;
-				if (m_room.doRequest(player, S_COMMAND_RESPONSE_CARD, ask_str, true)){
-					card_use.tryParse(player->getClientReply(), &m_room);
+				bool personal = false;
+				if (requestPersonalStyleDecision(player, S_COMMAND_RESPONSE_CARD, ask_str, trackJink ? &personal : nullptr)){
+					if (card_use.tryParse(player->getClientReply(), &m_room)
+						&& personal && card_use.card && card_use.card->isKindOf("Jink")
+						&& m_room.isOwnedPersonalStyleHandCard(player, card_use.card))
+						personalStyleCard = card_use.card->getRealCard();
 				}else{
 					ai = player->getAI();
 					if(ai){
@@ -2325,7 +2407,12 @@ CardUseStruct PlayerDecisionService::askForUseCardStruct(ServerPlayer*player, co
                 // Snapshot the receipt before nested card callbacks can append another.
                 return m_room.useCardInternal(card_use, addHistory, &accepted) ? card_use : CardUseStruct();
             }
-			if (m_room.useCard(card_use, addHistory)) return card_use;
+			if (m_room.useCard(card_use, addHistory)) {
+				if (personalStyleCard && card_use.card && personalStyleCard == card_use.card->getRealCard()
+					&& !card_use.skipSkillEffect && !m_room.useNullified(card_use.card))
+					m_room.recordPersonalStyleJink(player);
+				return card_use;
+			}
 		} else {
 			asked_data = "cardUsed:"+pattern+":"+prompt+":";
 			m_eventDispatcher.dispatch(ChoiceMade, player, asked_data);
@@ -2359,8 +2446,10 @@ CardUseStruct PlayerDecisionService::askForUseSlashToStruct(ServerPlayer*slasher
 	return use;
 }
 
-const Card* PlayerDecisionService::askForSinglePeach(ServerPlayer*player, ServerPlayer*dying)
+const Card* PlayerDecisionService::askForSinglePeach(ServerPlayer*player, ServerPlayer*dying,
+	bool *personalStyleDecision)
 {
+	if (personalStyleDecision) *personalStyleDecision = false;
 	QSet<QString> rejected;
 	forever {
 		m_room.getThread()->settlementStepCheckpoint(dying);
@@ -2371,6 +2460,7 @@ const Card* PlayerDecisionService::askForSinglePeach(ServerPlayer*player, Server
 		m_room.m_runtime->state().setCurrentCardUseReason(CardUseStruct::CARD_USE_REASON_RESPONSE_USE);
 
 		const Card*card = nullptr;
+		const Card *personalStyleCard = nullptr;
 		SkillInstanceRef sourceRef;
 		SkillInstanceRef activationRef;
 
@@ -2379,16 +2469,19 @@ const Card* PlayerDecisionService::askForSinglePeach(ServerPlayer*player, Server
 			QElapsedTimer timer;
 			timer.start();
 			card = m_room.decideAiSinglePeach(player, dying);
-			if (Config.AIDelay>timer.elapsed())
-				m_room.thread->delay(Config.AIDelay-timer.elapsed());
+			waitForAiDecision(m_room, timer);
 		}else{
 			JsonArray arg;
 			arg << dying->objectName() << 1-dying->getHp();
-			if (m_room.doRequest(player, S_COMMAND_ASK_PEACH, arg, true)){
+			bool personal = false;
+			if (requestPersonalStyleDecision(player, S_COMMAND_ASK_PEACH, arg,
+					personalStyleDecision ? &personal : nullptr)){
 				CardUseStruct response;
 				response.from = player;
 				if (response.tryParse(player->getClientReply(), &m_room) && m_room.resolveCardSkillInstance(response)) {
 					card = response.card;
+					if (personal && player != dying && m_room.isOwnedPersonalStyleHandCard(player, card))
+						personalStyleCard = card->getRealCard();
 					sourceRef = response.sourceRef;
 					activationRef = response.activationRef;
 				}
@@ -2415,12 +2508,36 @@ const Card* PlayerDecisionService::askForSinglePeach(ServerPlayer*player, Server
 				m_eventDispatcher.dispatch(ChoiceMade, player, decisionData);
 			}
 		}
+		if (personalStyleDecision)
+			*personalStyleDecision = personalStyleCard && card
+				&& personalStyleCard == card->getRealCard() && card->isKindOf("Peach");
 		return card;
 	}
 }
 
-void PlayerDecisionService::activate(ServerPlayer*player, CardUseStruct&card_use)
+bool PlayerDecisionService::requestPersonalStyleDecision(ServerPlayer *player, CommandType command,
+	const QVariant &argument, bool *personalStyleDecision)
 {
+	if (!personalStyleDecision)
+		return m_room.doRequest(player, command, argument, true);
+
+	const quint64 generationBefore = player->protocolConnectionGeneration();
+	const bool ownSeat = m_room.ownsPersonalStyleDecision(player);
+	QElapsedTimer elapsed;
+	if (ownSeat) elapsed.start();
+	const bool success = m_room.doRequest(player, command, argument, true);
+	const auto clientDeadline = ServerInfo.getCommandTimeout(command, S_CLIENT_INSTANCE);
+	*personalStyleDecision = success && ownSeat && generationBefore != 0
+		&& (clientDeadline <= 0 || elapsed.elapsed() < clientDeadline)
+		&& m_room.ownsPersonalStyleDecision(player)
+		&& player->protocolConnectionGeneration() == generationBefore;
+	return success;
+}
+
+void PlayerDecisionService::activate(ServerPlayer*player, CardUseStruct&card_use,
+	bool *personalStyleDecision)
+{
+	if (personalStyleDecision) *personalStyleDecision = false;
 	m_room.tryPause();
 
 	QVariant playPhaseData;
@@ -2454,26 +2571,28 @@ void PlayerDecisionService::activate(ServerPlayer*player, CardUseStruct&card_use
 			recordHegemonyNativeDefault(m_room, player, QStringLiteral("activate"),
 				QStringLiteral("play_phase"), QStringLiteral("cancel"),
 				QStringLiteral("isolated_rejected"));
-		if (Config.AIDelay>timer.elapsed())
-			m_room.thread->delay(Config.AIDelay-timer.elapsed());/*
-		else if(Config.OperationTimeout*1000-timer.elapsed()<0)
-			card_use.card = nullptr;*/
+		waitForAiDecision(m_room, timer);
 	} else {
-		bool success = m_room.doRequest(player, S_COMMAND_PLAY_CARD, player->objectName(), true);
+		bool personal = false;
+		bool success = requestPersonalStyleDecision(player, S_COMMAND_PLAY_CARD, player->objectName(),
+			personalStyleDecision ? &personal : nullptr);
 
 		// The play-phase request bypasses Room::doRequest's end-game check, so check here.
 		m_room.tryAdminTermination();
 		if (m_room.m_surrenderRequestReceived){
 			m_room.makeSurrender(player);
-			if (m_room.isGamePlaying()) activate(player, card_use);
+			if (m_room.isGamePlaying()) activate(player, card_use, personalStyleDecision);
 		} else if(Config.EnableCheat&&m_room.makeCheat(player)){
-			if (player->isAlive()) activate(player, card_use);
+			if (player->isAlive()) activate(player, card_use, personalStyleDecision);
 		}else if(success){
 			const QVariant&clientReply = player->getClientReply();
 			//if (clientReply.isNull()) return;
 			if (!card_use.tryParse(clientReply, &m_room)){
 				JsonArray client = clientReply.value<JsonArray>();
 				m_room.room_message(Room::tr("Card cannot be parsed:\n %1").arg(client[0].toString()));
+			} else if (personalStyleDecision && personal && card_use.card && card_use.card->isKindOf("Slash")
+				&& m_room.isOwnedPersonalStyleHandCard(player, card_use.card)) {
+				*personalStyleDecision = true;
 			}
 		}else{
 			ai = player->getAI();
@@ -2530,8 +2649,7 @@ Card* PlayerDecisionService::askForDiscard(ServerPlayer*player, const QString&re
 				recordHegemonyNativeDefault(m_room, player, QStringLiteral("askForDiscard"),
 					reason, optional ? QStringLiteral("cancel") : QStringLiteral("legal_fill"),
 					QStringLiteral("isolated_rejected"));
-			if (Config.AIDelay>timer.elapsed())
-				m_room.thread->delay(Config.AIDelay-timer.elapsed());
+			waitForAiDecision(m_room, timer);
 		} else {
 			to_discard.clear();
 			JsonArray ask_str;
@@ -2648,8 +2766,7 @@ Card* PlayerDecisionService::askForExchange(ServerPlayer*player, const QString&r
 				recordHegemonyNativeDefault(m_room, player, QStringLiteral("askForExchange"),
 					reason, optional ? QStringLiteral("cancel") : QStringLiteral("legal_fill"),
 					QStringLiteral("isolated_rejected"));
-			if (Config.AIDelay>timer.elapsed())
-				m_room.thread->delay(Config.AIDelay-timer.elapsed());
+			waitForAiDecision(m_room, timer);
 		} else {
 			to_exchange.clear();
 			JsonArray exchange_str;
@@ -2722,8 +2839,7 @@ PlayerDecisionService::GuanxingSelection PlayerDecisionService::askForGuanxingSe
 					bottom_cards.clear();
 				}
 			}
-			if (Config.AIDelay>timer.elapsed())
-				m_room.thread->delay(Config.AIDelay-timer.elapsed());
+			waitForAiDecision(m_room, timer);
 		} else {
 			JsonArray guanxingArgs;
 			guanxingArgs << JsonUtils::toJsonArray(cards) << guanxing_type;
@@ -2808,8 +2924,7 @@ CardsMoveStruct PlayerDecisionService::askForYijiStruct(ServerPlayer*guojia, QLi
 			recordHegemonyNativeDefault(m_room, guojia, QStringLiteral("askForYiji"),
 				skill_name, QStringLiteral("cancel"), QStringLiteral("isolated_rejected"));
 		if (card_id>=0) move.card_ids << card_id;
-		if (Config.AIDelay>timer.elapsed())
-			m_room.thread->delay(Config.AIDelay-timer.elapsed());
+		waitForAiDecision(m_room, timer);
 	} else {
 		JsonArray arg, player_names;
 		arg << JsonUtils::toJsonArray(cards) << optional << max_num;

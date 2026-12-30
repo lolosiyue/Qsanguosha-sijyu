@@ -9,6 +9,7 @@
 #include "hegemony-mode.h"
 #include "h-formation.h"
 #include "room.h"
+#include "room-roster.h"
 #include "roomthread.h"
 #include "room-state.h"
 #include "server-info.h"
@@ -16,6 +17,8 @@
 #include "skill-runtime-coordinator.h"
 #include "standard.h"
 #include "maneuvering.h"
+#include "inovation.h"
+#include "yingbian.h"
 #include "wrapped-card.h"
 
 #include <algorithm>
@@ -38,18 +41,79 @@ const int AiEventLogLimit = 64;
 // Above this many alive players isolated faults are contained instead of handed to SmartAI.
 const int AiLargeRoomAlive = 16;
 
+bool cannotUseNullification(const ServerPlayer *player)
+{
+    // Only explicit player restrictions give an early negative proof. Engine
+    // limitation callbacks and conversion availability stay in the regular ask.
+    QStringList usePatterns;
+    for (const QVariant &entry : player->getCardLimitationDetails()) {
+        const QVariantMap rule = entry.toMap();
+        if (rule.value(QStringLiteral("method")).toInt() != int(Card::MethodUse)) continue;
+        QString pattern = rule.value(QStringLiteral("pattern")).toString();
+        pattern.chop(2);
+        usePatterns << pattern;
+    }
+    const auto couldUse = [&](const Card *card) {
+        if (!card) return true;
+        if (!card->isKindOf("Nullification")) return false;
+        return card->canRecast() || card->getHandlingMethod() != Card::MethodUse
+            || std::none_of(usePatterns.cbegin(), usePatterns.cend(), [&](const QString &pattern) {
+                return Sanguosha->matchExpPattern(pattern, player, card);
+            });
+    };
+    for (const Card *card : player->getHandcards())
+        if (couldUse(card)) return false;
+    for (int id : player->getHandPile())
+        if (couldUse(Sanguosha->getCard(id))) return false;
+    // The native fallback also considers equipped physical cards.
+    for (const Card *card : player->getEquips())
+        if (couldUse(card)) return false;
+
+    for (const Skill *skill : player->getVisibleSkillList(true))
+        if (ViewAsSkill::parseViewAsSkill(skill)) return false;
+    for (const SkillInstance &instance : player->getSkillInstances())
+        if (Sanguosha->getViewAsSkill(instance.skillName)) return false;
+    if (!player->property("View_As_Equips_List").toString().isEmpty()) return false;
+    for (const ViewAsEquipSkill *provider : player->viewAsEquipCandidates())
+        if (provider && player->hasSkill(provider->objectName(), true)) return false;
+    for (const EffectiveEquip &source : player->getEffectiveEquips()) {
+        const Card *card = Sanguosha->getCard(source.cardId);
+        const auto *equip = card ? qobject_cast<const EquipCard *>(card->getRealCard()) : nullptr;
+        if (!equip || ViewAsSkill::parseViewAsSkill(Sanguosha->getSkill(equip))) return false;
+    }
+    return true;
+}
+
+bool deferPrototypeRulesFor(AIRequest::DecisionKind kind, const QString &mode)
+{
+    // Choice menus often need no card rules. Both policy and isolated
+    // callbacks use the same revision-checked resolver as PlayerChosen.
+    if (kind == AIRequest::Kingdom || kind == AIRequest::Suit || kind == AIRequest::PlayersChosen
+        || kind == AIRequest::AmazingGrace)
+        return AIWorldView::isLargeIdentityMode(mode);
+    return kind == AIRequest::Activate || kind == AIRequest::UseCard
+        || kind == AIRequest::RespondCard || kind == AIRequest::CardChosen
+        || kind == AIRequest::SkillInvoke || kind == AIRequest::PlayerChosen
+        || kind == AIRequest::Discard || kind == AIRequest::Choice;
+}
+
 // Opt-in, exclusive timings within projectWorldView. The public-board build is
 // measured separately by AI_WV; no gameplay query is added or skipped here.
 class AiWorldProjectionProbe
 {
 public:
-    enum Section { Facts, Prototypes, Players, CardRules, Availability, Distances, History, Policy, Count };
+    enum Section { Facts, Prototypes, Players, CardRules, DiscardRules, Availability, Distances, History, Policy, Count };
 
     AiWorldProjectionProbe()
-        : m_enabled(qEnvironmentVariableIntValue("QSAN_AI_WV_DETAIL") == 1)
+        : m_enabled(qEnvironmentVariableIntValue("QSAN_AI_WV_DETAIL") == 1),
+          m_unrestrictedAtStart(s_unrestrictedCards)
     {
         if (m_enabled) m_timer.start();
     }
+
+    static void countUnrestrictedCard() { ++s_unrestrictedCards; }
+    int sharedSkillSeats = 0;
+    bool sharedPublicEvents = false;
 
     void section(Section next)
     {
@@ -81,6 +145,9 @@ public:
             << "prototypes_us=" << m_durations[Prototypes] / 1000
             << "players_us=" << m_durations[Players] / 1000
             << "card_rules_us=" << m_durations[CardRules] / 1000
+            << "unrestricted_cards=" << s_unrestrictedCards - m_unrestrictedAtStart
+            << "shared_skill_seats=" << sharedSkillSeats << "shared_public_events=" << int(sharedPublicEvents)
+            << "discard_rules_us=" << m_durations[DiscardRules] / 1000
             << "availability_us=" << m_durations[Availability] / 1000
             << "distances_us=" << m_durations[Distances] / 1000
             << "history_us=" << m_durations[History] / 1000
@@ -88,7 +155,9 @@ public:
     }
 
 private:
+    inline static thread_local quint64 s_unrestrictedCards = 0;
     bool m_enabled;
+    quint64 m_unrestrictedAtStart;
     QElapsedTimer m_timer;
     qint64 m_checkpoint = 0;
     qint64 m_durations[Count] = {};
@@ -162,8 +231,11 @@ public:
             record.insert(QStringLiteral("phase_value"), m_phase);
             int candidateCount = m_request.cardCandidates.size() + m_request.cardConversions.size();
             int usableCount = 0;
-            bool complete = m_request.choiceOptions.candidatesComplete
+            const bool cardAction = m_request.kind == AIRequest::Activate || m_request.kind == AIRequest::UseCard;
+            bool complete = (cardAction || m_request.choiceOptions.candidatesComplete)
                 && m_request.conversionsEnumerated && m_request.equipmentActionsComplete;
+            if (m_request.personaProjection && !cardAction)
+                complete = m_request.choiceOptions.candidatesComplete;
             for (const AICardCandidateView &candidate : m_request.cardCandidates) {
                 if (candidate.available && !candidate.limited && !candidate.jilei
                     && (candidate.feasibleWithNoTarget || !candidate.targetCombinations.isEmpty()))
@@ -177,12 +249,20 @@ public:
                     ++usableCount;
                 if (conversion.available && !conversion.completeCoverage) complete = false;
             }
-            if (m_request.cardCandidates.isEmpty() && m_request.cardConversions.isEmpty()) {
+            candidateCount += m_request.activeSkillCandidates.size();
+            for (const auto &action : m_request.activeSkillCandidates) {
+                if (action.completeCoverage
+                    && (action.feasibleWithNoTarget || !action.targetCombinations.isEmpty()))
+                    ++usableCount;
+                if (!action.completeCoverage) complete = false;
+            }
+            if (candidateCount == 0) {
                 candidateCount = qMax(m_request.choiceOptions.cardIds.size(),
                     qMax(m_request.choiceOptions.playerNames.size(), m_request.choiceOptions.choices.size()));
                 usableCount = candidateCount;
             }
-            if ((m_request.hasSkillActionContext || !m_request.skillActions.isEmpty())
+            if ((m_request.hybridActionProjection || m_request.hasSkillActionContext
+                 || !m_request.skillActions.isEmpty())
                 && !m_request.stagedActionsComplete) complete = false;
             if (!m_request.physicalClassOrderComplete && !m_request.physicalClassOrder.isEmpty()) complete = false;
             record.insert(QStringLiteral("candidate_count"), candidateCount);
@@ -307,15 +387,22 @@ private:
 namespace {
 
 
-static QString aiMarkVisibilityKey(const ServerPlayer *owner, const QString &mark)
+static QString aiMarkVisibilityKey(const QString &ownerName, const QString &mark)
 {
-    return owner->objectName() + QString(QChar(0x1f)) + mark;
+    return ownerName + QChar(0x1f) + mark;
 }
 
 static const int AiStateMaxDepth = 8;
 static const int AiStateMaxValues = 1024;
 static const int AiStateMaxStringBytes = 64 * 1024;
 static const qint64 AiStateMaxExactInteger = Q_INT64_C(9007199254740991);
+
+static bool aiStateStringFits(const QString &text)
+{
+    // Each UTF-16 unit needs at most three UTF-8 bytes (a pair uses four).
+    // Only strings near the byte limit need an actual encoding here.
+    return text.size() <= AiStateMaxStringBytes / 3 || text.toUtf8().size() <= AiStateMaxStringBytes;
+}
 
 static bool makeAIStateValue(const QVariant &source, QJsonValue &target,
                              int depth, int &remaining)
@@ -365,7 +452,7 @@ static bool makeAIStateValue(const QVariant &source, QJsonValue &target,
     }
     case QMetaType::QString: {
         const QString value = source.toString();
-        if (value.toUtf8().size() > AiStateMaxStringBytes)
+        if (!aiStateStringFits(value))
             return false;
         target = value;
         return true;
@@ -402,7 +489,7 @@ static bool makeAIStateValue(const QVariant &source, QJsonValue &target,
         for (auto value = values.constBegin(); value != values.constEnd(); ++value) {
             if (remaining <= 0)
                 break;
-            if (value.key().toUtf8().size() > AiStateMaxStringBytes)
+            if (!aiStateStringFits(value.key()))
                 continue;
             QJsonValue item;
             if (makeAIStateValue(value.value(), item, depth + 1, remaining))
@@ -424,11 +511,35 @@ static bool makeAIStateValue(const QVariant &source, QJsonValue &target,
 
 static QJsonObject makeAIStateObject(const QVariantMap &source)
 {
+    if (source.isEmpty()) return {};
     int remaining = AiStateMaxValues;
     QJsonValue value;
     if (!makeAIStateValue(source, value, 0, remaining) || !value.isObject())
         return QJsonObject();
     return value.toObject();
+}
+
+// Physical cards and conversion previews on the same board need the same
+// ordered flag lists. Return by value so a nested preview can replace the cache
+// without replacing the caller's baseline. Managed restore also changes the
+// room revision and skill generation when it swaps the raw player flags.
+static QList<QStringList> projectionFlags(const QList<ServerPlayer *> &alive,
+                                          quint64 revision, quint64 generation, quint64 flags)
+{
+    static thread_local QList<ServerPlayer *> seats;
+    static thread_local QList<QStringList> snapshot;
+    static thread_local quint64 lastRevision = 0, lastGeneration = 0, lastFlags = 0;
+    if (lastRevision != revision || lastGeneration != generation || lastFlags != flags
+        || !seats.isSharedWith(alive) || seats.size() != alive.size()) {
+        snapshot.clear();
+        snapshot.reserve(alive.size());
+        for (const ServerPlayer *player : alive) snapshot.append(player->getFlagList());
+        seats = alive;
+        lastRevision = revision;
+        lastGeneration = generation;
+        lastFlags = flags;
+    }
+    return snapshot;
 }
 
 // Legal candidates for one card of the asking player, computed on the authority
@@ -450,9 +561,9 @@ static void describeCardTargets(Room &room, ServerPlayer *player, const Card *ca
     const auto projectionSkillGeneration = SkillSet::generation();
     const auto projectionDefinitions = room.roomRuntime()->definitions().skillDefinitionVersion();
     const auto alive = room.getAlivePlayers();
+    quint64 checkedFlagGeneration = Player::flagGeneration();
     const auto sourceFlags = player->getFlagList();
-    QList<QStringList> aliveFlags;
-    for (const auto *target : alive) aliveFlags << target->getFlagList();
+    const auto aliveFlags = projectionFlags(alive, projectionRevision, projectionSkillGeneration, checkedFlagGeneration);
     const Card *real = card->getRealCard();
     const auto cardFlags = card->getFlags();
     const auto realFlags = real ? real->getFlags() : QStringList();
@@ -476,11 +587,17 @@ static void describeCardTargets(Room &room, ServerPlayer *player, const Card *ca
         if (room.roomRuntime()->stateRevision() != projectionRevision
             || SkillSet::generation() != projectionSkillGeneration
             || room.roomRuntime()->definitions().skillDefinitionVersion() != projectionDefinitions
-            || room.getAlivePlayers() != alive || player->getFlagList() != sourceFlags
+            || room.getAlivePlayers() != alive
             || card->getRealCard() != real || card->getFlags() != cardFlags
             || (real && real->getFlags() != realFlags)) { projectionFailure = "unstable_projection"; return false; }
-        for (int i = 0; i < alive.size(); ++i)
-            if (alive.at(i)->getFlagList() != aliveFlags.at(i)) { projectionFailure = "target_flags_changed"; return false; }
+        const quint64 flagsNow = Player::flagGeneration();
+        if (flagsNow != checkedFlagGeneration) {
+            // Rule hooks can temporarily change flags and then restore them.
+            if (!player->matchesFlagList(sourceFlags)) { projectionFailure = "unstable_projection"; return false; }
+            for (int i = 0; i < alive.size(); ++i)
+                if (!alive.at(i)->matchesFlagList(aliveFlags.at(i))) { projectionFailure = "target_flags_changed"; return false; }
+            checkedFlagGeneration = flagsNow;
+        }
         return true;
     };
     targetFixed = card->targetFixed();
@@ -502,29 +619,36 @@ static void describeCardTargets(Room &room, ServerPlayer *player, const Card *ca
         completeCoverage = true;
         return;
     }
-    // Only these exact native implementations share Slash::targetFilter. A
-    // subclass can override it while retaining the printed name and QObject
-    // metadata, so neither name nor qobject_cast alone proves a terminal prefix.
+    // Only exact native implementations prove an upper bound. A subclass can
+    // override targetFilter while retaining the printed name and QObject metadata.
     const bool nativeWrapper = card == real || typeid(*card) == typeid(WrappedCard);
     const bool nativeSlash = nativeWrapper && real && (typeid(*real) == typeid(Slash)
         || typeid(*real) == typeid(NatureSlash) || typeid(*real) == typeid(FireSlash)
         || typeid(*real) == typeid(ThunderSlash));
+    const bool singleTarget = nativeWrapper && real && (typeid(*real) == typeid(Indulgence)
+        || typeid(*real) == typeid(SupplyShortage) || typeid(*real) == typeid(KeyTrick));
+    const bool globallyModified = nativeWrapper && real && (typeid(*real) == typeid(Duel)
+        || typeid(*real) == typeid(FireAttack) || typeid(*real) == typeid(Snatch)
+        || typeid(*real) == typeid(Dismantlement) || typeid(*real) == typeid(Zhujinqiyuan));
     qint64 terminalCount = -1;
-    if (nativeSlash) {
-        // Slash may gain global or candidate-specific V2 extra targets. Query
-        // the same authority for every possible next target before pruning;
-        // prefix-dependent prohibitions and ordinary filters still run below.
+    if (!selectedTargets && singleTarget) {
+        terminalCount = 1;
+    } else if (!selectedTargets && (nativeSlash || globallyModified)) {
         if (!spend()) return;
         const qint64 globalCount = qint64(1)
             + Sanguosha->correctCardTarget(TargetModSkill::ExtraTarget, player, real);
         if (!stableProjection()) return;
         terminalCount = qMax(qint64(0),globalCount);
-        for (ServerPlayer *target : alive) {
-            if (!spend()) return;
-            const qint64 candidateCount = qint64(1)
-                + Sanguosha->correctCardTarget(TargetModSkill::ExtraTarget, player, real, target);
-            terminalCount = qMax(terminalCount,candidateCount);
-            if (!stableProjection()) return;
+        // Slash also considers candidate-specific V2 extra targets. These
+        // tricks use only the global count in their native target filters.
+        if (nativeSlash) {
+            for (ServerPlayer *target : alive) {
+                if (!spend()) return;
+                const qint64 candidateCount = qint64(1)
+                    + Sanguosha->correctCardTarget(TargetModSkill::ExtraTarget, player, real, target);
+                terminalCount = qMax(terminalCount,candidateCount);
+                if (!stableProjection()) return;
+            }
         }
     }
     QList<const Player *> prefix;
@@ -532,7 +656,7 @@ static void describeCardTargets(Room &room, ServerPlayer *player, const Card *ca
     // Preserve order. Two individually legal first targets need not form a legal pair.
     // Current submit protocol rejects repeated names, so vote-repeating cards stay
     // unsupported instead of claiming their distinct-name subset is complete.
-    std::function<bool()> visit = [&]() {
+    const auto visit = [&](const auto &descend) -> bool {
         if (!stableProjection()) return false;
         if (!spend()) return false;
         if (card->targetsFeasible(prefix, player) && (!selectedTargets || names == *selectedTargets)) {
@@ -550,12 +674,13 @@ static void describeCardTargets(Room &room, ServerPlayer *player, const Card *ca
         // plus, below the native bound, one filter probe per seat; a level that cannot
         // fit the remaining budget fails now instead of after spending it.
         QList<ServerPlayer *> next;
-        foreach (ServerPlayer *target, alive) {
+        for (ServerPlayer *target : alive) {
             if (selectedTargets && target->objectName() != selectedTargets->at(prefix.size())) continue;
             if (!spend()) return false;
             int votes = 0;
             card->targetFilter(prefix, target, player, votes);
-            if (votes <= prefix.count(target)) continue;
+            const auto selectedCount = prefix.count(target);
+            if (votes <= selectedCount) continue;
             // Bare skill actions validate through canSelectTarget, not a second
             // prohibition query against the generic ActiveSkillCard proxy.
             if (!actionTargetsOnly) {
@@ -566,8 +691,8 @@ static void describeCardTargets(Room &room, ServerPlayer *player, const Card *ca
                 legalTargets << target->objectName();
                 if (votes > 1) maxVotes.insert(target->objectName(), votes);
             }
-            if (votes > 1 || prefix.contains(target) || prefix.size() >= 8) {
-                projectionFailure = votes > 1 ? "repeated_votes" : prefix.contains(target) ? "repeated_target" : "prefix_depth";
+            if (votes > 1 || selectedCount || prefix.size() >= 8) {
+                projectionFailure = votes > 1 ? "repeated_votes" : selectedCount ? "repeated_target" : "prefix_depth";
                 return false;
             }
             next << target;
@@ -581,20 +706,19 @@ static void describeCardTargets(Room &room, ServerPlayer *player, const Card *ca
         for (ServerPlayer *target : next) {
             prefix << target;
             names << target->objectName();
-            if (!visit()) return false;
+            if (!descend(descend)) return false;
             prefix.removeLast();
             names.removeLast();
         }
         return true;
     };
-    completeCoverage = visit() && stableProjection();
+    completeCoverage = visit(visit) && stableProjection();
     if (!completeCoverage) combinations.clear();
 }
 
-static AICardCandidateView makeAICardCandidate(Room &room, ServerPlayer *player,
-                                               const Card *card, Card::HandlingMethod method,
-                                               AIRequest::DecisionKind kind,
-                                               const QString &pattern, int &projectionBudget)
+static AICardCandidateView checkAICardCandidate(const ServerPlayer *player, const Card *card,
+                                                Card::HandlingMethod method, AIRequest::DecisionKind kind,
+                                                const QString &pattern, const AICardView *ownerRules = nullptr)
 {
     AICardCandidateView candidate;
     if (!player || !card)
@@ -604,7 +728,7 @@ static AICardCandidateView makeAICardCandidate(Room &room, ServerPlayer *player,
     // the pattern I was given". Using Card::isAvailable for both is what silently
     // hides every legal response, so the question decides which gate applies.
     if (kind == AIRequest::Activate) {
-        candidate.available = card->isAvailable(player);
+        candidate.available = ownerRules ? ownerRules->available : card->isAvailable(player);
     } else {
         // The dispatcher keeps the trailing "!" of a compulsory pattern in its registry
         // key; the pattern itself never carries it.
@@ -614,21 +738,25 @@ static AICardCandidateView makeAICardCandidate(Room &room, ServerPlayer *player,
         candidate.available = matched.isEmpty()
             || Sanguosha->matchPattern(matched, player, card);
     }
-    candidate.limited = player->isCardLimited(card, method);
-    candidate.jilei = player->isJilei(card);
-    if (!candidate.available || candidate.limited) {
-        // An unavailable card has a known empty action space; do not spend the
-        // combinatorial target budget describing an action this request cannot use.
-        candidate.completeCoverage = true;
-        return candidate;
-    }
+    candidate.limited = ownerRules ? ownerRules->limits.value(int(method)) : player->isCardLimited(card, method);
+    candidate.jilei = ownerRules ? ownerRules->jilei
+        : (method == Card::MethodDiscard ? candidate.limited : player->isJilei(card));
+    // An unavailable card has a known empty action space.
+    candidate.completeCoverage = !candidate.available || candidate.limited;
+    return candidate;
+}
+
+static void projectAICardCandidateTargets(AICardCandidateView &candidate, Room &room,
+                                          ServerPlayer *player, const Card *card,
+                                          AIRequest::DecisionKind kind, int &projectionBudget)
+{
     if (kind == AIRequest::RespondCard) {
         // askForCard/nullification/peach select a response, not play-phase targets.
         // A Slash response must not inherit Slash's play target requirement.
         candidate.targetFixed = true;
         candidate.feasibleWithNoTarget = true;
         candidate.completeCoverage = true;
-        return candidate;
+        return;
     }
     describeCardTargets(room, player, card, candidate.targetFixed,
                         candidate.feasibleWithNoTarget, candidate.completeCoverage,
@@ -661,6 +789,17 @@ static AICardCandidateView makeAICardCandidate(Room &room, ServerPlayer *player,
                 candidate.affectedTargets << target->objectName();
         }
     }
+}
+
+static AICardCandidateView makeAICardCandidate(Room &room, ServerPlayer *player,
+                                               const Card *card, Card::HandlingMethod method,
+                                               AIRequest::DecisionKind kind,
+                                               const QString &pattern, int &projectionBudget,
+                                               const AICardView *ownerRules = nullptr)
+{
+    AICardCandidateView candidate = checkAICardCandidate(player, card, method, kind, pattern, ownerRules);
+    if (candidate.available && !candidate.limited)
+        projectAICardCandidateTargets(candidate, room, player, card, kind, projectionBudget);
     return candidate;
 }
 
@@ -816,9 +955,27 @@ static AICardView makeAICardView(const Card *card)
     return view;
 }
 
+struct AICardAdmissionChecks {
+    const AICardCandidateView &candidate;
+    Card::HandlingMethod method;
+    AIRequest::DecisionKind kind;
+};
+
+static void projectOwnPlayRules(AICardView &view, const ServerPlayer *owner, const Card *card,
+                                const AICardCandidateView *playCandidate = nullptr)
+{
+    // A play candidate has already asked Card::isAvailable. A response
+    // candidate checked its pattern, so its printed-card availability is separate.
+    view.available = playCandidate ? playCandidate->available : card->isAvailable(owner);
+    view.targetModResidue = Sanguosha->correctCardTarget(TargetModSkill::Residue, owner, card);
+    view.targetModDistance = Sanguosha->correctCardTarget(TargetModSkill::DistanceLimit, owner, card);
+    view.targetModExtra = Sanguosha->correctCardTarget(TargetModSkill::ExtraTarget, owner, card);
+}
+
 // The owner's rules for a card it holds: availability, target corrections, limits
 // (inHand also in the hand) and prohibitions.
-static void projectOwnCardRules(AICardView &view, const ServerPlayer *owner, const Card *card, bool inHand)
+static void projectOwnCardRules(AICardView &view, const ServerPlayer *owner, const Card *card,
+                                bool inHand, const AICardAdmissionChecks *admission = nullptr)
 {
     view.ownerRulesKnown = true;
     if (card->isKindOf("Analeptic")) {
@@ -827,17 +984,42 @@ static void projectOwnCardRules(AICardView &view, const ServerPlayer *owner, con
         view.analepticStaticKnown = true;
         view.analepticStaticAvailable = Analeptic::IsAvailable(owner, card);
     }
-    view.available = card->isAvailable(owner);
-    view.targetModResidue = Sanguosha->correctCardTarget(TargetModSkill::Residue, owner, card);
-    view.targetModDistance = Sanguosha->correctCardTarget(TargetModSkill::DistanceLimit, owner, card);
-    view.targetModExtra = Sanguosha->correctCardTarget(TargetModSkill::ExtraTarget, owner, card);
+    if (!view.ownerPlayRulesDeferred)
+        projectOwnPlayRules(view, owner, card,
+            admission && admission->kind == AIRequest::Activate ? &admission->candidate : nullptr);
+    // With no local patterns, Peach prevention or applicable rule skills,
+    // both handling-method tables are known in full. Check after play rules,
+    // which may invoke gameplay hooks, and never carry admission across cards.
+    if (!admission && view.ownerSeatRulesDeferred && AIWorldView::isLargeIdentityMode(owner->getRoom()->getMode())
+        && !Sanguosha->hasApplicableCardLimitSkills(owner)
+        && !(card->inherits("Peach") && owner->getMark(QStringLiteral("Global_PreventPeach")) > 0)
+        && !owner->hasCardLimitations()) {
+        static const QMap<int, bool> unrestricted = [] {
+            QMap<int, bool> methods;
+            for (int method = int(Card::MethodNone); method <= int(Card::MethodGet); ++method)
+                methods.insert(method, false);
+            return methods;
+        }();
+        AiWorldProjectionProbe::countUnrestrictedCard();
+        view.limits = unrestricted;
+        if (inHand) view.limitsHand = unrestricted;
+        return;
+    }
     // HandlingMethod also includes Effect, Play, Move and Get after Ignore.
     // All exact-card producers share this map; preserve the full native domain.
     for (int method = int(Card::MethodNone); method <= int(Card::MethodGet); ++method) {
-        view.limits.insert(method, owner->isCardLimited(card, Card::HandlingMethod(method), false));
+        bool limited;
+        if (admission && method == int(admission->method))
+            limited = admission->candidate.limited;
+        else if (admission && method == int(Card::MethodDiscard))
+            limited = admission->candidate.jilei;
+        else
+            limited = owner->isCardLimited(card, Card::HandlingMethod(method), false);
+        view.limits.insert(method, limited);
         if (inHand)
             view.limitsHand.insert(method, owner->isCardLimited(card, Card::HandlingMethod(method), true));
     }
+    if (view.ownerSeatRulesDeferred) return;
     for (const ServerPlayer *target : owner->getRoom()->getAlivePlayers())
         view.prohibited.insert(target->objectName(),
                                owner->getRoom()->isProhibited(owner, target, card) != nullptr);
@@ -855,7 +1037,7 @@ static void projectOwnCardRules(AICardView &view, const ServerPlayer *owner, con
 // projects the in-hand limits of a card the owner is about to take. withRules false
 // leaves out the owner rules, which cost about one rule query per alive player.
 static void projectOwnCardState(AICardView &view, const ServerPlayer *owner, bool asHandCard = false,
-                                bool withRules = true)
+                                bool withRules = true, bool deferSeatRules = false, bool deferPlayRules = false)
 {
     const Card *card = Sanguosha->getCard(view.effectiveId);
     if (!card || card->isVirtualCard())
@@ -869,8 +1051,11 @@ static void projectOwnCardState(AICardView &view, const ServerPlayer *owner, boo
         view.engineClassName = engineCard->getClassName();
         view.gift = engineCard->isGift() && engineCard->objectName() == card->objectName();
     }
-    if (withRules)
+    if (withRules) {
+        view.ownerSeatRulesDeferred = deferSeatRules && owner->getRoom()->getCardOwner(view.effectiveId) == owner;
+        view.ownerPlayRulesDeferred = deferPlayRules && view.ownerSeatRulesDeferred;
         projectOwnCardRules(view, owner, card, asHandCard || owner->handCards().contains(view.effectiveId));
+    }
 }
 
 static QJsonObject publicDecisionCard(const Card *card, const ServerPlayer *ruleViewer = nullptr)
@@ -947,12 +1132,12 @@ struct AIStateRefs
     bool player(const void *value) const { return !value || players.contains(value); }
     bool isProjectable(const Card *value) const
     {
-        if (!value) return true;
+        if (!value || (roomState && roomState->isProjectableCard(value))) return true;
         // Catalog cards are stable; a lifetime-manager live bit alone is not proof
         // that a historical pointer can still be followed safely.
         for (int id = 0; id < Sanguosha->getCardCount(); ++id)
             if (value == Sanguosha->getEngineCard(id)) return true;
-        return roomState && roomState->isProjectableCard(value);
+        return false;
     }
     bool card(const Card *value) const
     {
@@ -971,7 +1156,18 @@ static AIStateRefs liveStateRefs(const Room &room)
 {
     AIStateRefs refs;
     refs.roomState = &const_cast<Room &>(room).roomRuntime()->state();
-    for (const ServerPlayer *player : room.getPlayers()) refs.players.insert(player);
+    // Only membership is shared. Card liveness is checked at the original
+    // projection boundary, even if a nested callback just replaced the board.
+    static thread_local QList<ServerPlayer *> roster;
+    static thread_local QSet<const void *> seated;
+    const auto players = room.getPlayers();
+    if (!roster.isSharedWith(players) || roster.size() != players.size()) {
+        roster = players;
+        seated.clear();
+        seated.reserve(players.size());
+        for (const ServerPlayer *player : players) seated.insert(player);
+    }
+    refs.players = seated;
     return refs;
 }
 
@@ -981,6 +1177,12 @@ static QJsonObject damageValue(const DamageStruct &damage)
         {"amount", damage.damage}, {"nature", int(damage.nature)}, {"reason", damage.reason},
         {"card", publicDecisionCard(damage.card)},
         {"card_name", damage.card ? damage.card->objectName() : QString()}};
+}
+
+static bool publicMoveDestination(Player::Place place)
+{
+    return place == Player::PlaceEquip || place == Player::PlaceDelayedTrick
+        || place == Player::DiscardPile || place == Player::PlaceTable;
 }
 
 // One tag or property value. Gameplay structs become the same value objects the
@@ -1022,14 +1224,10 @@ static bool makeAIOwnStateValue(const QVariant &source, QJsonValue &target, int 
         target = QJsonObject{{"who", playerName(recover.who)}, {"recover", recover.recover},
             {"reason", recover.reason}, {"card", publicDecisionCard(recover.card)}};
     } else if (source.userType() == qMetaTypeId<CardsMoveOneTimeStruct>()) {
-        const CardsMoveOneTimeStruct move = source.value<CardsMoveOneTimeStruct>();
+        const auto &move = *static_cast<const CardsMoveOneTimeStruct *>(source.constData());
         if (!refs.player(move.from) || !refs.player(move.to)) return false;
-        // Card ids only for a public destination, as in the event log.
-        const bool publicDestination = move.to_place == Player::PlaceEquip
-            || move.to_place == Player::PlaceDelayedTrick
-            || move.to_place == Player::DiscardPile || move.to_place == Player::PlaceTable;
         QJsonArray ids;
-        if (publicDestination) for (int id : move.card_ids) ids.append(id);
+        if (publicMoveDestination(move.to_place)) for (int id : move.card_ids) ids.append(id);
         target = QJsonObject{{"from", playerName(qobject_cast<const ServerPlayer *>(move.from))},
             {"to", playerName(qobject_cast<const ServerPlayer *>(move.to))},
             {"to_place", int(move.to_place)}, {"card_ids", ids},
@@ -1081,10 +1279,20 @@ bool AiDecisionCoordinator::evaluateTargetSequence(Room &room, const AIRequest &
             || value.toDouble() != std::floor(value.toDouble()))
             return reject("target sequence ticket is invalid");
     }
+    const int ticket = spec.value("candidate_id").toInt();
+    const int cardId = spec.value("card_id").toInt();
     const AICardCandidateView *issued = nullptr;
-    for (const auto &candidate : request.cardCandidates)
-        if (candidate.candidateId == spec.value("candidate_id").toInt()
-            && candidate.cardId == spec.value("card_id").toInt()) { issued = &candidate; break; }
+    // makeRequest issues one-based tickets in list order. Still require both
+    // identifiers, and preserve lookup for filtered or reordered requests.
+    if (ticket > 0 && ticket <= request.cardCandidates.size()
+        && request.cardCandidates.at(ticket - 1).candidateId == ticket) {
+        const auto &candidate = request.cardCandidates.at(ticket - 1);
+        if (candidate.cardId == cardId) issued = &candidate;
+    }
+    if (!issued) {
+        for (const auto &candidate : request.cardCandidates)
+            if (candidate.candidateId == ticket && candidate.cardId == cardId) { issued = &candidate; break; }
+    }
     if (!issued || !issued->available || issued->limited)
         return reject("target sequence candidate was not offered for use");
     ServerPlayer *viewer = room.findPlayerByObjectName(request.viewerObjectName);
@@ -1152,8 +1360,7 @@ bool AiDecisionCoordinator::evaluateCard(Room &room, const AIRequest &request,
     const quint64 generation = SkillSet::generation();
     const auto definitions = room.roomRuntime()->definitions().skillDefinitionVersion();
     const auto alive = room.getAlivePlayers();
-    QList<QStringList> flags;
-    for (const ServerPlayer *player : alive) flags << player->getFlagList();
+    const auto flags = projectionFlags(alive, request.stateRevision, generation, Player::flagGeneration());
     const QString name = spec.value("name").toString(), spelling = spec.value("skill").toString();
     const QString sourceKey = spec.value("source_key").toString();
     if (name.isEmpty() || name.size() > 128 || !spec.value("skill").isString() || spelling.size() > 128
@@ -1288,7 +1495,7 @@ bool AiDecisionCoordinator::evaluateCard(Room &room, const AIRequest &request,
         || room.roomRuntime()->definitions().skillDefinitionVersion() != definitions || room.getAlivePlayers() != alive)
         return reject("card evaluation state changed during projection");
     for (int index = 0; index < alive.size(); ++index)
-        if (alive.at(index)->getFlagList() != flags.at(index))
+        if (!alive.at(index)->matchesFlagList(flags.at(index)))
             return reject("card evaluation flags changed during projection");
     spec.insert("instance_id", activationInstance);
     if (evaluatedCard) *evaluatedCard = std::move(card);
@@ -1401,20 +1608,18 @@ bool AiDecisionCoordinator::isMarkVisibleTo(const ServerPlayer *owner, const QSt
 {
     if (!owner || owner == viewer)
         return true;
-    const QString key = aiMarkVisibilityKey(owner, mark);
-    if (!m_markViewers.contains(key))
-        return false;
-    const QSet<QString> viewers = m_markViewers.value(key);
-    return viewers.isEmpty() || viewers.contains(viewer ? viewer->objectName() : QString());
+    const auto grant = m_markViewers.constFind(aiMarkVisibilityKey(owner->objectName(), mark));
+    return grant != m_markViewers.cend()
+        && (grant->isEmpty() || grant->contains(viewer ? viewer->objectName() : QString()));
 }
 
 void AiDecisionCoordinator::setMarkVisibility(const ServerPlayer *owner, const QString &mark,
                                               int value,
                                               const QList<ServerPlayer *> &viewers)
 {
-    const QString key = aiMarkVisibilityKey(owner, mark);
+    const QString key = aiMarkVisibilityKey(owner->objectName(), mark);
     if (value == 0) {
-        m_markViewers.remove(key);
+        if (m_markViewers.remove(key)) ++m_markVisibilityVersion;
         return;
     }
 
@@ -1423,7 +1628,10 @@ void AiDecisionCoordinator::setMarkVisibility(const ServerPlayer *owner, const Q
         if (viewer)
             viewerNames.insert(viewer->objectName());
     }
+    const auto old = m_markViewers.constFind(key);
+    if (old != m_markViewers.cend() && old.value() == viewerNames) return;
     m_markViewers.insert(key, viewerNames);
+    ++m_markVisibilityVersion;
 }
 
 void AiDecisionCoordinator::recordEvent(int triggerEvent, ServerPlayer *target,
@@ -1440,7 +1648,20 @@ void AiDecisionCoordinator::recordEvent(int triggerEvent, ServerPlayer *target,
     event.kind = QStringLiteral("other");
     if (target) {
         event.to = target->objectName();
-        event.details.insert("player", target->objectName());
+        if (data.userType() == qMetaTypeId<CardsMoveOneTimeStruct>()) {
+            // The notification seat is independent of the move destination.
+            // Share only this public name, never a hand, pile or movement ID.
+            const quint64 names = Player::objectNameGeneration();
+            if (m_moveTargetNames != names) {
+                m_moveTargets.clear();
+                m_moveTargetNames = names;
+            }
+            auto &details = m_moveTargets[event.to];
+            if (details.isEmpty()) details.insert(QStringLiteral("player"), event.to);
+            event.details = details;
+        } else {
+            event.details.insert(QStringLiteral("player"), event.to);
+        }
     }
     const auto describeCard = [&event](const Card *card) {
         if (!card) return;
@@ -1452,6 +1673,33 @@ void AiDecisionCoordinator::recordEvent(int triggerEvent, ServerPlayer *target,
         event.intentionSuppressed = card->hasFlag("AIGlobal_ComboFallback")
             || card->hasFlag("meihuomoyan") || card->hasFlag("sgkgodshunshi")
             || card->hasFlag("kenewmieyao");
+    };
+    const auto describeUse = [&](const CardUseStruct &use) {
+        // Keep the pre-observation targets, including their order and any duplicates.
+        // Reading card metadata must not carry a reference into a mutable event.
+        const auto targets = use.to;
+        const Card *card = use.card;
+        event.kind = QStringLiteral("card_use");
+        event.from = use.from ? use.from->objectName() : QString();
+        describeCard(card);
+        event.targets = RoomRoster::targetNames(targets);
+        if (card) {
+            event.cardName = card->objectName();
+            if (!card->isVirtualCard()) event.cardIds << card->getEffectiveId();
+        }
+    };
+    const auto describeMove = [&event](const CardsMoveOneTimeStruct &move) {
+        event.kind = QStringLiteral("card_move");
+        event.from = move.from ? move.from->objectName() : QString();
+        event.to = move.to ? move.to->objectName() : QString();
+        event.place = int(move.to_place);
+        event.amount = move.card_ids.size();
+        if (publicMoveDestination(move.to_place)) {
+            event.cardIds = move.card_ids;
+        } else if (move.to_place == Player::PlaceHand || move.to_place == Player::PlaceSpecial) {
+            event.privateCardIds = move.card_ids;
+            event.privateViewer = event.to;
+        }
     };
     if (data.canConvert<DamageStruct>()) {
         const DamageStruct damage = data.value<DamageStruct>();
@@ -1471,23 +1719,11 @@ void AiDecisionCoordinator::recordEvent(int triggerEvent, ServerPlayer *target,
             if (!damage.card->isVirtualCard())
                 event.cardIds << damage.card->getEffectiveId();
         }
+    } else if (data.userType() == qMetaTypeId<CardsMoveOneTimeStruct>()) {
+        // Read the live payload without copying the reason and its card references per seat.
+        describeMove(*static_cast<const CardsMoveOneTimeStruct *>(data.constData()));
     } else if (data.canConvert<CardsMoveOneTimeStruct>()) {
-        const CardsMoveOneTimeStruct move = data.value<CardsMoveOneTimeStruct>();
-        event.kind = QStringLiteral("card_move");
-        event.from = move.from ? move.from->objectName() : QString();
-        event.to = move.to ? move.to->objectName() : QString();
-        event.place = int(move.to_place);
-        event.amount = move.card_ids.size();
-        // Cards that land in a hidden hand are known to their new owner only.
-        const bool publicDestination = move.to_place == Player::PlaceEquip
-            || move.to_place == Player::PlaceDelayedTrick
-            || move.to_place == Player::DiscardPile || move.to_place == Player::PlaceTable;
-        if (publicDestination) {
-            event.cardIds = move.card_ids;
-        } else if (move.to_place == Player::PlaceHand || move.to_place == Player::PlaceSpecial) {
-            event.privateCardIds = move.card_ids;
-            event.privateViewer = event.to;
-        }
+        describeMove(data.value<CardsMoveOneTimeStruct>());
     } else if (data.canConvert<CardEffectStruct>()) {
         const CardEffectStruct effect = data.value<CardEffectStruct>();
         event.kind = QStringLiteral("card_effect");
@@ -1537,20 +1773,13 @@ void AiDecisionCoordinator::recordEvent(int triggerEvent, ServerPlayer *target,
         const DyingStruct dying = data.value<DyingStruct>();
         event.kind = QStringLiteral("dying");
         event.to = dying.who ? dying.who->objectName() : QString();
+    } else if (data.userType() == qMetaTypeId<CardUseStruct>()) {
+        // Pin the variant's existing payload and card leases across description.
+        // TargetConfirmed visits every seat, even for a single equipment card.
+        const QVariant snapshot = data;
+        describeUse(*static_cast<const CardUseStruct *>(snapshot.constData()));
     } else if (data.canConvert<CardUseStruct>()) {
-        const CardUseStruct use = data.value<CardUseStruct>();
-        event.kind = QStringLiteral("card_use");
-        event.from = use.from ? use.from->objectName() : QString();
-        describeCard(use.card);
-        foreach (ServerPlayer *player, use.to) {
-            if (player)
-                event.targets << player->objectName();
-        }
-        if (use.card) {
-            event.cardName = use.card->objectName();
-            if (!use.card->isVirtualCard())
-                event.cardIds << use.card->getEffectiveId();
-        }
+        describeUse(data.value<CardUseStruct>());
     }
     if (triggerEvent == ChoiceMade && data.userType() == QMetaType::QString) {
         // Admit public choices only. Serialized response/Yiji card IDs may be
@@ -1632,32 +1861,50 @@ void AiDecisionCoordinator::recordEvent(int triggerEvent, ServerPlayer *target,
         qInfo().noquote() << "[AI_HEGEMONY_OBSERVED]"
             << QJsonDocument(audit).toJson(QJsonDocument::Compact);
     }
+    // Large seat walks advance this 64-entry window for every notification.
+    // Leave space for a full window of appends between list relocations.
+    if (m_events.isEmpty() && AIWorldView::usesHighSeatCountRules(m_room.getMode()))
+        m_events.reserve(2 * AiEventLogLimit);
     while (m_events.size() >= AiEventLogLimit)
         m_events.removeFirst();
-    m_events << event;
+    m_publicEventsReady = false;
 
     // Consume at the event boundary, never by replaying the truncated diagnostic
     // log. One canonical stage per action prevents duplicate intention updates.
     const bool canonical = triggerEvent == TargetSpecified || triggerEvent == DamageInflicted
         || triggerEvent == HpRecover || triggerEvent == Death
         || (triggerEvent == ChoiceMade && event.kind == QStringLiteral("choice"));
-    if (!canonical || !Config.EnableAI || !m_room.roomRuntime()->ai().lua().rawState()) return;
-    // Share the same revision-scoped public facts with decision requests.
-    for (ServerPlayer *observer : m_room.getAlivePlayers()) {
-        if (event.privateEvent && event.privateViewer != observer->objectName()) continue;
-        AIWorldView world = buildWorldView(observer, true, true);
-        AIEventView visible = event;
-        if (visible.privateViewer != observer->objectName()) visible.privateCardIds.clear();
-        visible.privateViewer.clear();
+    if (!canonical || !Config.EnableAI || !m_room.roomRuntime()->ai().lua().rawState()) {
+        m_events.append(std::move(event));
+        return;
+    }
+    // A nested event can evict this record while observers are still reading it.
+    m_events.append(event);
+    // Keep both immutable payloads local to this broadcast. The log retains
+    // the recipient for future queries. Each Lua call gets fresh tables.
+    const QString recipient = event.privateViewer;
+    event.privateViewer.clear();
+    std::optional<AIEventView> publicEvent;
+    if (!event.privateCardIds.isEmpty()) {
+        publicEvent.emplace(event);
+        publicEvent->privateCardIds.clear();
+    }
+    const auto observers = m_room.getAlivePlayers();
+    for (ServerPlayer *observer : observers) {
+        if (event.privateEvent && recipient != observer->objectName()) continue;
+        AIWorldView world = buildWorldView(observer, true, true, false, false, !ServerInfo.EnableHegemony);
+        // A policy hook may have nested into gameplay. Check the name at the
+        // same boundary as the card-visibility decision.
+        const auto &visible = publicEvent && recipient != observer->objectName() ? *publicEvent : event;
         QString error;
         if (!m_room.roomRuntime()->ai().processEvent(world, visible,
-                                                     m_room.roomRuntime()->lua(), &error))
+                                                     m_room.roomRuntime()->lua(), &error, this))
             qWarning().noquote() << "Isolated AI event rejected:" << event.sequence
                                   << observer->objectName() << error;
     }
 }
 
-AiDecisionCoordinator::PublicBoard AiDecisionCoordinator::publicBoard() const
+AiDecisionCoordinator::PublicBoard AiDecisionCoordinator::publicBoard(bool deferSeatStats) const
 {
     static const bool probe = qEnvironmentVariableIntValue("QSAN_AI_WV_PROBE") > 0;
     const quint64 revision = m_room.roomRuntime()->stateRevision();
@@ -1666,7 +1913,7 @@ AiDecisionCoordinator::PublicBoard AiDecisionCoordinator::publicBoard() const
     const quint64 eventSequence = m_eventSequence;
     const auto players = m_room.getPlayers();
     const auto alivePlayers = m_room.getAlivePlayers();
-    if (m_publicBoardValid && m_publicBoard.revision == revision
+    if (m_publicBoardValid && m_publicBoard.revision == revision && m_publicBoard.seatStatsDeferred == deferSeatStats
         && m_publicBoardGeneration == generation
         && m_publicBoardDefinitions == definitions
         && m_publicBoardPlayers == players && m_publicBoardAlivePlayers == alivePlayers) {
@@ -1680,7 +1927,7 @@ AiDecisionCoordinator::PublicBoard AiDecisionCoordinator::publicBoard() const
     m_publicBoardValid = false;
     QElapsedTimer timer;
     if (probe) timer.start();
-    const PublicBoard board = buildPublicBoard();
+    const PublicBoard board = buildPublicBoard(deferSeatStats);
     m_publicBoardValid = revision == m_room.roomRuntime()->stateRevision()
         && generation == SkillSet::generation()
         && definitions == m_room.roomRuntime()->definitions().skillDefinitionVersion()
@@ -1692,6 +1939,7 @@ AiDecisionCoordinator::PublicBoard AiDecisionCoordinator::publicBoard() const
         m_publicBoardDefinitions = definitions;
         m_publicBoardPlayers = players;
         m_publicBoardAlivePlayers = alivePlayers;
+        m_publicSkills.clear();
         ++m_publicBoardStamp;
     }
     if (probe) qInfo() << "[AI_WV] public_board build revision=" << revision
@@ -1747,14 +1995,32 @@ QMap<QString, QMap<QString, int>> AiDecisionCoordinator::lordDistances() const
     return rows;
 }
 
+namespace {
+
+const QStringList aiBasicPrototypes{QStringLiteral("slash"), QStringLiteral("jink"),
+    QStringLiteral("peach"), QStringLiteral("analeptic"), QStringLiteral("nullification")};
+
+QJsonObject readPrototypeRule(const ServerPlayer *player, const Card *prototype)
+{
+    return {{"use_limited", player->isCardLimited(prototype, Card::MethodUse)},
+            {"response_limited", player->isCardLimited(prototype, Card::MethodResponse)},
+            {"available", prototype->isAvailable(player)},
+            {"target_mod_residue", Sanguosha->correctCardTarget(TargetModSkill::Residue, player, prototype)},
+            {"residue_unlimited", Sanguosha->hasResidueUnlimited(player, prototype)},
+            {"target_mod_distance", Sanguosha->correctCardTarget(TargetModSkill::DistanceLimit, player, prototype)},
+            {"target_mod_extra", Sanguosha->correctCardTarget(TargetModSkill::ExtraTarget, player, prototype)}};
+}
+
+}
+
 QHash<QString, QJsonObject> AiDecisionCoordinator::buildPrototypeRules() const
 {
     EngineRuntimeContextScope contextScope(*Sanguosha, &m_room);
     LuaRuntime::Binding luaBinding(m_room.roomRuntime()->lua(), false);
     // One clone of each basic prototype, released with this function.
     QList<const Card *> prototypes;
-    for (const char *name : {"slash", "jink", "peach", "analeptic", "nullification"}) {
-        if (Card *prototype = Sanguosha->cloneCard(QString::fromLatin1(name))) {
+    for (const QString &name : aiBasicPrototypes) {
+        if (Card *prototype = Sanguosha->cloneCard(name)) {
             prototype->deleteLater();
             prototypes << prototype;
         }
@@ -1762,17 +2028,8 @@ QHash<QString, QJsonObject> AiDecisionCoordinator::buildPrototypeRules() const
     QHash<QString, QJsonObject> result;
     for (ServerPlayer *player : m_room.getAllPlayers(true)) {
         QJsonObject byClass;
-        for (const Card *prototype : prototypes) {
-            byClass.insert(prototype->getClassName(), QJsonObject{
-                {"use_limited", player->isCardLimited(prototype, Card::MethodUse)},
-                {"response_limited", player->isCardLimited(prototype, Card::MethodResponse)},
-                {"available", prototype->isAvailable(player)},
-                {"target_mod_residue", Sanguosha->correctCardTarget(TargetModSkill::Residue, player, prototype)},
-                // Public sources only (hegemony): no use limit, as opposed to a large residue.
-                {"residue_unlimited", Sanguosha->hasResidueUnlimited(player, prototype)},
-                {"target_mod_distance", Sanguosha->correctCardTarget(TargetModSkill::DistanceLimit, player, prototype)},
-                {"target_mod_extra", Sanguosha->correctCardTarget(TargetModSkill::ExtraTarget, player, prototype)}});
-        }
+        for (const Card *prototype : prototypes)
+            byClass.insert(prototype->getClassName(), readPrototypeRule(player, prototype));
         result.insert(player->objectName(), byClass);
     }
     return result;
@@ -1796,39 +2053,53 @@ static bool hasPublicSourceArmorLimit(const Player &beneficiary, const Player &s
     return false;
 }
 
-AiDecisionCoordinator::PublicBoard AiDecisionCoordinator::buildPublicBoard() const
+AiDecisionCoordinator::PublicBoard AiDecisionCoordinator::buildPublicBoard(bool deferSeatStats) const
 {
     EngineRuntimeContextScope contextScope(*Sanguosha, &m_room);
     // Native skill queries must use the same Room's gameplay callbacks.
     LuaRuntime::Binding luaBinding(m_room.roomRuntime()->lua(), false);
     PublicBoard board;
+    board.seatStatsDeferred = deferSeatStats;
     board.modeId = m_room.getMode();
     board.revision = m_room.roomRuntime()->stateRevision();
     ServerPlayer *current = m_room.getCurrent();
     board.currentPlayer = current ? current->objectName() : QString();
     board.currentPhase = current ? int(current->getPhase()) : int(Player::NotActive);
-    foreach (ServerPlayer *player, m_room.getPlayers())
+    const auto players = m_room.getPlayers();
+    board.playerOrder.reserve(players.size());
+    for (ServerPlayer *player : players)
         board.playerOrder << player->objectName();
     const auto alivePlayers = m_room.getAlivePlayers();
-    foreach (ServerPlayer *player, alivePlayers)
+    board.alivePlayerOrder.reserve(alivePlayers.size());
+    for (ServerPlayer *player : alivePlayers)
         board.alivePlayerOrder << player->objectName();
+    if (AIWorldView::isLargeIdentityMode(board.modeId))
+        board.alivePlayerNames = QSet<QString>(board.alivePlayerOrder.cbegin(), board.alivePlayerOrder.cend());
 
     const auto allPlayers = m_room.getAllPlayers(true);
-    QHash<QString, ServerPlayer *> byName;
+    board.players.reserve(allPlayers.size());
+    board.playerRows.reserve(allPlayers.size());
+    QHash<QString, QString> controllerLinks;
     QHash<QString, QString> controllerRoots;
-    for (ServerPlayer *player : allPlayers)
-        byName.insert(player->objectName(), player);
+    const bool hasControlLinks = ServerPlayer::hasControllerLinks(allPlayers);
+    if (hasControlLinks) {
+        controllerLinks.reserve(allPlayers.size());
+        for (ServerPlayer *player : allPlayers)
+            controllerLinks.insert(player->objectName(), player->getTag(QStringLiteral("Controller_Name")).toString());
+    }
     // Resolve each control edge once. Cycles keep their entry identity, matching the
     // old read-only walk; resolving a snapshot must never repair gameplay state.
-    for (ServerPlayer *player : allPlayers) {
-        QString currentName = player->objectName();
+    for (auto link = controllerLinks.cbegin(); link != controllerLinks.cend(); ++link) {
+        if (link.value().isEmpty()) continue;
+        QString currentName = link.key();
+        if (controllerRoots.contains(currentName)) continue;
         QStringList path;
         QHash<QString, int> positions;
         while (!controllerRoots.contains(currentName) && !positions.contains(currentName)) {
             positions.insert(currentName, path.size());
             path << currentName;
-            const QString next = byName.value(currentName)->getTag("Controller_Name").toString();
-            if (next.isEmpty() || !byName.contains(next)) {
+            const QString next = controllerLinks.value(currentName);
+            if (next.isEmpty() || !controllerLinks.contains(next)) {
                 controllerRoots.insert(currentName, currentName);
                 break;
             }
@@ -1840,13 +2111,14 @@ AiDecisionCoordinator::PublicBoard AiDecisionCoordinator::buildPublicBoard() con
         for (int index = 0; index < path.size(); ++index)
             controllerRoots.insert(path.at(index), index >= cycleStart ? path.at(index) : root);
     }
-    foreach (ServerPlayer *player, allPlayers) {
+    QHash<const QMetaObject *, QStringList> skillClasses;
+    for (ServerPlayer *player : allPlayers) {
         PublicPlayer row;
         row.player = player;
         AIPlayerView &playerView = row.view;
         playerView.objectName = player->objectName();
         // Resolve control links without getActualController's repair/mutation path.
-        playerView.controller = controllerRoots.value(player->objectName());
+        playerView.controller = controllerRoots.value(playerView.objectName, playerView.objectName);
         playerView.seat = player->getSeat();
         playerView.hp = player->getHp();
         playerView.maxHp = player->getMaxHp();
@@ -1863,7 +2135,11 @@ AiDecisionCoordinator::PublicBoard AiDecisionCoordinator::buildPublicBoard() con
         playerView.privateFlags = player->getFlagList();
         for (int phase = int(Player::RoundStart); phase <= int(Player::Finish); ++phase)
             playerView.skippedPhases.insert(phase, player->isSkipped(Player::Phase(phase)));
-        playerView.attackRangeWithoutWeapon = player->getAttackRange(false);
+        if (!deferSeatStats) {
+            playerView.attackRangeWithoutWeapon = player->getAttackRange(false);
+            playerView.maxCards = player->getMaxCards();
+            playerView.attackRange = player->getAttackRange();
+        }
         playerView.hasJudgeArea = player->hasJudgeArea();
         for (int area = 0; area < 5; ++area)
             if (player->hasEquipArea(area)) playerView.equipAreas << area;
@@ -1878,9 +2154,7 @@ AiDecisionCoordinator::PublicBoard AiDecisionCoordinator::buildPublicBoard() con
         playerView.faceUp = player->faceUp();
         playerView.chained = player->isChained();
         playerView.playerState = player->getState();
-        playerView.maxCards = player->getMaxCards();
         playerView.hujia = player->getHujia();
-        playerView.attackRange = player->getAttackRange();
         playerView.gender = int(player->getGender());
         playerView.lord = player->isLord();
         if (const ServerPlayer *beneficiary = m_room.getEquipAreaBeneficiary(player))
@@ -1912,7 +2186,8 @@ AiDecisionCoordinator::PublicBoard AiDecisionCoordinator::buildPublicBoard() con
                     if (player->isEquipsNullified(equip, attacker, source.areaOwner))
                         equipment.nullifiedSources << attacker->objectName();
             }
-            playerView.effectiveEquips << equipment;
+            row.hasEquipExclusions |= !equipment.nullifiedSources.isEmpty();
+            playerView.effectiveEquips.append(std::move(equipment));
             if (active && slot == EquipCard::ArmorLocation)
                 physicalArmorNames << equip->objectName();
         }
@@ -1921,7 +2196,7 @@ AiDecisionCoordinator::PublicBoard AiDecisionCoordinator::buildPublicBoard() con
         bool armorBlocked = false;
         // Same 50p cost trap as Player::viewAsEquipSources: scan the small
         // ViewAsEquipSkill list instead of every attached skill instance.
-        foreach (const ViewAsEquipSkill *skill, Sanguosha->getViewAsEquipSkills()) {
+        for (const ViewAsEquipSkill *skill : player->viewAsEquipCandidates()) {
             if (!skill) continue;
             const QString skillName = skill->objectName();
             if (!player->hasSkill(skillName)) continue;
@@ -1944,7 +2219,7 @@ AiDecisionCoordinator::PublicBoard AiDecisionCoordinator::buildPublicBoard() con
             // the player could have (physical, or granted by property or skill).
             QStringList names = physicalArmorNames;
             names << player->property("View_As_Equips_List").toString().split('+', Qt::SkipEmptyParts);
-            foreach (const ViewAsEquipSkill *skill, Sanguosha->getViewAsEquipSkills())
+            for (const ViewAsEquipSkill *skill : player->viewAsEquipCandidates())
                 if (skill && player->hasSkill(skill->objectName()))
                     names << skill->viewAsEquip(player).split(',', Qt::SkipEmptyParts);
             names.removeDuplicates();
@@ -1985,8 +2260,17 @@ AiDecisionCoordinator::PublicBoard AiDecisionCoordinator::buildPublicBoard() con
             playerView.equips << makeAICardView(card);
         foreach (const Card *card, player->getJudgingArea())
             playerView.judgingArea << makeAICardView(card);
-        foreach (const QString &mark, player->getMarkNames())
-            row.marks.insert(mark, player->getMark(mark));
+        // Preserve the owner's entire snapshot. Only unconditional grants
+        // belong in the common view. The recipient list can change even if
+        // assigning the same numeric amount did not advance the room revision.
+        row.marks = player->markSnapshot();
+        row.markVisibilityVersion = m_markVisibilityVersion;
+        for (auto mark = row.marks.cbegin(); mark != row.marks.cend(); ++mark) {
+            const auto grant = m_markViewers.constFind(aiMarkVisibilityKey(playerView.objectName, mark.key()));
+            if (grant == m_markViewers.cend()) continue;
+            if (grant->isEmpty()) playerView.publicMarks.insert(mark.key(), mark.value());
+            else row.restrictedMarks.insert(mark.key(), mark.value());
+        }
 
         foreach (const QString &pileName, player->getPileNames()) {
             PublicPile pile;
@@ -2011,17 +2295,17 @@ AiDecisionCoordinator::PublicBoard AiDecisionCoordinator::buildPublicBoard() con
             }
         }
 
-        foreach (const SkillInstance &instance, player->getSkillInstances()) {
+        auto instances = player->getSkillInstances();
+        for (SkillInstance &instance : instances) {
+            if (!instance.visible) continue;
             const Skill *skill = Sanguosha->getSkill(instance.skillName);
-            if (!instance.visible || !skill || !skill->isVisible())
-                continue;
+            if (!skill || !skill->isVisible()) continue;
             PublicSkill cached;
-            cached.instance = instance;
             AISkillView &skillView = cached.view;
             skillView.skillName = instance.skillName;
             skillView.instanceId = instance.instanceID;
             skillView.source = int(instance.source);
-            skillView.invalid = player->isSkillInvalid(instance.skillName, instance.instanceID);
+            skillView.invalid = player->isSkillInvalid(skill, instance.instanceID);
             skillView.hasAmountOverride = instance.hasAmountOverride;
             skillView.amount = instance.hasAmountOverride ? instance.amountOverride : 0;
             skillView.hasViewAsSkill = ViewAsSkill::parseViewAsSkill(skill) != nullptr;
@@ -2035,8 +2319,12 @@ AiDecisionCoordinator::PublicBoard AiDecisionCoordinator::buildPublicBoard() con
             if (const TriggerSkill *trigger = Sanguosha->getTriggerSkill(instance.skillName))
                 for (TriggerEvent event : trigger->getTriggerEvents())
                     skillView.triggerEvents << int(event);
-            for (const QMetaObject *meta = skill->metaObject(); meta; meta = meta->superClass())
-                skillView.skillClasses << QString::fromLatin1(meta->className());
+            const auto *type = skill->metaObject();
+            auto &classes = skillClasses[type];
+            if (classes.isEmpty())
+                for (const QMetaObject *meta = type; meta; meta = meta->superClass())
+                    classes << QString::fromLatin1(meta->className());
+            skillView.skillClasses = classes;
             skillView.frequency = int(skill->getFrequency(player));
             skillView.lordSkill = skill->isLordSkill();
             skillView.attachedLordSkill = skill->isAttachedLordSkill();
@@ -2044,9 +2332,43 @@ AiDecisionCoordinator::PublicBoard AiDecisionCoordinator::buildPublicBoard() con
             skillView.lordSkillEffective = skill->isLordSkill()
                 && player->hasLordSkill(skill->objectName());
             skillView.correctState = makeAIStateObject(instance.correctState);
-            row.skills << cached;
+            cached.instance = std::move(instance);
+            row.skills.append(std::move(cached));
         }
-        board.players << row;
+        if (playerView.dead) board.deadRows.append(board.players.size());
+        if (!board.playerRows.contains(player)) board.playerRows.insert(player, board.players.size());
+        board.players.append(std::move(row));
+    }
+    if (deferSeatStats && AIWorldView::isLargeIdentityMode(board.modeId)) {
+        auto &roster = board.policyRoster;
+        roster.seats.reserve(board.players.size());
+        roster.sortedRows.reserve(board.players.size());
+        for (const auto &row : std::as_const(board.players)) {
+            roster.append(row.view.objectName);
+            if (row.view.lord && board.alivePlayerNames.contains(row.view.objectName))
+                roster.aliveLords.append(row.view.objectName);
+        }
+        std::stable_sort(roster.sortedRows.begin(), roster.sortedRows.end(), [&](qsizetype a, qsizetype b) {
+            return board.players.at(a).view.objectName < board.players.at(b).view.objectName;
+        });
+        // Ambiguous names require stable viewer-first insertion order.
+        for (qsizetype i = 1; i < roster.sortedRows.size(); ++i) {
+            if (board.players.at(roster.sortedRows.at(i - 1)).view.objectName
+                == board.players.at(roster.sortedRows.at(i)).view.objectName) {
+                roster = {};
+                return board;
+            }
+        }
+        // Encode the two public ID lists once per board, never per recipient.
+        const auto encode = [](const QStringList &names) {
+            QList<QByteArray> keys;
+            keys.reserve(names.size());
+            for (const QString &name : names) keys.append(name.toUtf8());
+            return keys;
+        };
+        roster.playerOrder = encode(board.playerOrder);
+        roster.alivePlayerOrder = board.alivePlayerOrder == board.playerOrder
+            ? roster.playerOrder : encode(board.alivePlayerOrder);
     }
     return board;
 }
@@ -2283,19 +2605,350 @@ static QJsonObject makeAIHegemonyFacts(const Room &room, const ServerPlayer *vie
     return facts;
 }
 
+static void projectViewerPrototypeRules(QJsonObject &prototypes, const Room &room, const ServerPlayer *viewer)
+{
+    // The printed wine and empty-prefix Slash queries include private source restrictions.
+    const QString analepticClass = QStringLiteral("Analeptic");
+    if (prototypes.contains(analepticClass)) {
+        if (Card *analeptic = Sanguosha->cloneCard(QStringLiteral("analeptic"))) {
+            analeptic->deleteLater();
+            QJsonObject rules = prototypes.value(analepticClass).toObject();
+            rules.insert("analeptic_static_available", Analeptic::IsAvailable(viewer, analeptic));
+            prototypes.insert(analepticClass, rules);
+        }
+    }
+    const QString slashClass = QStringLiteral("Slash");
+    if (viewer->isAlive() && prototypes.contains(slashClass)) {
+        if (Card *slash = Sanguosha->cloneCard(QStringLiteral("slash"))) {
+            slash->deleteLater();
+            QJsonObject rules = prototypes.value(slashClass).toObject();
+            QJsonObject filters;
+            for (ServerPlayer *target : room.getAlivePlayers())
+                filters.insert(target->objectName(), slash->targetFilter({}, target, viewer));
+            rules.insert("target_filter_empty", filters);
+            rules.insert("extra_target", rules.value("target_mod_extra"));
+            prototypes.insert(slashClass, rules);
+        }
+    }
+}
+
+QJsonObject AiDecisionCoordinator::resolvePrototypeRules(const QString &playerName, const QString &viewerName,
+                                                        quint64 revision, const QString &prototypeClass) const
+{
+    if (m_room.roomRuntime()->stateRevision() != revision) return {};
+    EngineRuntimeContextScope contextScope(*Sanguosha, &m_room);
+    LuaRuntime::Binding luaBinding(m_room.roomRuntime()->lua(), false);
+    QJsonObject rules;
+    if (prototypeClass.isEmpty()) {
+        rules = prototypeRules().value(playerName);
+    } else if (m_prototypeRulesValid && m_prototypeRulesStamp == m_publicBoardStamp && publicBoardCurrent()) {
+        const QJsonValue rule = m_prototypeRules.value(playerName).value(prototypeClass);
+        if (!rule.isUndefined()) rules.insert(prototypeClass, rule);
+    } else if (const ServerPlayer *player = m_room.findPlayerByObjectName(playerName, true)) {
+        // The room may override a printed template. Use its actual class and
+        // the same last-definition precedence as the full table.
+        for (auto name = aiBasicPrototypes.crbegin(); name != aiBasicPrototypes.crend(); ++name) {
+            if (Card *prototype = Sanguosha->cloneCard(*name)) {
+                prototype->deleteLater();
+                if (prototype->getClassName() == prototypeClass) {
+                    rules.insert(prototypeClass, readPrototypeRule(player, prototype));
+                    break;
+                }
+            }
+        }
+    }
+    if (playerName == viewerName) {
+        if (const ServerPlayer *viewer = m_room.findPlayerByObjectName(viewerName, true))
+            projectViewerPrototypeRules(rules, m_room, viewer);
+    }
+    return rules;
+}
+
+template <typename Query>
+static QJsonValue queryOwnedCardRule(Room &room, const AIWorldView &world, const AICardView &issued, Query query)
+{
+    const auto current = [&] {
+        return world.revision == room.roomRuntime()->stateRevision()
+            && world.ownerRuleSkillGeneration == SkillSet::generation()
+            && world.ownerRuleDefinitionVersion == room.roomRuntime()->definitions().skillDefinitionVersion();
+    };
+    const QJsonValue unknown(QJsonValue::Undefined);
+    if (!world.ownerSeatRulesDeferred || !issued.ownerSeatRulesDeferred || !current()) return unknown;
+    EngineRuntimeContextScope contextScope(*Sanguosha, &room);
+    LuaRuntime::Binding nativeBinding(room.roomRuntime()->lua(), false);
+    ServerPlayer *owner = room.findPlayerByObjectName(world.self.objectName, true);
+    const Card *card = Sanguosha->getCard(issued.effectiveId);
+    if (!owner || !card || card->isVirtualCard()
+        || room.getCardOwner(issued.effectiveId) != owner
+        || card->objectName() != issued.objectName || card->getClassName() != issued.className
+        || int(card->getSuit()) != issued.suit || card->getNumber() != issued.number
+        || card->getFlags() != issued.flags || card->getSkillNames() != issued.skillNames)
+        return unknown;
+
+    RoomState *state = room.getRoomState();
+    const auto reason = state->getCurrentCardUseReason();
+    const auto pattern = state->getCurrentCardUsePattern();
+    const auto restore = qScopeGuard([&] {
+        state->setCurrentCardUseReason(reason);
+        state->setCurrentCardUsePattern(pattern);
+    });
+    state->setCurrentCardUseReason(world.ownerRuleReason);
+    state->setCurrentCardUsePattern(world.ownerRulePattern);
+    const QJsonValue result = query(owner, card);
+    return current() ? result : unknown;
+}
+
+bool AiDecisionCoordinator::resolveOwnPlayRules(const AIWorldView &world, const AICardView &issued,
+                                               AICardView &result) const
+{
+    if (!issued.ownerPlayRulesDeferred) return false;
+    return queryOwnedCardRule(m_room, world, issued, [&](ServerPlayer *owner, const Card *card) {
+        projectOwnPlayRules(result, owner, card);
+        return QJsonValue(true);
+    }).toBool();
+}
+
+QJsonValue AiDecisionCoordinator::resolveOwnCardSeatRule(const AIWorldView &world, const AICardView &issued,
+                                                        const QString &targetName, bool residue) const
+{
+    if (residue && (!issued.hasTargetResidue()
+        || (issued.targetFixed && targetName != world.self.objectName))) return QJsonValue(QJsonValue::Undefined);
+    if (!(residue && issued.targetFixed) && !world.hasAlivePlayer(targetName)) return QJsonValue(QJsonValue::Undefined);
+
+    const ServerPlayer *target = m_room.findPlayerByObjectName(targetName, true);
+    if (!target) return QJsonValue(QJsonValue::Undefined);
+    return queryOwnedCardRule(m_room, world, issued, [&](ServerPlayer *owner, const Card *card) {
+        return residue ? QJsonValue(Sanguosha->correctCardTarget(TargetModSkill::Residue, owner, card, target))
+                       : QJsonValue(m_room.isProhibited(owner, target, card) != nullptr);
+    });
+}
+
+static QList<AICardView> projectKnownHand(const ServerPlayer *player, const ServerPlayer *viewer, bool handVisible)
+{
+    QList<AICardView> cards;
+    if (player == viewer) return cards;
+    const auto hand = player->getHandcards();
+    if (hand.isEmpty()) return cards;
+    const QString visibleFlag = handVisible ? QString()
+        : QStringLiteral("visible_%1_%2").arg(viewer->objectName(), player->objectName());
+    for (const Card *card : hand) {
+        if (card && (handVisible || card->hasFlag(QStringLiteral("visible")) || card->hasFlag(visibleFlag)))
+            cards << makeAICardView(card);
+    }
+    return cards;
+}
+
+QList<AICardPileView> AiDecisionCoordinator::projectVisiblePiles(const PublicPlayer &row, const ServerPlayer *viewer)
+{
+    QList<AICardPileView> piles;
+    for (const PublicPile &pile : row.piles) {
+        AICardPileView view;
+        view.name = pile.name;
+        view.count = pile.cardIds.size();
+        view.handPile = pile.handPile;
+        view.open = row.player == viewer || row.player->pileOpen(pile.name, viewer->objectName());
+        if (view.open) {
+            view.cardIds = pile.cardIds;
+            view.cards = pile.cards;
+        }
+        piles << view;
+    }
+    return piles;
+}
+
+static QMap<QString, QMap<QString, bool>> projectDiscardRules(const Room &room, const ServerPlayer *viewer)
+{
+    QMap<QString, QMap<QString, bool>> rules;
+    for (const ServerPlayer *other : room.getAllPlayers()) {
+        // Compound zones succeed if any constituent zone permits a discard.
+        const bool hand = viewer->canDiscard(other, QStringLiteral("h"));
+        const bool equip = viewer->canDiscard(other, QStringLiteral("e"));
+        const bool judge = viewer->canDiscard(other, QStringLiteral("j"));
+        QMap<QString, bool> row{{QStringLiteral("h"), hand}, {QStringLiteral("e"), equip},
+            {QStringLiteral("j"), judge}, {QStringLiteral("he"), hand || equip},
+            {QStringLiteral("hj"), hand || judge}, {QStringLiteral("ej"), equip || judge},
+            {QStringLiteral("hej"), hand || equip || judge}};
+        // An existential zone answer exposes no hidden card identities.
+        for (const Card *card : other->getCards("hej")) {
+            if (!card) continue;
+            const int id = card->getEffectiveId();
+            if (id >= 0 && cardVisibleTo(room, id, viewer))
+                row.insert(QStringLiteral("id:%1").arg(id), viewer->canDiscard(other, id));
+        }
+        rules.insert(other->objectName(), row);
+    }
+    return rules;
+}
+
+bool AiDecisionCoordinator::resolveEventPlayerField(const AIWorldView &world, const AIPlayerView &seat,
+                                                     AIEventPlayerField field, EventFieldValue &detail) const
+{
+    const auto current = [&] {
+        return world.revision == m_room.roomRuntime()->stateRevision()
+            && world.ownerRuleSkillGeneration == SkillSet::generation()
+            && world.ownerRuleDefinitionVersion == m_room.roomRuntime()->definitions().skillDefinitionVersion()
+            && world.ownerRuleReason == m_room.getRoomState()->getCurrentCardUseReason()
+            && world.ownerRulePattern == m_room.getRoomState()->getCurrentCardUsePattern();
+    };
+    const bool deferred = isSeatStatistic(field) ? world.seatStatsDeferred : field == AIEventPlayerField::CanDiscard
+        ? world.defersDiscardRules() : world.eventPlayerFieldsDeferred;
+    if (!deferred || !current()) return false;
+    EngineRuntimeContextScope context(*Sanguosha, &m_room);
+    LuaRuntime::Binding nativeBinding(m_room.roomRuntime()->lua(), false);
+    const auto *viewer = m_room.findPlayerByObjectName(world.self.objectName, true);
+    const auto *player = m_room.findPlayerByObjectName(seat.objectName, true);
+    if (!viewer || !player) return false;
+    const bool own = viewer == player;
+    switch (field) {
+    case AIEventPlayerField::MaxCards:
+        detail.statistic = player->getMaxCards();
+        break;
+    case AIEventPlayerField::AttackRange:
+        detail.statistic = player->getAttackRange();
+        break;
+    case AIEventPlayerField::AttackRangeWithoutWeapon:
+        detail.statistic = player->getAttackRange(false);
+        break;
+    case AIEventPlayerField::Hand:
+        if (!own) return false;
+        for (const Card *card : viewer->getHandcards()) {
+            AICardView view = makeAICardView(card);
+            projectOwnCardState(view, viewer, false, false);
+            detail.cards.append(std::move(view));
+        }
+        break;
+    case AIEventPlayerField::KnownCards:
+        detail.cards = projectKnownHand(player, viewer, seat.handVisible);
+        break;
+    case AIEventPlayerField::Equips:
+        detail.cards = seat.equips;
+        if (own) for (AICardView &card : detail.cards) projectOwnCardState(card, viewer, false, false);
+        break;
+    case AIEventPlayerField::JudgingArea:
+        detail.cards = seat.judgingArea;
+        break;
+    case AIEventPlayerField::Piles: {
+        const auto board = publicBoard(world.seatStatsDeferred);
+        const auto row = board.playerRows.constFind(player);
+        if (row == board.playerRows.cend()) return false;
+        detail.piles = projectVisiblePiles(board.players.at(row.value()), viewer);
+        if (own) for (auto &pile : detail.piles)
+            for (auto &card : pile.cards) projectOwnCardState(card, viewer, false, false);
+        break;
+    }
+    case AIEventPlayerField::CanDiscard:
+        if (!own) return false;
+        detail.canDiscard = projectDiscardRules(m_room, viewer);
+        break;
+    case AIEventPlayerField::CanSlashWithoutCrossbow:
+        if (!own) return false;
+        detail.canSlashWithoutCrossbow = viewer->canSlashWithoutCrossbow();
+        break;
+    }
+    return current();
+}
+
+std::optional<int> AiDecisionCoordinator::resolveWorldDistance(const AIWorldView &world,
+                                                              const QString &from, const QString &to) const
+{
+    const auto current = [&] {
+        return world.revision == m_room.roomRuntime()->stateRevision()
+            && world.ownerRuleSkillGeneration == SkillSet::generation()
+            && world.ownerRuleDefinitionVersion == m_room.roomRuntime()->definitions().skillDefinitionVersion()
+            && world.ownerRuleReason == m_room.getRoomState()->getCurrentCardUseReason()
+            && world.ownerRulePattern == m_room.getRoomState()->getCurrentCardUsePattern();
+    };
+    if (!world.distancesDeferred || from == to || !current()) return std::nullopt;
+    const bool lordScope = world.distanceScope == QStringLiteral("lord");
+    if (!lordScope) {
+        const QString &viewer = world.self.objectName;
+        if (from != viewer && to != viewer) return std::nullopt;
+        if (!world.hasAlivePlayer(from == viewer ? to : from)) return std::nullopt;
+    }
+    EngineRuntimeContextScope context(*Sanguosha, &m_room);
+    LuaRuntime::Binding nativeBinding(m_room.roomRuntime()->lua(), false);
+    const auto *source = m_room.findPlayerByObjectName(from, true);
+    const auto *target = m_room.findPlayerByObjectName(to, true);
+    if (!source || !target) return std::nullopt;
+    const quint64 stamp = m_publicBoardStamp;
+    if (lordScope) {
+        if (!target->isLord() || !world.hasAlivePlayer(from)
+            || !world.hasAlivePlayer(to)) return std::nullopt;
+        if (publicBoardCurrent() && m_lordDistancesStamp == stamp) {
+            const auto row = m_lordDistances.constFind(from);
+            if (row != m_lordDistances.cend()) {
+                const auto value = row->constFind(to);
+                if (value != row->cend()) return value.value();
+            }
+        }
+    }
+    const int distance = source->distanceTo(target);
+    if (!current()) return std::nullopt;
+    if (lordScope && stamp == m_publicBoardStamp && publicBoardCurrent()) {
+        if (m_lordDistancesStamp != stamp) {
+            m_lordDistances.clear();
+            m_lordDistancesStamp = stamp;
+            m_lordDistancesValid = false; // The eager projection still requires a complete matrix.
+        }
+        m_lordDistances[from].insert(to, distance);
+    }
+    return distance;
+}
+
+// Count the actual mode string once, independently of the viewer's knowledge
+// of dead seats. Invalid mode letters still make the composition unknown.
+static QJsonObject publicRoleComposition(const QString &roles)
+{
+    static thread_local QString previous;
+    static thread_local QJsonObject counts;
+    if (!counts.isEmpty() && previous == roles) return counts;
+    int lord = 0, loyalist = 0, rebel = 0, renegade = 0;
+    for (QChar role : roles) {
+        switch (role.unicode()) {
+        case 'Z': ++lord; break;
+        case 'C': ++loyalist; break;
+        case 'F': ++rebel; break;
+        case 'N': ++renegade; break;
+        default: return {};
+        }
+    }
+    previous = roles;
+    counts = QJsonObject{{"lord", lord}, {"loyalist", loyalist}, {"rebel", rebel}, {"renegade", renegade}};
+    return counts;
+}
+
 AIWorldView AiDecisionCoordinator::projectWorldView(const PublicBoard &board, ServerPlayer *viewer,
-                                                   bool compactPolicy, bool eventOnly) const
+                                                    bool compactPolicy, bool eventOnly, bool deferPrototypeRules,
+                                                    bool deferOwnerSeatRules, bool deferEventPlayerFields,
+                                                    bool deferViewerDistances) const
 {
     AiWorldProjectionProbe probe;
     EngineRuntimeContextScope contextScope(*Sanguosha, &m_room);
     LuaRuntime::Binding luaBinding(m_room.roomRuntime()->lua(), false);
     AIWorldView world;
     world.modeId = board.modeId;
+    world.seatStatsDeferred = board.seatStatsDeferred;
     world.revision = board.revision;
+    world.ownerSeatRulesDeferred = deferOwnerSeatRules && !eventOnly;
+    world.eventPlayerFieldsDeferred = eventOnly && deferEventPlayerFields;
+    world.distancesDeferred = compactPolicy && !ServerInfo.EnableHegemony
+        && ((!eventOnly && deferViewerDistances) || (world.isLargeIdentityRoom()
+            && (world.ownerSeatRulesDeferred || world.eventPlayerFieldsDeferred)));
+    if (world.ownerSeatRulesDeferred || world.eventPlayerFieldsDeferred || world.distancesDeferred) {
+        world.ownerRuleReason = m_room.getRoomState()->getCurrentCardUseReason();
+        world.ownerRulePattern = m_room.getRoomState()->getCurrentCardUsePattern();
+        world.ownerRuleSkillGeneration = SkillSet::generation();
+        world.ownerRuleDefinitionVersion = m_room.roomRuntime()->definitions().skillDefinitionVersion();
+    }
     world.currentPlayer = board.currentPlayer;
     world.currentPhase = board.currentPhase;
     world.playerOrder = board.playerOrder;
+    if (world.eventPlayerFieldsDeferred && !board.policyRoster.seats.isEmpty()) {
+        world.policyRoster = board.policyRoster;
+        world.policyViewerRow = board.playerRows.value(viewer, -1);
+    }
     world.alivePlayerOrder = board.alivePlayerOrder;
+    world.alivePlayerNames = board.alivePlayerNames;
     world.customRoles = board.customRoles;
     world.turnCount = m_room.getTag(QStringLiteral("TurnLengthCount")).toInt();
     world.drawPileCount = m_room.getDrawPile().size();
@@ -2307,16 +2960,16 @@ AIWorldView AiDecisionCoordinator::projectWorldView(const PublicBoard &board, Se
         const AIStateRefs refs = liveStateRefs(m_room);
         int remaining = AiStateMaxValues;
         const QVariantMap tags = m_room.getAllTags();
-        for (auto it = tags.cbegin(); it != tags.cend(); ++it) {
-            if (!it.key().startsWith(QStringLiteral("UseHistory"))
-                || it.value().userType() != qMetaTypeId<CardUseStruct>()) continue;
+        const QString prefix = QStringLiteral("UseHistory");
+        for (auto it = tags.lowerBound(prefix); it != tags.cend() && it.key().startsWith(prefix); ++it) {
+            if (it.value().userType() != qMetaTypeId<CardUseStruct>()) continue;
             QJsonValue value;
             if (makeAIOwnStateValue(it.value(), value, remaining, refs))
                 world.useHistory.insert(it.key().mid(10), value);
         }
     }
     world.enableHegemony = ServerInfo.EnableHegemony;
-    world.aiHumanized = board.modeId != QStringLiteral("50p")
+    world.aiHumanized = !AIWorldView::usesHighSeatCountRules(board.modeId)
         && Config.value(QStringLiteral("AIHumanized"), true).toBool();
     world.originAiDelay = Config.OriginAIDelay;
     if (!viewer || viewer->getRoom() != &m_room) return world;
@@ -2325,19 +2978,13 @@ AIWorldView AiDecisionCoordinator::projectWorldView(const PublicBoard &board, Se
 
     // The mode's role composition is public; subtract the dead whose roles this
     // viewer can see. Any hidden dead role leaves the living counts unknown.
-    static const QMap<QChar, QString> roleNames{{'Z', "lord"}, {'C', "loyalist"},
-                                                {'F', "rebel"}, {'N', "renegade"}};
-    QJsonObject roleCounts{{"lord", 0}, {"loyalist", 0}, {"rebel", 0}, {"renegade", 0}};
     const QString roles = Sanguosha->getRoles(board.modeId);
-    bool roleCountsKnown = !board.customRoles && roles.size() == board.players.size();
-    for (const QChar role : roles) {
-        if (!roleNames.contains(role)) { roleCountsKnown = false; break; }
-        const QString name = roleNames.value(role);
-        roleCounts.insert(name, roleCounts.value(name).toInt() + 1);
-    }
-    for (const PublicPlayer &row : board.players) {
+    QJsonObject roleCounts = !board.customRoles && roles.size() == board.players.size()
+        ? publicRoleComposition(roles) : QJsonObject();
+    bool roleCountsKnown = !roleCounts.isEmpty();
+    for (qsizetype index : board.deadRows) {
         if (!roleCountsKnown) break;
-        if (!row.view.dead) continue;
+        const auto &row = board.players.at(index);
         if (!m_room.canSeeRole(viewer, row.player) || !roleCounts.contains(row.role)) {
             roleCountsKnown = false;
             break;
@@ -2348,16 +2995,32 @@ AIWorldView AiDecisionCoordinator::projectWorldView(const PublicBoard &board, Se
     if (roleCountsKnown) world.roleCounts = roleCounts;
 
     const bool hegemony = ServerInfo.EnableHegemony;
-    // Basic prototype rules cost several skill scans per player; events skip them.
+    // Only the isolated Nullification response supplies deferViewerDistances. Its physical
+    // candidates match a response pattern independently of main-phase play legality.
+    const bool deferPlayRules = deferViewerDistances && world.isLargeIdentityRoom() && !hegemony;
+    // Only public skill rows are observer-independent in identity mode. A nested
+    // callback can replace the cached board, or change skill state mid-projection.
+    const quint64 boardStamp = m_publicBoardStamp;
+    const bool sharePublicSkills = !hegemony && AIWorldView::isLargeIdentityMode(world.modeId)
+        && board.players.constData() == m_publicBoard.players.constData() && publicBoardCurrent();
+    const auto skillRowsCurrent = [&] {
+        return sharePublicSkills && m_publicBoardValid && boardStamp == m_publicBoardStamp
+            && world.revision == m_room.roomRuntime()->stateRevision()
+            && m_publicBoardGeneration == SkillSet::generation()
+            && m_publicBoardDefinitions == m_room.roomRuntime()->definitions().skillDefinitionVersion();
+    };
+    // Basic prototype rules cost several skill scans per player. Selected
+    // isolated decisions query individual rules on demand.
     probe.section(AiWorldProjectionProbe::Prototypes);
-    const QHash<QString, QJsonObject> prototypes = eventOnly
+    const QHash<QString, QJsonObject> prototypes = eventOnly || deferPrototypeRules
         ? QHash<QString, QJsonObject>() : prototypeRules();
     probe.section(AiWorldProjectionProbe::Players);
+    world.players.reserve(board.players.size());
     for (const PublicPlayer &row : board.players) {
         ServerPlayer *player = row.player;
         if (!player) continue;
         AIPlayerView playerView = row.view;
-        playerView.prototypeRules = prototypes.value(player->objectName());
+        if (!prototypes.isEmpty()) playerView.prototypeRules = prototypes.value(player->objectName());
         // Query the equipped armor only. A virtual armor skill needs its own
         // visible projection; do not clone hypothetical equipment for the AI.
         playerView.armorEffectKnown = row.armorBasis && (player == viewer || !hegemony);
@@ -2370,7 +3033,8 @@ AIWorldView AiDecisionCoordinator::projectWorldView(const PublicBoard &board, Se
         // Card limitations are normally notified only to the affected seat.
         // Other seats can confirm exclusions backed by public skill receipts.
         playerView.equipSourceEffectsKnown = player == viewer;
-        if (!playerView.equipSourceEffectsKnown) {
+        // Keep the common, unrestricted equipment list implicitly shared.
+        if (!playerView.equipSourceEffectsKnown && row.hasEquipExclusions) {
             for (AIEffectiveEquipView &equipment : playerView.effectiveEquips) {
                 if (equipment.nullifiedSources.isEmpty()) continue;
                 const Card *card = Sanguosha->getCard(equipment.cardId);
@@ -2384,7 +3048,7 @@ AIWorldView AiDecisionCoordinator::projectWorldView(const PublicBoard &board, Se
                 }
                 equipment.nullifiedSources = publicSources;
             }
-        } else if (!row.armorBasis) {
+        } else if (playerView.equipSourceEffectsKnown && !row.armorBasis) {
             // A virtual armor can share a name with a physical one. Ask the
             // engine for the union on the beneficiary's own view.
             for (const QString &name : board.alivePlayerOrder) {
@@ -2413,37 +3077,25 @@ AIWorldView AiDecisionCoordinator::projectWorldView(const PublicBoard &board, Se
             playerView.general2Name = hegemony && player == viewer
                 ? row.actualGeneral2Name : row.general2Name;
 
-        for (auto mark = row.marks.cbegin(); mark != row.marks.cend(); ++mark) {
-            if (isMarkVisibleTo(player, mark.key(), viewer))
-                playerView.publicMarks.insert(mark.key(), mark.value());
+        if (player == viewer) {
+            playerView.publicMarks = row.marks;
+        } else if (!row.marks.isEmpty()) {
+            const bool sameGrants = row.markVisibilityVersion == m_markVisibilityVersion
+                && playerView.objectName == player->objectName();
+            if (!sameGrants) playerView.publicMarks.clear();
+            const auto &check = sameGrants ? row.restrictedMarks : row.marks;
+            for (auto mark = check.cbegin(); mark != check.cend(); ++mark)
+                if (isMarkVisibleTo(player, mark.key(), viewer))
+                    playerView.publicMarks.insert(mark.key(), mark.value());
         }
 
         // Card zones. Only what this viewer may see crosses, and an open-but-empty zone
         // stays distinguishable from one that is simply not visible. Hand flags are
         // read live: card flags do not bump the room revision.
         playerView.handVisible = player == viewer || viewer->canSeeHandcard(player);
-        if (player != viewer) {
-            const QString visibleFlag = QStringLiteral("visible_%1_%2")
-                .arg(viewer->objectName(), player->objectName());
-            foreach (const Card *card, player->getHandcards()) {
-                if (!card) continue;
-                if (playerView.handVisible || card->hasFlag(QStringLiteral("visible"))
-                    || card->hasFlag(visibleFlag))
-                    playerView.knownCards << makeAICardView(card);
-            }
-        }
-        for (const PublicPile &pile : row.piles) {
-            AICardPileView pileView;
-            pileView.name = pile.name;
-            pileView.count = pile.cardIds.size();
-            pileView.handPile = pile.handPile;
-            pileView.open = player == viewer
-                || player->pileOpen(pile.name, viewer->objectName());
-            if (pileView.open) {
-                pileView.cardIds = pile.cardIds;
-                pileView.cards = pile.cards;
-            }
-            playerView.piles << pileView;
+        if (!world.eventPlayerFieldsDeferred) {
+            playerView.knownCards = projectKnownHand(player, viewer, playerView.handVisible);
+            playerView.piles = projectVisiblePiles(row, viewer);
         }
         if (player == viewer && !eventOnly) {
             playerView.usableHandPileKnown = true;
@@ -2462,76 +3114,64 @@ AIWorldView AiDecisionCoordinator::projectWorldView(const PublicBoard &board, Se
         }
 
         playerView.marksComplete = player == viewer;
-        for (const PublicSkill &cached : row.skills) {
-            if (hegemony && !SkillRuntimeCoordinator::canReceiveSkillInstance(
-                    m_room, viewer, player, cached.instance)) {
-                playerView.skillsComplete = false;
-                continue;
-            }
-            AISkillView skillView = cached.view;
-            skillView.hasPrivateState = player == viewer;
-            skillView.state = makeAIStateObject(skillView.hasPrivateState
-                ? player->getSkillInstanceState(cached.instance.skillName, cached.instance.instanceID)
-                : player->getSkillInstancePublicState(cached.instance.skillName, cached.instance.instanceID));
-            if (skillView.hasPrivateState) {
-                // Play/response availability is decision data; an attached Slash
-                // view-as runs targetFilter on every alive player.
-                const ViewAsSkill *viewAs = eventOnly ? nullptr
-                    : Sanguosha->getViewAsSkill(cached.instance.skillName);
-                if (viewAs) {
-                    probe.section(AiWorldProjectionProbe::Availability);
-                    skillView.viewAsKnown = true;
-                    skillView.viewAsV2 = dynamic_cast<const ViewAsSkillV2 *>(viewAs) != nullptr;
-                    skillView.enabledAtPlay = viewAs->isEnabledAtPlay(player);
-                    static const QStringList responsePatterns{QStringLiteral("slash"),
-                        QStringLiteral("jink"), QStringLiteral("peach"), QStringLiteral("analeptic"),
-                        QStringLiteral("nullification"), QStringLiteral("peach+analeptic")};
-                    for (const QString &pattern : responsePatterns)
-                        skillView.enabledAtResponse.insert(pattern, viewAs->isEnabledAtResponse(player, pattern));
-                    probe.section(AiWorldProjectionProbe::Players);
+        const bool publicSkills = player != viewer && skillRowsCurrent();
+        const auto shared = publicSkills ? m_publicSkills.constFind(player) : m_publicSkills.cend();
+        if (shared != m_publicSkills.cend()) {
+            playerView.skills = shared.value();
+            ++probe.sharedSkillSeats;
+        } else {
+            for (const PublicSkill &cached : row.skills) {
+                if (hegemony && !SkillRuntimeCoordinator::canReceiveSkillInstance(
+                        m_room, viewer, player, cached.instance)) {
+                    playerView.skillsComplete = false;
+                    continue;
                 }
+                AISkillView skillView = cached.view;
+                skillView.hasPrivateState = player == viewer;
+                skillView.state = makeAIStateObject(skillView.hasPrivateState
+                    ? player->getSkillInstanceState(cached.instance.skillName, cached.instance.instanceID)
+                    : player->getSkillInstancePublicState(cached.instance.skillName, cached.instance.instanceID));
+                if (skillView.hasPrivateState) {
+                    // Play/response availability is decision data; an attached Slash
+                    // view-as runs targetFilter on every alive player.
+                    const ViewAsSkill *viewAs = eventOnly ? nullptr
+                        : Sanguosha->getViewAsSkill(cached.instance.skillName);
+                    if (viewAs) {
+                        probe.section(AiWorldProjectionProbe::Availability);
+                        skillView.viewAsKnown = true;
+                        skillView.viewAsV2 = dynamic_cast<const ViewAsSkillV2 *>(viewAs) != nullptr;
+                        skillView.enabledAtPlay = viewAs->isEnabledAtPlay(player);
+                        static const QStringList responsePatterns{QStringLiteral("slash"),
+                            QStringLiteral("jink"), QStringLiteral("peach"), QStringLiteral("analeptic"),
+                            QStringLiteral("nullification"), QStringLiteral("peach+analeptic")};
+                        for (const QString &pattern : responsePatterns)
+                            skillView.enabledAtResponse.insert(pattern, viewAs->isEnabledAtResponse(player, pattern));
+                        probe.section(AiWorldProjectionProbe::Players);
+                    }
+                }
+                playerView.skills.append(std::move(skillView));
             }
-            playerView.skills << skillView;
+            // Building another seat's public list only reads native instance state.
+            if (publicSkills && skillRowsCurrent()) m_publicSkills.insert(player, playerView.skills);
         }
 
         if (player == viewer) {
             probe.section(AiWorldProjectionProbe::Availability);
-            // The static wine gate is distinct from Card::isAvailable and includes
-            // private source restrictions. Only the owner's printed prototype gets it.
-            if (!eventOnly && playerView.prototypeRules.contains(QStringLiteral("Analeptic"))) {
-                if (Card *analeptic = Sanguosha->cloneCard(QStringLiteral("analeptic"))) {
-                    analeptic->deleteLater();
-                    QJsonObject rules = playerView.prototypeRules.value(QStringLiteral("Analeptic")).toObject();
-                    rules.insert("analeptic_static_available", Analeptic::IsAvailable(player, analeptic));
-                    playerView.prototypeRules.insert(QStringLiteral("Analeptic"), rules);
-                }
-            }
-            // Only the viewer's own Slash evaluation reads the empty-prefix filter.
-            // It costs one targetFilter per alive player, so events skip it.
-            if (!eventOnly && player->isAlive()
-                && playerView.prototypeRules.contains(QStringLiteral("Slash"))) {
-                if (Card *slash = Sanguosha->cloneCard(QStringLiteral("slash"))) {
-                    slash->deleteLater();
-                    QJsonObject rules = playerView.prototypeRules.value(QStringLiteral("Slash")).toObject();
-                    QJsonObject filters;
-                    for (ServerPlayer *target : m_room.getAlivePlayers())
-                        filters.insert(target->objectName(), slash->targetFilter({}, target, player));
-                    rules.insert("target_filter_empty", filters);
-                    rules.insert("extra_target", rules.value("target_mod_extra"));
-                    playerView.prototypeRules.insert(QStringLiteral("Slash"), rules);
-                }
-            }
+            if (!eventOnly && !deferPrototypeRules)
+                projectViewerPrototypeRules(playerView.prototypeRules, m_room, viewer);
             // Own-card rules are decision data; events skip them like prototype rules.
             probe.section(AiWorldProjectionProbe::Players);
-            for (AICardView &card : playerView.equips)
-                probe.measure(AiWorldProjectionProbe::CardRules, [&] {
-                    projectOwnCardState(card, viewer, false, !eventOnly);
-                });
-            for (AICardPileView &pile : playerView.piles)
-                for (AICardView &card : pile.cards)
+            if (!world.eventPlayerFieldsDeferred) {
+                for (AICardView &card : playerView.equips)
                     probe.measure(AiWorldProjectionProbe::CardRules, [&] {
-                        projectOwnCardState(card, viewer, false, !eventOnly);
+                        projectOwnCardState(card, viewer, false, !eventOnly, world.ownerSeatRulesDeferred, deferPlayRules);
                     });
+                for (AICardPileView &pile : playerView.piles)
+                    for (AICardView &card : pile.cards)
+                        probe.measure(AiWorldProjectionProbe::CardRules, [&] {
+                            projectOwnCardState(card, viewer, false, !eventOnly, world.ownerSeatRulesDeferred, deferPlayRules);
+                        });
+            }
             const QHash<QString, int> history = player->getHistory();
             for (auto entry = history.cbegin(); entry != history.cend(); ++entry)
                 playerView.usedHistory.insert(entry.key(), player->usedTimes(entry.key()));
@@ -2550,33 +3190,24 @@ AIWorldView AiDecisionCoordinator::projectWorldView(const PublicBoard &board, Se
                     playerView.properties.insert(QString::fromUtf8(name), value);
             }
             playerView.ownStateVisible = true;
-            playerView.canSlashWithoutCrossbow = player->canSlashWithoutCrossbow();
-            static const QStringList zones{"h", "e", "j", "he", "hj", "ej", "hej"};
-            for (const ServerPlayer *other : m_room.getAllPlayers()) {
-                QMap<QString, bool> row;
-                for (const QString &zone : zones) row.insert(zone, player->canDiscard(other, zone));
-                // A zone answer is existential, not permission for every card in
-                // that zone. Only already-visible identities get exact ID facts.
-                // Other player rows may not have been projected yet, so use the
-                // same visibility gate without exporting hidden hand identities.
-                for (const Card *card : other->getCards("hej")) {
-                    if (!card) continue;
-                    const int id = card->getEffectiveId();
-                    if (id < 0 || !cardVisibleTo(m_room, id, viewer)) continue;
-                    row.insert(QStringLiteral("id:%1").arg(id), player->canDiscard(other, id));
+            if (!world.eventPlayerFieldsDeferred) {
+                playerView.canSlashWithoutCrossbow = player->canSlashWithoutCrossbow();
+                if (!world.defersDiscardRules()) {
+                    probe.measure(AiWorldProjectionProbe::DiscardRules, [&] {
+                        playerView.canDiscard = projectDiscardRules(m_room, viewer);
+                    });
                 }
-                playerView.canDiscard.insert(other->objectName(), row);
+                for (const Card *card : player->getHandcards()) {
+                    AICardView view = makeAICardView(card);
+                    probe.measure(AiWorldProjectionProbe::CardRules, [&] {
+                        projectOwnCardState(view, viewer, false, !eventOnly, world.ownerSeatRulesDeferred, deferPlayRules);
+                    });
+                    world.handCards.append(std::move(view));
+                }
             }
-            world.self = playerView;
-            foreach (const Card *card, player->getHandcards()) {
-                AICardView view = makeAICardView(card);
-                probe.measure(AiWorldProjectionProbe::CardRules, [&] {
-                    projectOwnCardState(view, viewer, false, !eventOnly);
-                });
-                world.handCards << view;
-            }
+            world.self = std::move(playerView);
         } else {
-            world.players << playerView;
+            world.players.append(std::move(playerView));
         }
     }
     probe.section(AiWorldProjectionProbe::Distances);
@@ -2589,19 +3220,21 @@ AIWorldView AiDecisionCoordinator::projectWorldView(const PublicBoard &board, Se
         // Events skip the matrix, but the identity game process reads every known
         // rebel's distance to the lord; without it each such event failed its hook.
         world.distanceScope = QStringLiteral("lord");
-        world.distances = lordDistances();
+        if (!world.distancesDeferred) world.distances = lordDistances();
     } else if (compactPolicy && !hegemony) {
         // Outside Hegemony, retain viewer-relative geometry. Keep both directions:
         // distance modifiers can be asymmetric. Other pairs remain explicitly absent.
         world.distanceScope = QStringLiteral("viewer");
-        QMap<QString, int> outgoing;
-        for (ServerPlayer *other : distancePlayers) {
-            if (other == viewer) continue;
-            outgoing.insert(other->objectName(), viewer->distanceTo(other));
-            world.distances.insert(other->objectName(),
-                QMap<QString, int>{{viewer->objectName(), other->distanceTo(viewer)}});
+        if (!world.distancesDeferred) {
+            QMap<QString, int> outgoing;
+            for (ServerPlayer *other : distancePlayers) {
+                if (other == viewer) continue;
+                outgoing.insert(other->objectName(), viewer->distanceTo(other));
+                world.distances.insert(other->objectName(),
+                    QMap<QString, int>{{viewer->objectName(), other->distanceTo(viewer)}});
+            }
+            world.distances.insert(viewer->objectName(), outgoing);
         }
-        world.distances.insert(viewer->objectName(), outgoing);
     // Hegemony policies also compare two other players. These aggregate values
     // are already broadcast by refreshDistanceCacheIfDirty; no modifier sources
     // or concealed skill identities are included in the full matrix.
@@ -2634,30 +3267,62 @@ AIWorldView AiDecisionCoordinator::projectWorldView(const PublicBoard &board, Se
         if (const Card *card = Sanguosha->getCard(cardId))
             world.discardPile << makeAICardView(card);
     }
-    if (!eventOnly) foreach (const AIEventView &event, m_events) {
-        if (event.privateEvent && event.privateViewer != viewer->objectName()) continue;
-        AIEventView visible = event;
-        if (visible.privateViewer != viewer->objectName())
-            visible.privateCardIds.clear();
-        visible.privateViewer.clear();
-        world.events << visible;
+    if (!eventOnly) {
+        const QString viewerName = viewer->objectName();
+        const bool shareEvents = AIWorldView::isLargeIdentityMode(world.modeId);
+        if (shareEvents && !m_publicEventsReady) {
+            // All responders read this same sequence until recordEvent appends a
+            // value. A private recipient still gets their original filtered view.
+            m_publicEvents.clear();
+            m_viewersWithPrivateEvents.clear();
+            for (const AIEventView &event : std::as_const(m_events)) {
+                if (event.privateEvent || !event.privateCardIds.isEmpty())
+                    m_viewersWithPrivateEvents.insert(event.privateViewer);
+                if (event.privateEvent) continue;
+                AIEventView visible = event;
+                visible.privateCardIds.clear();
+                visible.privateViewer.clear();
+                m_publicEvents.append(std::move(visible));
+            }
+            m_publicEventsReady = true;
+        }
+        if (shareEvents && !m_viewersWithPrivateEvents.contains(viewerName)) {
+            world.events = m_publicEvents;
+            probe.sharedPublicEvents = true;
+        } else {
+            for (const AIEventView &event : std::as_const(m_events)) {
+                if (event.privateEvent && event.privateViewer != viewerName) continue;
+                AIEventView visible = event;
+                if (visible.privateViewer != viewerName) visible.privateCardIds.clear();
+                visible.privateViewer.clear();
+                world.events.append(std::move(visible));
+            }
+        }
     }
     if (world.enableHegemony)
         world.hegemonyFacts = makeAIHegemonyFacts(m_room, viewer);
     probe.section(AiWorldProjectionProbe::Policy);
-    AiLuaRuntime::evaluateModePolicy(m_room.roomRuntime()->lua(), world, compactPolicy);
+    AiLuaRuntime::evaluateModePolicy(m_room.roomRuntime()->lua(), world, compactPolicy,
+                                     deferPrototypeRules ? this : nullptr,
+                                     world.ownerSeatRulesDeferred ? this : nullptr,
+                                     world.defersDiscardRules() || world.distancesDeferred ? this : nullptr);
     probe.report(world, eventOnly);
     return world;
 }
 
 AIWorldView AiDecisionCoordinator::buildWorldView(ServerPlayer *viewer, bool compactPolicy,
-                                                 bool eventOnly) const
+                                                  bool eventOnly, bool deferPrototypeRules,
+                                                  bool deferOwnerSeatRules, bool deferEventPlayerFields,
+                                                  bool deferViewerDistances) const
 {
     AIWorldView world;
     world.modeId = m_room.getMode();
     world.revision = m_room.roomRuntime()->stateRevision();
     if (!viewer || viewer->getRoom() != &m_room) return world;
-    return projectWorldView(publicBoard(), viewer, compactPolicy, eventOnly);
+    const bool deferSeatStats = world.isLargeIdentityRoom()
+        && (eventOnly ? deferEventPlayerFields : deferOwnerSeatRules);
+    return projectWorldView(publicBoard(deferSeatStats), viewer, compactPolicy, eventOnly, deferPrototypeRules,
+                            deferOwnerSeatRules, deferEventPlayerFields, deferViewerDistances);
 }
 
 AIRequest AiDecisionCoordinator::makeRequestHeader(ServerPlayer *player,
@@ -2684,7 +3349,10 @@ AIRequest AiDecisionCoordinator::makeRequest(ServerPlayer *player,
                                              CardUseStruct::CardUseReason reason,
                                              const QString &pattern,
                                              const QString &prompt,
-                                             Card::HandlingMethod method) const
+                                             Card::HandlingMethod method,
+                                             bool hybridNeedsWorldView,
+                                             const AiSkillActionContext *personaSkillScope,
+                                             bool deferViewerDistances) const
 {
     AIRequest request = makeRequestHeader(player, kind, reason, pattern, prompt, method);
     AiDecisionPhase requestPhase(request, "make_request");
@@ -2707,7 +3375,17 @@ AIRequest AiDecisionCoordinator::makeRequest(ServerPlayer *player,
     // without eagerly evaluating every viewer distance or copying card history.
     // Unsupported isolated callbacks still fall back through runAnswer.
     const auto endpoint = player ? m_room.externalAgent(player->objectName()) : nullptr;
-    if (endpoint && !endpoint->requiresWorldView(kind)) {
+    request.personaProjection = endpoint && endpoint->personaEnabled();
+    if (request.personaProjection && personaSkillScope) {
+        request.hasSkillActionContext = true;
+        request.skillActionContext = *personaSkillScope;
+    }
+    request.hybridActionProjection = endpoint && endpoint->boundedHybrid()
+        && (kind == AIRequest::Activate || kind == AIRequest::UseCard);
+    const bool hasPlaybook = (hybridNeedsWorldView || request.hybridActionProjection) && endpoint
+        && endpoint->hasCharacterPlaybook(player->getGeneralName());
+    if (endpoint && !endpoint->requiresWorldView(kind)
+        && !(hybridNeedsWorldView && hasPlaybook)) {
         // An explicitly opted-in local adapter needs the decision's authority
         // tickets, not a board observation. Native fallback reads the live Room.
         // Ordinary external and isolated requests retain their complete projection.
@@ -2718,8 +3396,18 @@ AIRequest AiDecisionCoordinator::makeRequest(ServerPlayer *player,
         request.worldView.modePolicy.insert(QStringLiteral("projection_scope"),
                                             QStringLiteral("local_decision"));
     } else {
-        request.worldView = buildWorldView(player, true, kind == AIRequest::TriggerOrder);
+        const bool orderEvent = kind == AIRequest::TriggerOrder && !request.personaProjection;
+        const QString mode = m_room.getMode();
+        // Trigger order already uses an event snapshot. Serve its seat fields
+        // through the event resolver for local high-seat-count decisions too.
+        const bool deferOrderFields = orderEvent && !endpoint && !Config.EnableHegemony && !ServerInfo.EnableHegemony
+            && AIWorldView::isLargeIdentityMode(mode);
+        request.worldView = buildWorldView(player, true, orderEvent,
+            deferPrototypeRulesFor(kind, mode) && !endpoint, !endpoint && !Config.EnableHegemony,
+            deferOrderFields, !endpoint && deferViewerDistances);
     }
+    if (hasPlaybook && (request.hybridActionProjection || kind == AIRequest::Discard))
+        projectPriorRescueMaterials(player, request);
     if (lagProbe)
         qWarning().noquote() << "[LAG_PROBE] world request" << request.decisionId
                              << lagTimer.elapsed() << "ms";
@@ -2728,6 +3416,10 @@ AIRequest AiDecisionCoordinator::makeRequest(ServerPlayer *player,
         EngineRuntimeContextScope contextScope(*Sanguosha, &m_room);
         LuaRuntime::Binding luaBinding(m_room.roomRuntime()->lua(), false);
         foreach (const SkillInstance &instance, player->getSkillInstances()) {
+            if (request.hasSkillActionContext
+                && (instance.skillName != request.skillActionContext.getActivationSkillName()
+                    || instance.instanceID != request.skillActionContext.getActivationInstanceId()))
+                continue;
             AiSkillActionContext actionContext;
             if (buildSkillActionContext(player, instance, reason, pattern, actionContext))
                 request.skillActions << actionContext;
@@ -2746,7 +3438,7 @@ AIRequest AiDecisionCoordinator::makeRequest(ServerPlayer *player,
         QSet<QString> equipmentNames;
         for (const QString &name : player->property("View_As_Equips_List").toString().split('+', Qt::SkipEmptyParts))
             equipmentNames.insert(name);
-        for (const ViewAsEquipSkill *provider : Sanguosha->getViewAsEquipSkills()) {
+        for (const ViewAsEquipSkill *provider : player->viewAsEquipCandidates()) {
             if (!provider || !player->hasSkill(provider->objectName())) continue;
             for (const QString &name : provider->viewAsEquip(player).split(',', Qt::SkipEmptyParts))
                 equipmentNames.insert(name);
@@ -2756,6 +3448,7 @@ AIRequest AiDecisionCoordinator::makeRequest(ServerPlayer *player,
             if (entry) equipmentEntries.insert(entry->objectName(), entry);
             else request.equipmentActionsComplete = false;
         }
+        if (request.hasSkillActionContext) equipmentEntries.clear();
         for (const ViewAsSkill *viewAs : equipmentEntries) {
             const auto *skill = dynamic_cast<const ViewAsSkillV2 *>(viewAs);
             if (!skill || !skill->isEquipSkill()) {
@@ -2830,25 +3523,74 @@ AIRequest AiDecisionCoordinator::makeRequest(ServerPlayer *player,
             request.skillActions << action;
         }
         int projectionBudget = 16384;
-        foreach (const Card *card, player->getHandcards())
-            request.cardCandidates << makeAICardCandidate(m_room, player, card, method,
-                                                          kind, pattern, projectionBudget);
-        foreach (const Card *card, player->getEquips())
-            request.cardCandidates << makeAICardCandidate(m_room, player, card, method,
-                                                          kind, pattern, projectionBudget);
-        // Hand-pile cards play and answer like hand cards. One the viewer cannot see is
-        // not offered; buildCardConversions reports that gap.
-        foreach (int id, player->getHandPile()) {
-            const Card *card = Sanguosha->getCard(id);
-            if (card && cardVisibleTo(m_room, id, player))
+        if (!request.hasSkillActionContext) {
+            const AIWorldView &world = request.worldView;
+            QHash<int, const AICardView *> heldRules;
+            const auto rulesCurrent = [&] {
+                return world.revision == m_room.roomRuntime()->stateRevision()
+                    && world.ownerRuleSkillGeneration == SkillSet::generation()
+                    && world.ownerRuleDefinitionVersion == m_room.roomRuntime()->definitions().skillDefinitionVersion()
+                    && world.ownerRuleReason == m_room.getRoomState()->getCurrentCardUseReason()
+                    && world.ownerRulePattern == m_room.getRoomState()->getCurrentCardUsePattern();
+            };
+            if ((kind == AIRequest::Activate || (deferViewerDistances && kind == AIRequest::RespondCard))
+                && world.ownerSeatRulesDeferred && rulesCurrent()) {
+                heldRules.reserve(world.handCards.size() + world.self.equips.size());
+                const auto index = [&](const QList<AICardView> &cards) {
+                    for (const auto &card : cards) {
+                        if (card.ownerStateKnown && card.ownerRulesKnown && card.ownerSeatRulesDeferred
+                            && card.limits.contains(int(method)))
+                            heldRules.insert(card.effectiveId, &card);
+                    }
+                };
+                index(world.handCards);
+                index(world.self.equips);
+                for (const auto &pile : world.self.piles) index(pile.cards);
+            }
+            const bool measure = lagProbe && kind == AIRequest::Activate;
+            QElapsedTimer candidateTimer;
+            if (measure) candidateTimer.start();
+            int reused = 0;
+            const auto append = [&](const Card *card) {
+                const AICardView *rules = card ? heldRules.value(card->getEffectiveId()) : nullptr;
+                if (rules && (!rulesCurrent() || card->isVirtualCard()
+                    || m_room.getCardOwner(card->getEffectiveId()) != player
+                    || card->objectName() != rules->objectName || card->getClassName() != rules->className
+                    || int(card->getSuit()) != rules->suit || card->getNumber() != rules->number
+                    || card->getFlags() != rules->flags || card->getSkillNames() != rules->skillNames))
+                    rules = nullptr;
+                if (rules) ++reused;
                 request.cardCandidates << makeAICardCandidate(m_room, player, card, method,
-                                                              kind, pattern, projectionBudget);
+                                                              kind, pattern, projectionBudget, rules);
+            };
+            const auto hand = player->getHandcards();
+            request.cardCandidates.reserve(hand.size() + world.self.equips.size());
+            for (const Card *card : hand)
+                append(card);
+            if (!request.hybridActionProjection || kind != AIRequest::Activate) {
+                foreach (const Card *card, player->getEquips())
+                    append(card);
+            }
+            // A hidden hand-pile card is not offered; conversion coverage records the gap.
+            foreach (int id, player->getHandPile()) {
+                const Card *card = Sanguosha->getCard(id);
+                if (card && cardVisibleTo(m_room, id, player))
+                    append(card);
+            }
+            if (measure)
+                qInfo().noquote() << "[AI_PLAY_CANDIDATES]" << request.decisionId
+                    << request.cardCandidates.size() << reused << candidateTimer.nsecsElapsed() / 1000;
         }
         // The authorization tickets are handed out last, so every candidate this
         // request offered carries one and nothing outside the list can claim one.
         for (int index = 0; index < request.cardCandidates.size(); ++index)
             request.cardCandidates[index].candidateId = index + 1;
         buildCardConversions(player, request, projectionBudget);
+        if (request.hybridActionProjection) {
+            for (const auto &candidate : request.cardCandidates)
+                if (candidate.available && !candidate.limited && !candidate.completeCoverage)
+                    request.stagedActionsComplete = false;
+        }
         if (kind == AIRequest::RespondCard && !pattern.isEmpty())
             projectResponseClassOrder(player, request, false);
         // askForUseCard reaches its class scan only for a use pattern that is not an
@@ -2856,6 +3598,24 @@ AIRequest AiDecisionCoordinator::makeRequest(ServerPlayer *player,
         else if (kind == AIRequest::UseCard && method == Card::MethodUse
                  && !pattern.isEmpty() && !pattern.startsWith(QLatin1Char('@')))
             projectResponseClassOrder(player, request, true);
+        if (request.personaProjection) {
+            const auto addDescription = [&](const QString &name) {
+                if (name.isEmpty() || request.cardDescriptions.contains(name)) return;
+                const QString key = QLatin1Char(':') + name;
+                const QString description = Sanguosha->translate(key);
+                if (!description.isEmpty() && description != key)
+                    request.cardDescriptions.insert(name, description.left(2048));
+            };
+            for (const auto &candidate : request.cardCandidates) {
+                if (!candidate.available || candidate.limited) continue;
+                if (const Card *card = Sanguosha->getCard(candidate.cardId))
+                    addDescription(card->objectName());
+            }
+            for (const auto &conversion : request.cardConversions)
+                addDescription(conversion.producedCard.objectName);
+            if (kind != AIRequest::RespondCard)
+                projectDecisionContext(player, QVariant(), request);
+        }
     }
     if (lagProbe)
         qWarning().noquote() << "[LAG_PROBE] end request" << request.decisionId
@@ -2874,13 +3634,26 @@ bool AiDecisionCoordinator::buildCardConversions(ServerPlayer *player,
                                                  AIRequest &request, int &projectionBudget) const
 {
     request.cardConversions.clear();
+    request.activeSkillCandidates.clear();
     request.conversionsEnumerated = false;
     request.stagedActionsComplete = false;
+    request.conversionTargetBudget = 0;
     if (!player) return false;
     EngineRuntimeContextScope contextScope(*Sanguosha, &m_room);
     LuaRuntime::Binding luaBinding(m_room.roomRuntime()->lua(), false);
+    static const bool enableDeferredTargets = !qEnvironmentVariableIsSet("QSAN_AI_LAZY_CONVERSION_TARGETS")
+        || qEnvironmentVariableIntValue("QSAN_AI_LAZY_CONVERSION_TARGETS") == 1;
+    const bool mayDeferTargets = enableDeferredTargets && !Config.EnableHegemony
+        && request.kind == AIRequest::Activate && request.handlingMethod == Card::MethodUse
+        && !request.hasSkillActionContext && !m_room.externalAgent(player->objectName())
+        && m_room.roomRuntime()->ai().routes().routeFor(request.kind, QStringLiteral("activate")) == AiRouteIsolated;
+    int deferredTargets = 0;
+    if (mayDeferTargets) {
+        request.conversionTargetSkillGeneration = SkillSet::generation();
+        request.conversionTargetDefinitionVersion = m_room.roomRuntime()->definitions().skillDefinitionVersion();
+    }
     bool enumerated = request.equipmentActionsComplete;
-    bool staged = !request.hasSkillActionContext;
+    bool staged = request.personaProjection || !request.hasSkillActionContext;
     int probesLeft = 512;
 
     // A hand-pile card the viewer cannot see is neither candidate nor material.
@@ -2906,6 +3679,10 @@ bool AiDecisionCoordinator::buildCardConversions(ServerPlayer *player,
         || request.reason == CardUseStruct::CARD_USE_REASON_RESPONSE
         || request.reason == CardUseStruct::CARD_USE_REASON_RESPONSE_USE;
     for (const SkillInstance &instance : player->getSkillInstances()) {
+        if (request.hasSkillActionContext
+            && (instance.skillName != request.skillActionContext.getActivationSkillName()
+                || instance.instanceID != request.skillActionContext.getActivationInstanceId()))
+            continue;
         const ViewAsSkill *skill = Sanguosha->getViewAsSkill(instance.skillName);
         if (!skill) continue;
         const bool v2 = dynamic_cast<const ViewAsSkillV2 *>(skill) != nullptr;
@@ -2932,7 +3709,8 @@ bool AiDecisionCoordinator::buildCardConversions(ServerPlayer *player,
         if (equip) payable << equip->getEffectiveId();
 
     for (AiSkillActionContext &action : request.skillActions) {
-        if (probesLeft <= 0 || projectionBudget <= 0 || request.cardConversions.size() >= 64) {
+        if (probesLeft <= 0 || projectionBudget <= 0
+            || request.cardConversions.size() + request.activeSkillCandidates.size() >= 64) {
             enumerated = false;
             break;
         }
@@ -2945,13 +3723,23 @@ bool AiDecisionCoordinator::buildCardConversions(ServerPlayer *player,
             enumerated = false;
             continue;
         }
+        ActiveSkillRequest base;
+        base.reason = request.reason;
+        base.pattern = request.pattern;
+        base.initiator = player;
+        base.activationRef = action.activationRef;
+        QList<int> canonicalSelection;
+        const bool canonical = request.personaProjection
+            && skill->canonicalCardSelection(base, canonicalSelection);
         const int cost = skill->getN();
-        if (cost < 0) { enumerated = false; continue; }
-        if (cost > 1 || skill->declaresCardName()) staged = false;
-        const bool parameterized = cost >= 2 && skill->hasIndependentAIConversion();
+        if (cost < 0 && !canonical) { enumerated = false; continue; }
+        if (!request.personaProjection && (cost > 1 || skill->declaresCardName())) staged = false;
+        const bool parameterized = !canonical && cost >= 2 && skill->hasIndependentAIConversion();
         const QList<int> extra = extraConversionMaterialIds(m_room, player, skill, enumerated);
         if (parameterized && !extra.isEmpty()) enumerated = false;
-        const QList<int> materials = payable + extra;
+        QList<int> materials = payable;
+        for (int id : extra)
+            if (!request.hybridActionProjection || !materials.contains(id)) materials << id;
         QList<int> eligible;
         const auto spend = [&] {
             if (probesLeft <= 0 || projectionBudget <= 0) {
@@ -2963,7 +3751,7 @@ bool AiDecisionCoordinator::buildCardConversions(ServerPlayer *player,
             return true;
         };
         const auto roomForTicket = [&] {
-            if (request.cardConversions.size() >= 64) {
+            if (request.cardConversions.size() + request.activeSkillCandidates.size() >= 64) {
                 enumerated = false;
                 return false;
             }
@@ -2978,12 +3766,47 @@ bool AiDecisionCoordinator::buildCardConversions(ServerPlayer *player,
             // conversion: it is already carried by the skill action path and its
             // selected cards. Skipping it is classification, not a coverage gap.
             if (produced->objectName().isEmpty()) {
+                const auto *bareProxy = dynamic_cast<const ActiveSkillCard *>(produced);
+                const bool regularTicket = cost == 1 && selection.size() == 1;
+                const bool personaTicket = request.personaProjection && !parameterized
+                    && std::all_of(selection.cbegin(), selection.cend(),
+                        [&](int id) { return cardVisibleTo(m_room, id, player); });
+                if (request.hybridActionProjection && !action.equipmentActivation && bareProxy
+                    && (personaTicket || (regularTicket && !request.hasSkillActionContext
+                        && cardVisibleTo(m_room, selection.first(), player)))
+                    && !skill->declaresCardName() && produced->getSubcards() == selection
+                    && bareProxy->getUserString().isEmpty()) {
+                    Card *proxy = const_cast<Card *>(produced);
+                    proxy->setActivationSkill(action.getActivationSkillName(), action.getActivationInstanceId());
+                    proxy->setSourceSkill(action.getSourceSkillName(), action.getSourceInstanceID());
+                    if (player->isCardLimited(proxy, proxy->getHandlingMethod())) {
+                        proxy->deleteLater();
+                        return;
+                    }
+                    AIActiveSkillCandidateView candidate;
+                    candidate.activationRef = action.activationRef;
+                    candidate.sourceRef = action.sourceRef;
+                    candidate.description = skill->getDescription();
+                    candidate.selectedCardIds = selection;
+                    bool targetFixed = false;
+                    QStringList legalTargets;
+                    QMap<QString, int> maxVotes;
+                    describeCardTargets(m_room, player, proxy, targetFixed,
+                        candidate.feasibleWithNoTarget, candidate.completeCoverage,
+                        legalTargets, maxVotes, candidate.targetCombinations, projectionBudget, true);
+                    if (!candidate.completeCoverage) staged = false;
+                    if (candidate.completeCoverage && (candidate.feasibleWithNoTarget
+                        || !candidate.targetCombinations.isEmpty()))
+                        request.activeSkillCandidates << candidate;
+                    proxy->deleteLater();
+                    return;
+                }
                 // A zero-input proxy describes this offered action's targets.
                 // Its native skill owns costs; generic Card::isAvailable,
                 // MethodUse limitation and jilei are not action payment gates.
                 if (cost == 0 && !skill->declaresCardName() && selection.isEmpty()
                     && produced->getSubcards().isEmpty()
-                    && dynamic_cast<const ActiveSkillCard *>(produced)) {
+                    && bareProxy) {
                     Card *proxy = const_cast<Card *>(produced);
                     proxy->setActivationSkill(action.activationRef.key.skillName,
                                               action.activationRef.key.instanceID);
@@ -3042,8 +3865,20 @@ bool AiDecisionCoordinator::buildCardConversions(ServerPlayer *player,
                     return;
                 }
             }
-            if (produced->getTypeId() == Card::TypeSkill || produced->getSubcards() != selection)
+            if (produced->getTypeId() == Card::TypeSkill || produced->getSubcards() != selection
+                || (parameterized && !request.personaProjection))
                 staged = false;
+            // An "@@skill" prompt asks for that skill's product, which canActivate and
+            // createCard have already accepted; it is not a card pattern to match.
+            const QString cardPattern = request.pattern.startsWith(QLatin1String("@@"))
+                ? QString() : request.pattern;
+            AICardCandidateView candidate = checkAICardCandidate(player, produced,
+                request.handlingMethod, request.kind, cardPattern);
+            if (!candidate.available || candidate.limited) {
+                const_cast<Card *>(produced)->deleteLater();
+                return;
+            }
+
             AICardConversionView view;
             view.producedCard = makeAICardView(produced);
             const QList<int> ownerHand = player->handCards();
@@ -3051,7 +3886,8 @@ bool AiDecisionCoordinator::buildCardConversions(ServerPlayer *player,
                 : !produced->getSubcards().isEmpty();
             if (produced->isVirtualCard())
                 for (int id : produced->getSubcards()) if (!ownerHand.contains(id)) inHand = false;
-            projectOwnCardRules(view.producedCard, player, produced, inHand);
+            const AICardAdmissionChecks admission{candidate, request.handlingMethod, request.kind};
+            projectOwnCardRules(view.producedCard, player, produced, inHand, &admission);
             view.conversionId = request.cardConversions.size() + 1;
             view.declaredName = declaration;
             view.activationRef = action.activationRef;
@@ -3064,21 +3900,23 @@ bool AiDecisionCoordinator::buildCardConversions(ServerPlayer *player,
             view.activationCardIds = normalized.selectedCardIds;
             view.costCount = parameterized ? cost : 0;
             view.eligibleSubcardIds = eligible;
-            // An "@@skill" prompt asks for that skill's product, which canActivate and
-            // createCard have already accepted; it is not a card pattern to match.
-            const QString cardPattern = request.pattern.startsWith(QLatin1String("@@"))
-                ? QString() : request.pattern;
-            const AICardCandidateView candidate = makeAICardCandidate(m_room, player,
-                produced, request.handlingMethod, request.kind, cardPattern, projectionBudget);
-            view.available = candidate.available && !candidate.limited;
+            // Exact conversions can be reconstructed from their ticket. Keep
+            // parameterized, fixed-target and custom skill products eager.
+            view.targetsDeferred = mayDeferTargets && !parameterized && produced->isVirtualCard()
+                && produced->getTypeId() != Card::TypeSkill && !produced->targetFixed();
+            if (view.targetsDeferred) {
+                ++deferredTargets;
+            } else {
+                projectAICardCandidateTargets(candidate, m_room, player, produced, request.kind, projectionBudget);
+            }
+            view.available = true;
             view.jilei = candidate.jilei;
             // Outside play a candidate's availability is its pattern match.
-            view.matchesResponsePattern = request.kind != AIRequest::Activate && candidate.available;
+            view.matchesResponsePattern = request.kind != AIRequest::Activate;
             // Issued costs are already disclosed to this viewer; keep their exact
             // face and sort identity in the shared card DTO, not a second copy.
             view.producedCard.legacyStringKey = produced->toString();
             view.producedCard.locked = player->isLocked(produced);
-            if (!view.available) { const_cast<Card *>(produced)->deleteLater(); return; }
             view.targetFixed = candidate.targetFixed;
             view.feasibleWithNoTarget = candidate.feasibleWithNoTarget;
             view.completeCoverage = candidate.completeCoverage;
@@ -3097,11 +3935,6 @@ bool AiDecisionCoordinator::buildCardConversions(ServerPlayer *player,
             const_cast<Card *>(produced)->deleteLater();
             request.cardConversions << view;
         };
-        ActiveSkillRequest base;
-        base.reason = request.reason;
-        base.pattern = request.pattern;
-        base.initiator = player;
-        base.activationRef = action.activationRef;
         const auto emitSelection = [&](const QList<int> &selection) {
             if (!roomForTicket() || !spend()) return;
             ActiveSkillRequest built = base;
@@ -3126,7 +3959,19 @@ bool AiDecisionCoordinator::buildCardConversions(ServerPlayer *player,
                 if (selectable) emitOne(built, selection, declaration);
             }
         };
-        if (parameterized) {
+        if (canonical) {
+            QSet<int> seen;
+            bool visible = true;
+            for (int id : canonicalSelection) {
+                if (seen.contains(id) || !materials.contains(id) || !cardVisibleTo(m_room, id, player)) {
+                    visible = false;
+                    break;
+                }
+                seen.insert(id);
+            }
+            if (visible) emitSelection(canonicalSelection);
+            else enumerated = false;
+        } else if (parameterized) {
             // Keep the existing cost-independent recipe contract. Every material
             // is independently admitted; one representative describes its face.
             for (int id : payable) {
@@ -3192,6 +4037,11 @@ bool AiDecisionCoordinator::buildCardConversions(ServerPlayer *player,
     }
     request.conversionsEnumerated = enumerated;
     request.stagedActionsComplete = enumerated && staged;
+    if (deferredTargets > 0) {
+        request.conversionTargetBudget = qMax(0, projectionBudget);
+        if (qgetenv("QSAN_10P_LAG_PROBE") == "1")
+            qWarning().noquote() << "[AI_CONVERSION_TARGETS_DEFERRED]" << request.decisionId << deferredTargets;
+    }
     return enumerated;
 }
 
@@ -3243,15 +4093,19 @@ bool AiDecisionCoordinator::buildSkillActionRequest(
     if (!buildSkillActionContext(player, instance, reason, pattern, actionContext))
         return false;
     aiRequest = project
-        ? makeRequest(player, AIRequest::UseCard, reason, pattern, prompt, method)
+        ? makeRequest(player, AIRequest::UseCard, reason, pattern, prompt, method, false, &actionContext)
         : makeRequestHeader(player, AIRequest::UseCard, reason, pattern, prompt, method);
     aiRequest.hasSkillActionContext = true;
     aiRequest.skillActionContext = actionContext;
+    if (aiRequest.hybridActionProjection && !aiRequest.personaProjection) {
+        aiRequest.activeSkillCandidates.clear();
+        aiRequest.stagedActionsComplete = false;
+    }
     return true;
 }
 
 Card *AiDecisionCoordinator::buildSpecCard(ServerPlayer *player, const AIRequest &request,
-                                           const AICardSpec &spec) const
+                                           const AICardSpec &spec, bool attachSkillIdentity) const
 {
     // Authorization comes from one place: a conversion ticket this very request issued.
     //
@@ -3367,11 +4221,59 @@ Card *AiDecisionCoordinator::buildSpecCard(ServerPlayer *player, const AIRequest
     Card *card = const_cast<Card *>(produced);
     // Identity is common to play and response. A serialized skill name never
     // chooses the instance or the borrowed root that pays its quota.
-    card->setActivationSkill(authorized->activationRef.key.skillName,
-                              authorized->activationRef.key.instanceID);
-    card->setSourceSkill(authorized->sourceRef.key.skillName,
-                          authorized->sourceRef.key.instanceID);
+    if (attachSkillIdentity) {
+        card->setActivationSkill(authorized->activationRef.key.skillName,
+                                 authorized->activationRef.key.instanceID);
+        card->setSourceSkill(authorized->sourceRef.key.skillName,
+                             authorized->sourceRef.key.instanceID);
+    }
     return card;
+}
+
+bool AiDecisionCoordinator::projectConversionTargets(const AIRequest &request, int conversionId,
+                                                      AICardCandidateView &targets, int &projectionBudget) const
+{
+    const auto current = [&]() {
+        return m_room.roomRuntime()->stateRevision() == request.stateRevision
+            && SkillSet::generation() == request.conversionTargetSkillGeneration
+            && m_room.roomRuntime()->definitions().skillDefinitionVersion() == request.conversionTargetDefinitionVersion;
+    };
+    if (request.kind != AIRequest::Activate || projectionBudget <= 0 || !current()) return false;
+    const auto issued = std::find_if(request.cardConversions.cbegin(), request.cardConversions.cend(),
+        [conversionId](const AICardConversionView &view) { return view.conversionId == conversionId; });
+    if (issued == request.cardConversions.cend() || !issued->targetsDeferred) return false;
+    ServerPlayer *viewer = m_room.findPlayerByObjectName(request.viewerObjectName);
+    if (!viewer || !viewer->isAlive() || request.worldView.self.objectName != request.viewerObjectName)
+        return false;
+
+    EngineRuntimeContextScope contextScope(*Sanguosha, &m_room);
+    LuaRuntime::Binding nativeBinding(m_room.roomRuntime()->lua(), false);
+    RoomState *roomState = m_room.getRoomState();
+    const auto reason = roomState->getCurrentCardUseReason();
+    const auto pattern = roomState->getCurrentCardUsePattern();
+    const auto restoreContext = qScopeGuard([&] {
+        roomState->setCurrentCardUseReason(reason);
+        roomState->setCurrentCardUsePattern(pattern);
+    });
+    roomState->setCurrentCardUseReason(request.reason);
+    roomState->setCurrentCardUsePattern(request.pattern);
+    TargetModMemoScope memo([this]() { return m_room.roomRuntime()->stateRevision(); }, &m_targetModCarry);
+
+    AICardSpec spec;
+    spec.conversionId = conversionId;
+    spec.name = issued->producedCard.objectName;
+    spec.subcardIds = issued->subcardIds;
+    // Project the skill's product as issued. Only a submitted use gets the
+    // additional native activation/source annotations.
+    Card *card = buildSpecCard(viewer, request, spec, false);
+    if (!card) return false;
+    const auto retire = qScopeGuard([card] { card->deleteLater(); });
+    if (!current() || card->getClassName() != issued->producedCard.className
+        || card->targetFixed() != issued->targetFixed || card->getFlags() != issued->producedCard.flags
+        || card->toString() != issued->producedCard.legacyStringKey)
+        return false;
+    projectAICardCandidateTargets(targets, m_room, viewer, card, request.kind, projectionBudget);
+    return current();
 }
 
 // Physical cards a play-phase legacy answer may name. A concrete card must be in the
@@ -3397,7 +4299,7 @@ static bool legacyPlayCardHeld(const Room &room, const ServerPlayer *player, con
 
 bool AiDecisionCoordinator::applyResult(ServerPlayer *player, const AIRequest &request,
                                         const AIResult &result,
-                                        CardUseStruct &cardUse) const
+                                        CardUseStruct &cardUse, bool externalProxy) const
 {
     if (!player || !result.handled || !result.errorCode.isEmpty()
         || result.decisionId != request.decisionId
@@ -3555,6 +4457,38 @@ bool AiDecisionCoordinator::applyResult(ServerPlayer *player, const AIRequest &r
 
     if (!result.action.hasSkillActionContext)
         return false;
+    if (externalProxy) {
+        if (!ExternalAgentEndpoint::validateShape(request, result)) return false;
+        EngineRuntimeContextScope contextScope(*Sanguosha, &m_room);
+        LuaRuntime::Binding luaBinding(m_room.roomRuntime()->lua(), false);
+        const auto &context = result.action.skillActionContext;
+        const auto *skill = dynamic_cast<const ViewAsSkillV2 *>(Sanguosha->getViewAsSkill(
+            context.getActivationSkillName()));
+        if (!skill || m_skillRuntime.resolveSkillInstanceRootRef(context.activationRef) != context.sourceRef)
+            return false;
+        ActiveSkillRequest activation;
+        activation.reason = request.reason;
+        activation.pattern = request.pattern;
+        activation.initiator = player;
+        activation.activationRef = context.activationRef;
+        activation.selectedCardIds = result.action.selectedCardIds;
+        activation.selectedTargetNames = result.action.selectedTargetNames;
+        const Card *built = m_room.resolveActiveSkillRequest(player, skill, activation);
+        if (!built) return false;
+        const auto *proxy = dynamic_cast<const ActiveSkillCard *>(built);
+        if (!proxy || !proxy->objectName().isEmpty() || !proxy->getUserString().isEmpty()
+            || proxy->getSubcards() != activation.selectedCardIds
+            || player->isCardLimited(proxy, proxy->getHandlingMethod())
+            || m_room.roomRuntime()->stateRevision() != request.stateRevision) {
+            const_cast<Card *>(built)->deleteLater();
+            return false;
+        }
+        candidate.hasSkillActivationRequest = true;
+        candidate.activationRef = context.activationRef;
+        candidate.sourceRef = context.sourceRef;
+        candidate.setOwnedCard(const_cast<Card *>(built));
+        return commitCandidate();
+    }
     if (result.action.skillActionContext.equipmentActivation) {
         // The reply selects an offered equipment button. Only the request holds
         // its native receipt; the reply cannot supply a new equipment/source ID.
@@ -3643,13 +4577,77 @@ bool AiDecisionCoordinator::applyResult(ServerPlayer *player, const AIRequest &r
     return commitCandidate();
 }
 
+static AIChoiceCardEvaluation projectChoiceCard(Room &room, ServerPlayer *player, const Card *card,
+                                                bool printed, int &projectionBudget)
+{
+    AIChoiceCardEvaluation evaluation;
+    evaluation.card = makeAICardView(card);
+    if (printed) projectOwnCardRules(evaluation.card, player, card, true);
+    else projectOwnCardState(evaluation.card, player, true);
+    evaluation.candidate = makeAICardCandidate(room, player, card, Card::MethodUse,
+                                               AIRequest::Activate, QString(), projectionBudget);
+    return evaluation;
+}
+
+bool AiDecisionCoordinator::defersChoiceCardEvaluations(const AIRequest &request)
+{
+    return request.kind == AIRequest::AmazingGrace && request.worldView.ownerSeatRulesDeferred
+        && !request.choiceOptions.cards.isEmpty();
+}
+
+bool AiDecisionCoordinator::resolveChoiceCardEvaluation(const AIRequest &request, const QString &key,
+                                                         bool printed, AIChoiceCardEvaluation &evaluation,
+                                                         int &projectionBudget) const
+{
+    const AIWorldView &world = request.worldView;
+    const auto current = [&] {
+        return request.stateRevision == m_room.roomRuntime()->stateRevision()
+            && world.ownerRuleSkillGeneration == SkillSet::generation()
+            && world.ownerRuleDefinitionVersion == m_room.roomRuntime()->definitions().skillDefinitionVersion();
+    };
+    if (!defersChoiceCardEvaluations(request) || !current()) return false;
+    const auto &offered = request.choiceOptions.cards;
+    const auto issued = std::find_if(offered.cbegin(), offered.cend(), [&](const AICardView &row) {
+        return printed ? row.objectName == key : QString::number(row.effectiveId) == key;
+    });
+    if (issued == offered.cend()) return false;
+
+    EngineRuntimeContextScope contextScope(*Sanguosha, &m_room);
+    LuaRuntime::Binding luaBinding(m_room.roomRuntime()->lua(), false);
+    ServerPlayer *viewer = m_room.findPlayerByObjectName(request.viewerObjectName);
+    const Card *card = Sanguosha->getCard(issued->cardId);
+    if (!viewer || !card || card->getEffectiveId() != issued->effectiveId
+        || card->objectName() != issued->objectName || card->getClassName() != issued->className
+        || int(card->getSuit()) != issued->suit || card->getNumber() != issued->number
+        || card->getFlags() != issued->flags)
+        return false;
+    RoomState *state = m_room.getRoomState();
+    const auto reason = state->getCurrentCardUseReason();
+    const auto pattern = state->getCurrentCardUsePattern();
+    const auto restore = qScopeGuard([&] {
+        state->setCurrentCardUseReason(reason);
+        state->setCurrentCardUsePattern(pattern);
+    });
+    state->setCurrentCardUseReason(world.ownerRuleReason);
+    state->setCurrentCardUsePattern(world.ownerRulePattern);
+    TargetModMemoScope memo([this]() { return m_room.roomRuntime()->stateRevision(); }, &m_targetModCarry);
+    const std::unique_ptr<Card> prototype(printed ? Sanguosha->cloneCard(issued->objectName) : nullptr);
+    if (printed && !prototype) return false;
+    evaluation = projectChoiceCard(m_room, viewer, printed ? prototype.get() : card, printed, projectionBudget);
+    return current();
+}
+
 AIRequest AiDecisionCoordinator::makeChoiceRequest(ServerPlayer *player,
                                                    AIRequest::DecisionKind kind,
                                                    const AIChoiceOptions &options) const
 {
+    const bool phaseDiscard = player && kind == AIRequest::Discard
+        && player->getPhase() == Player::Discard && options.reason == QLatin1String("gamerule");
     AIRequest request = makeRequest(player, kind, CardUseStruct::CARD_USE_REASON_UNKNOWN,
-                                    QString(), QString(), Card::MethodNone);
+                                    QString(), QString(), Card::MethodNone, phaseDiscard);
     request.choiceOptions = options;
+    if (request.personaProjection && (!options.choices.isEmpty() || !options.playerNames.isEmpty()))
+        request.choiceOptions.candidatesComplete = true;
     AiDecisionPhase choicePhase(request, "choice_projection");
     // These questions reveal their offered cards to this viewer. CardChosen is
     // deliberately excluded: another player's hidden hand is count-only.
@@ -3688,7 +4686,8 @@ AIRequest AiDecisionCoordinator::makeChoiceRequest(ServerPlayer *player,
     // card to use, so each offered name's printed card is evaluated the same way.
     // Guanxing's disclosed cards may be drawn by the viewer next, so they get the
     // same held-card view, but no printed-card evaluation.
-    if ((kind == AIRequest::AmazingGrace || kind == AIRequest::Guanxing) && player
+    if (!defersChoiceCardEvaluations(request)
+        && (kind == AIRequest::AmazingGrace || kind == AIRequest::Guanxing) && player
         && (Config.EnableAI || m_room.externalAgent(player->objectName()))) {
         TargetModMemoScope targetModMemo([this]() { return m_room.roomRuntime()->stateRevision(); }, &m_targetModCarry);
         EngineRuntimeContextScope contextScope(*Sanguosha, &m_room);
@@ -3698,22 +4697,12 @@ AIRequest AiDecisionCoordinator::makeChoiceRequest(ServerPlayer *player,
         for (int cardId : options.cardIds) {
             const Card *card = Sanguosha->getCard(cardId);
             if (!card) continue;
-            AIChoiceCardEvaluation acquired;
-            acquired.card = makeAICardView(card);
-            projectOwnCardState(acquired.card, player, true);
-            acquired.candidate = makeAICardCandidate(m_room, player, card, Card::MethodUse,
-                                                     AIRequest::Activate, QString(), projectionBudget);
-            request.choiceOptions.acquiredCards << acquired;
+            request.choiceOptions.acquiredCards << projectChoiceCard(m_room, player, card, false, projectionBudget);
             if (kind != AIRequest::AmazingGrace || names.contains(card->objectName())) continue;
             names.insert(card->objectName());
             const std::unique_ptr<Card> printed(Sanguosha->cloneCard(card->objectName()));
             if (!printed) continue;
-            AIChoiceCardEvaluation evaluation;
-            evaluation.card = makeAICardView(printed.get());
-            projectOwnCardRules(evaluation.card, player, printed.get(), true);
-            evaluation.candidate = makeAICardCandidate(m_room, player, printed.get(), Card::MethodUse,
-                                                       AIRequest::Activate, QString(), projectionBudget);
-            request.choiceOptions.printedCards << evaluation;
+            request.choiceOptions.printedCards << projectChoiceCard(m_room, player, printed.get(), true, projectionBudget);
         }
     }
     return request;
@@ -3789,13 +4778,91 @@ static void logExternalNativeDuration(const ServerPlayer *player, const AIReques
             << "elapsed_ns" << timer.nsecsElapsed();
 }
 
+static void projectPersonaGlossary(AIRequest &request)
+{
+    const auto translated = [](const QString &key) {
+        const QString text = Sanguosha->translate(key);
+        return text == key ? QString() : text;
+    };
+    const auto subjectName = [](QString key) {
+        while (key.startsWith(QLatin1Char('@'))) key.remove(0, 1);
+        if (key.endsWith(QLatin1Char('!'))) key.chop(1);
+        return key.section(QLatin1Char(':'), 0, 0).section(QLatin1Char('#'), 0, 0);
+    };
+    QJsonObject choices, skills, cards;
+    const auto addSkill = [&](const QString &name) {
+        if (name.isEmpty() || skills.contains(name)) return;
+        const Skill *skill = Sanguosha->getSkill(name);
+        if (!skill) return;
+        skills.insert(name, QJsonObject{{"label", translated(name)},
+            {"description", skill->getDescription().left(2048)}});
+    };
+    const auto addCard = [&](const QString &name) {
+        if (name.isEmpty() || cards.contains(name)) return;
+        const QString description = request.cardDescriptions.value(name).toString(
+            translated(QLatin1Char(':') + name).left(2048));
+        cards.insert(name, QJsonObject{{"label", translated(name)}, {"description", description}});
+    };
+    const QString reason = request.choiceOptions.reason.isEmpty() ? request.pattern : request.choiceOptions.reason;
+    const QString subject = subjectName(reason);
+    addSkill(subject);
+    for (const QString &choice : request.choiceOptions.choices) {
+        QString label = translated(subject + QLatin1Char(':') + choice);
+        if (label.isEmpty()) label = translated(choice);
+        if (!label.isEmpty()) choices.insert(choice, label.left(512));
+        if (request.kind == AIRequest::SkillInvoke || request.kind == AIRequest::Choice
+            || request.kind == AIRequest::TriggerOrder)
+            addSkill(subjectName(choice));
+    }
+    for (const auto &skill : request.worldView.self.skills)
+        if (!skill.invalid) addSkill(skill.skillName);
+    for (const auto &action : request.skillActions) addSkill(action.getActivationSkillName());
+    for (const auto &card : request.worldView.handCards) addCard(card.objectName);
+    for (const auto &card : request.worldView.self.equips) addCard(card.objectName);
+    for (const auto &card : request.choiceOptions.cards) addCard(card.objectName);
+    for (const auto &conversion : request.cardConversions) addCard(conversion.producedCard.objectName);
+    addCard(request.choiceOptions.context.value(QStringLiteral("card_name")).toString());
+
+    // Explain only already-visible public skills of players implicated by the question.
+    // A room with hundreds of possible targets can still use candidate names and board
+    // facts without a duplicate dictionary of every seat's complete rules text.
+    const auto relatedPlayer = [&](const QString &name) {
+        if (name == request.worldView.currentPlayer || name == request.worldView.currentDying)
+            return true;
+        return request.choiceOptions.playerNames.size() <= 6
+            && request.choiceOptions.playerNames.contains(name);
+    };
+    for (const auto &view : request.worldView.players) {
+        if (!relatedPlayer(view.objectName)) continue;
+        for (const auto &skill : view.skills)
+            if (!skill.invalid) addSkill(skill.skillName);
+        for (const auto &card : view.equips) addCard(card.objectName);
+        for (const auto &card : view.judgingArea) addCard(card.objectName);
+    }
+    QJsonObject reasonView = skills.value(subject).toObject();
+    reasonView.insert(QStringLiteral("name"), reason);
+    if (!reasonView.contains(QStringLiteral("label")))
+        reasonView.insert(QStringLiteral("label"), translated(subject));
+    if (!reasonView.contains(QStringLiteral("description")))
+        reasonView.insert(QStringLiteral("description"), translated(QLatin1Char(':') + subject).left(2048));
+    request.personaGlossary = QJsonObject{{"reason", reasonView}, {"choices", choices},
+        {"skills", skills}, {"cards", cards}};
+}
+
 bool AiDecisionCoordinator::externalAnswer(ServerPlayer *player, const AIRequest &request,
     AIResult &result, const std::function<bool(const AIResult &)> &validate,
     AiDecisionAudit *audit, bool validationIsAuthority) const
 {
     auto endpoint = m_room.externalAgent(player->objectName());
     if (!endpoint) return false;
-    endpoint->begin(request);
+    if (request.personaProjection) {
+        EngineRuntimeContextScope contextScope(*Sanguosha, &m_room);
+        AIRequest persona = request;
+        projectPersonaGlossary(persona);
+        endpoint->begin(persona);
+    } else {
+        endpoint->begin(request);
+    }
     while (true) {
         const auto outcome = endpoint->awaitReply(result);
         if (outcome == ExternalAgentEndpoint::Fallback) {
@@ -3983,12 +5050,16 @@ AIResult AiDecisionCoordinator::decideIsolatedContained(ServerPlayer *player,
     AiDecisionPhase decisionPhase(request, "isolated_with_retry");
     faultContained = false;
     AiLuaRuntime &ai = m_room.roomRuntime()->ai();
-    AIResult result = ai.decideIsolated(request);
+    const AiDecisionCoordinator *projectionSource = deferPrototypeRulesFor(request.kind, m_room.getMode())
+        && !m_room.externalAgent(player->objectName()) ? this : nullptr;
+    const auto *fieldSource = request.worldView.ownerSeatRulesDeferred || request.worldView.eventPlayerFieldsDeferred
+        ? this : nullptr;
+    AIResult result = ai.decideIsolated(request, projectionSource, 1, fieldSource);
     if (result.errorCode.isEmpty() || m_room.alivePlayerCount() <= AiLargeRoomAlive)
         return result;
     if (result.errorCode == QStringLiteral("AI_INSTRUCTION_LIMIT")) {
         AiDecisionPhase retryPhase(request, "instruction_retry", 2);
-        result = ai.decideIsolated(request, 2);
+        result = ai.decideIsolated(request, projectionSource, 2, fieldSource);
     }
     if (!result.errorCode.isEmpty()) {
         faultContained = true;
@@ -4213,6 +5284,26 @@ void AiDecisionCoordinator::projectDecisionContext(ServerPlayer *viewer, const Q
             judgment.insert(QStringLiteral("lightning_reserve_rows"), rows);
         }
         context.insert("judge", judgment);
+    } else if (request.personaProjection && data.canConvert<RecoverStruct>()) {
+        const RecoverStruct recover = data.value<RecoverStruct>();
+        const AIStateRefs refs = liveStateRefs(m_room);
+        QJsonObject recovery{{"amount", recover.recover}, {"reason", recover.reason}};
+        if (recover.who && refs.player(recover.who))
+            recovery.insert(QStringLiteral("from"), recover.who->objectName());
+        if (const RoomThread *thread = m_room.getThread()) {
+            const auto *stack = thread->getEventStack();
+            for (auto event = stack->crbegin(); event != stack->crend(); ++event) {
+                if (event->event() != StartHpRecover && event->event() != PreHpRecover
+                    && event->event() != HpRecover) continue;
+                if (event->target() && refs.player(event->target()))
+                    recovery.insert(QStringLiteral("to"), event->target()->objectName());
+                break;
+            }
+        }
+        if (recover.card && refs.card(recover.card) && (recover.card->isVirtualCard()
+            || cardVisibleTo(m_room, recover.card->getEffectiveId(), viewer)))
+            recovery.insert(QStringLiteral("card"), publicDecisionCard(recover.card));
+        context.insert(QStringLiteral("recover"), recovery);
     } else if (data.canConvert<DamageStruct>()) {
         const DamageStruct damage = data.value<DamageStruct>();
         context.insert("damage", QJsonObject{
@@ -4311,13 +5402,9 @@ void AiDecisionCoordinator::projectDecisionContext(ServerPlayer *viewer, const Q
                 context.insert(QStringLiteral("original26_nullification"), nullification);
         }
     } else if (data.userType() == qMetaTypeId<CardsMoveOneTimeStruct>()) {
-        const CardsMoveOneTimeStruct move = data.value<CardsMoveOneTimeStruct>();
-        // Ids only for a public destination, as in the event log.
-        const bool publicDestination = move.to_place == Player::PlaceEquip
-            || move.to_place == Player::PlaceDelayedTrick
-            || move.to_place == Player::DiscardPile || move.to_place == Player::PlaceTable;
+        const auto &move = *static_cast<const CardsMoveOneTimeStruct *>(data.constData());
         QJsonArray ids;
-        if (publicDestination) for (int id : move.card_ids) ids.append(id);
+        if (publicMoveDestination(move.to_place)) for (int id : move.card_ids) ids.append(id);
         context.insert("move", QJsonObject{
             {"from", move.from ? move.from->objectName() : QString()},
             {"to", move.to ? move.to->objectName() : QString()},
@@ -4660,7 +5747,8 @@ bool AiDecisionCoordinator::decideKingdom(ServerPlayer *player, const QString &r
 
 bool AiDecisionCoordinator::decideGeneral(ServerPlayer *player, const QStringList &generals,
                                           const QString &defaultChoice, const QString &reason,
-                                          QString &answer) const
+                                          QString &answer, bool externalOnly,
+                                          const QStringList &draftSelected, int draftCount) const
 {
     if (!player || !player->getAI()) return false;
     AIChoiceOptions options;
@@ -4670,7 +5758,20 @@ bool AiDecisionCoordinator::decideGeneral(ServerPlayer *player, const QStringLis
     options.hasDefaultChoice = !defaultChoice.isEmpty();
     // The offered generals' public definitions, and the shown lord's kingdom.
     QJsonObject catalog;
-    for (const QString &name : generals) {
+    QJsonObject pairs;
+    QStringList legalNames = generals + draftSelected;
+    if (reason == QLatin1String("for_hegemony_pair")) {
+        legalNames.clear();
+        for (const QString &pair : generals) {
+            const QStringList members = pair.split(QLatin1Char('+'));
+            pairs.insert(pair, QJsonArray::fromStringList(members));
+            legalNames << members;
+        }
+        options.context.insert(QStringLiteral("general_pairs"), pairs);
+    }
+    legalNames.removeDuplicates();
+    QStringList blindChoices;
+    for (const QString &name : legalNames) {
         const General *general = Sanguosha->getGeneral(name);
         QJsonObject row{{"exists", general != nullptr}};
         if (general) {
@@ -4678,9 +5779,20 @@ bool AiDecisionCoordinator::decideGeneral(ServerPlayer *player, const QStringLis
             row.insert("max_hp", general->getMaxHp());
             row.insert("skill_description", general->getSkillDescription(true));
         }
+        if (reason == QLatin1String("for_1v1_take") && !general && name.startsWith(QLatin1Char('x')))
+            blindChoices << name;
         catalog.insert(name, row);
     }
     options.context.insert("general_catalog", catalog);
+    if (!blindChoices.isEmpty())
+        options.context.insert(QStringLiteral("draft_blind_choices"), QJsonArray::fromStringList(blindChoices));
+    if (reason == QLatin1String("for_1v1_take") || reason == QLatin1String("for_3v3_take"))
+        options.context.insert(QStringLiteral("draft_owned"), QJsonArray::fromStringList(player->getSelected()));
+    if (draftCount > 0) {
+        options.context.insert(QStringLiteral("draft_selected"), QJsonArray::fromStringList(draftSelected));
+        options.context.insert(QStringLiteral("draft_count"), draftCount);
+        options.context.insert(QStringLiteral("draft_slot"), draftSelected.size() + 1);
+    }
     if (Config.EnableHegemony && reason == QStringLiteral("heg_huashen")) {
         // Owner-private souls, public definitions only. The Lua policy decides
         // which supplier to consume; no foreign pile or hidden general is read.
@@ -4708,6 +5820,17 @@ bool AiDecisionCoordinator::decideGeneral(ServerPlayer *player, const QStringLis
     AiDecisionAudit audit(m_room, player, request, QStringLiteral("askForGeneral"));
     AI *ai = player->getAI();
     AIResult result;
+    if (externalOnly) {
+        if (!request.personaProjection || !externalAnswer(player, request, result,
+            [&](const AIResult &reply) {
+                return reply.kind == AIResult::Answer && generals.contains(reply.action.userString);
+            }, &audit)) return false;
+        audit.setSource(QStringLiteral("external_agent"));
+        audit.envelope(result);
+        answer = result.action.userString;
+        audit.accept(QStringLiteral("general"));
+        return true;
+    }
     if (!runAnswer(player, request,
                    QStringLiteral("askForGeneral"),
                    [ai, &generals, &defaultChoice, &reason](const AIRequest &request) {
@@ -4720,6 +5843,30 @@ bool AiDecisionCoordinator::decideGeneral(ServerPlayer *player, const QStringLis
         return false;
     answer = result.action.userString;
     audit.accept(QStringLiteral("general"));
+    return true;
+}
+
+bool AiDecisionCoordinator::decidePersonaGeneralDraft(ServerPlayer *player, const QStringList &offered,
+    const QString &reason, int count, QStringList &selected) const
+{
+    if (!player || count <= 0 || offered.size() < count) return false;
+    const auto endpoint = m_room.externalAgent(player->objectName());
+    if (!endpoint || !endpoint->personaEnabled()) return false;
+    QStringList remaining = offered;
+    remaining.removeDuplicates();
+    if (remaining.size() < count) return false;
+    QStringList picked;
+    while (picked.size() < count) {
+        QString answer;
+        if (remaining.size() == 1) {
+            answer = remaining.first();
+        } else if (!decideGeneral(player, remaining, QString(), reason, answer, true, picked, count)) {
+            return false;
+        }
+        if (!remaining.removeOne(answer)) return false;
+        picked << answer;
+    }
+    selected = picked;
     return true;
 }
 
@@ -4920,6 +6067,26 @@ bool AiDecisionCoordinator::decideCardChosen(ServerPlayer *player, ServerPlayer 
         }
     }
     request.choiceOptions.context.insert("random_card_choices", randomChoices);
+    if (request.personaProjection && targetView && flags.contains(QLatin1Char('h'))) {
+        QList<int> hidden;
+        for (const Card *card : who->getCards(QStringLiteral("h"))) {
+            const int id = card->getEffectiveId();
+            if (disclosedCardIds.contains(id) || disabledIds.contains(id)) continue;
+            if (method == Card::MethodDiscard && !player->canDiscard(who, id)) continue;
+            if (method == Card::MethodGet && !player->canGet(who, id)) continue;
+            hidden << id;
+        }
+        if (!hidden.isEmpty()) {
+            request.personaHiddenCardToken = QStringLiteral("blind-card/%1").arg(request.decisionId);
+            request.opaqueCardDomains.insert(request.personaHiddenCardToken, hidden);
+            request.choiceOptions.context.insert(QStringLiteral("hidden_card_choice"), QJsonObject{
+                {"token", request.personaHiddenCardToken}, {"count", hidden.size()}});
+        }
+        request.choiceOptions.candidatesComplete = true;
+    }
+    if (request.personaProjection && std::any_of(flags.cbegin(), flags.cend(),
+        [](QChar zone) { return zone != QLatin1Char('h') && zone != QLatin1Char('e') && zone != QLatin1Char('j'); }))
+        request.choiceOptions.candidatesComplete = false;
     AI *ai = player->getAI();
     AIResult result;
     AiDecisionAudit audit(m_room, player, request, QStringLiteral("askForCardChosen"));
@@ -4957,7 +6124,9 @@ bool AiDecisionCoordinator::decideCardChosen(ServerPlayer *player, ServerPlayer 
         const auto domain = request.opaqueCardDomains.constFind(result.randomCardToken);
         if (domain == request.opaqueCardDomains.cend() || !result.action.selectedCardIds.isEmpty()
             || result.randomCardIndex < 1 || result.randomCardIndex > domain->size()) return false;
-        cardId = domain->at(result.randomCardIndex - 1);
+        const int index = result.randomCardToken == request.personaHiddenCardToken
+            ? qsanRandomBounded(domain->size()) : result.randomCardIndex - 1;
+        cardId = domain->at(index);
         bool stillOwned = false;
         for (const Card *card : who->getCards(flags)) if (card->getEffectiveId() == cardId) stillOwned = true;
         if (!stillOwned) return false;
@@ -5252,6 +6421,7 @@ bool AiDecisionCoordinator::decideTriggerOrder(ServerPlayer *player, const QStri
     options.choices = candidates;
     options.optional = optional;
     AIRequest request = makeChoiceRequest(player, AIRequest::TriggerOrder, options);
+    if (request.personaProjection) projectDecisionContext(player, data, request);
     AiDecisionAudit audit(m_room, player, request, QStringLiteral("askForTriggerOrder"));
     AI *ai = player->getAI();
     AIResult result;
@@ -5455,13 +6625,15 @@ AIRequest AiDecisionCoordinator::makeResponseRequest(ServerPlayer *player,
     AIRequest request = makeRequest(player, AIRequest::RespondCard,
         method == Card::MethodUse ? CardUseStruct::CARD_USE_REASON_RESPONSE_USE
                                  : CardUseStruct::CARD_USE_REASON_RESPONSE,
-        pattern, prompt, method);
+        pattern, prompt, method, question == QLatin1String("askForSinglePeach"), nullptr,
+        question == QLatin1String("askForNullification"));
     // Both physical cards and issued conversion tickets can answer a response.
     // Showing and pindian intentionally retain their physical-only contract.
     const bool physicalOnly = question == QStringLiteral("askForCardShow")
         || question == QStringLiteral("askForPindian");
     options.candidatesComplete = physicalOnly
-        || request.conversionsEnumerated;
+        || (request.conversionsEnumerated
+            && (!request.personaProjection || request.stagedActionsComplete));
     QList<int> hand = player ? player->handCards() : QList<int>();
     // A response may also take a hand-pile card, as Room accepts it; showing and
     // pindian take the hand only.
@@ -5508,6 +6680,18 @@ const Card *AiDecisionCoordinator::decideNullification(ServerPlayer *player, con
 {
     if (!player || !player->getAI()) return nullptr;
     AI *ai = player->getAI();
+    // The caller already ran TrickCardCanceling and shuffled the complete
+    // responder list. Read current custody here, before creating an AI request.
+    if (Config.EnableAI && !Config.EnableHegemony && !ServerInfo.EnableHegemony
+        && !player->isOnline() && !m_room.externalAgent(player->objectName())
+        && m_room.roomRuntime()->ai().routes().routeFor(AIRequest::RespondCard,
+            QStringLiteral("askForNullification"), QStringLiteral("nullification")) == AiRouteIsolated
+        && cannotUseNullification(player)) {
+        if (qEnvironmentVariableIntValue("QSAN_10P_LAG_PROBE") == 1)
+            qInfo().noquote() << "[AI_NULLIFICATION_PREFILTER]" << player->objectName()
+                << (trick ? trick->objectName() : QString());
+        return nullptr;
+    }
     AIRequest request = makeResponseRequest(player, QStringLiteral("askForNullification"),
                                             QStringLiteral("nullification"),
                                             QStringLiteral("nullification"), QString(),
@@ -5569,6 +6753,63 @@ const Card *AiDecisionCoordinator::decidePindian(ServerPlayer *player, ServerPla
         [ai, requestor, &reason]() { return ai->askForPindian(requestor, reason); });
 }
 
+void AiDecisionCoordinator::rememberRescueMaterials(ServerPlayer *player, const AIRequest &request) const
+{
+    const auto endpoint = m_room.externalAgent(player->objectName());
+    if (!endpoint || !endpoint->hasCharacterPlaybook(player->getGeneralName())
+        || !request.choiceOptions.candidatesComplete
+        || !request.stagedActionsComplete || request.choiceOptions.playerNames.size() != 1
+        || request.stateRevision != m_room.roomRuntime()->stateRevision())
+        return;
+
+    QList<RescueMaterialWitness> witnesses;
+    const auto owned = request.worldView.handCards + request.worldView.self.equips;
+    for (const auto &conversion : request.cardConversions) {
+        if (!conversion.available || !conversion.matchesResponsePattern || conversion.costCount != 0
+            || !conversion.activationQuotaAvailable || !conversion.sourceQuotaAvailable
+            || conversion.equipmentActivation || conversion.producedCard.objectName != QLatin1String("peach")
+            || conversion.subcardIds.size() != 1 || conversion.subcardIds != conversion.activationCardIds)
+            continue;
+        for (const auto &material : owned) {
+            if (material.cardId != conversion.subcardIds.first()) continue;
+            witnesses.append(RescueMaterialWitness{material.cardId, material.objectName, material.suit,
+                material.number, conversion.activationRef, conversion.sourceRef});
+            break;
+        }
+    }
+    m_rescueMaterialWitnesses.insert(player->objectName(), RescueMaterialHistory{
+        m_room.statisticsRootMatchId(), m_room.statisticsGeneration(), witnesses});
+}
+
+void AiDecisionCoordinator::projectPriorRescueMaterials(ServerPlayer *player, AIRequest &request) const
+{
+    const auto entry = m_rescueMaterialWitnesses.constFind(player->objectName());
+    if (entry == m_rescueMaterialWitnesses.cend()
+        || entry->matchId != m_room.statisticsRootMatchId()
+        || entry->generation != m_room.statisticsGeneration())
+        return;
+
+    const auto owned = request.worldView.handCards + request.worldView.self.equips;
+    for (const auto &witness : entry->candidates) {
+        const Player::Place place = m_room.getCardPlace(witness.cardId);
+        if (request.priorRescueMaterialIds.contains(witness.cardId)
+            || m_room.getCardOwner(witness.cardId) != player
+            || (place != Player::PlaceHand && place != Player::PlaceEquip)
+            || !player->hasSkillInstance(witness.activationRef.key.skillName, witness.activationRef.key.instanceID)
+            || player->isSkillInvalid(witness.activationRef.key.skillName, witness.activationRef.key.instanceID)
+            || m_skillRuntime.resolveSkillInstanceRootRef(witness.activationRef) != witness.sourceRef)
+            continue;
+        for (const auto &material : owned) {
+            if (material.cardId != witness.cardId || !material.ownerStateKnown || material.usingCard
+                || material.objectName != witness.cardName || material.suit != witness.suit
+                || material.number != witness.number)
+                continue;
+            request.priorRescueMaterialIds << witness.cardId;
+            break;
+        }
+    }
+}
+
 const Card *AiDecisionCoordinator::decideSinglePeach(ServerPlayer *player,
                                                      ServerPlayer *dying) const
 {
@@ -5588,6 +6829,7 @@ const Card *AiDecisionCoordinator::decideSinglePeach(ServerPlayer *player,
                                              QJsonObject{{"who", dying->objectName()}});
     }
     projectDecisionContext(player, QVariant(), request);
+    rememberRescueMaterials(player, request);
     return decideResponse(player, request, QStringLiteral("askForSinglePeach"),
         [ai, dying]() { return ai->askForSinglePeach(dying); });
 }
@@ -5625,10 +6867,10 @@ bool AiDecisionCoordinator::decide(ServerPlayer *player, const AIRequest &reques
         ? QStringLiteral("activate") : QStringLiteral("askForUseCard");
     AiDecisionAudit audit(m_room, player, request, callbackName);
     AIResult externalResult;
-    const auto validateAction = [&](const AIResult &answer) {
+    const auto validateAction = [&](const AIResult &answer, bool externalProxy) {
             CardUseStruct candidate = cardUse;
-            if (!applyResult(player, request, answer, candidate)) return false;
-            if (candidate.card) {
+            if (!applyResult(player, request, answer, candidate, externalProxy)) return false;
+            if (candidate.card && !externalProxy) {
                 if (player->isCardLimited(candidate.card, request.handlingMethod)) return false;
                 if (request.kind == AIRequest::Activate && !candidate.card->isAvailable(player)) return false;
                 if (request.kind == AIRequest::UseCard && !candidate.hasSkillActivationRequest) {
@@ -5648,7 +6890,9 @@ bool AiDecisionCoordinator::decide(ServerPlayer *player, const AIRequest &reques
             cardUse = candidate;
             return true;
         };
-    if (externalAnswer(player, request, externalResult, validateAction, &audit)) {
+    if (externalAnswer(player, request, externalResult, [&](const AIResult &answer) {
+            return validateAction(answer, request.hybridActionProjection && answer.action.hasSkillActionContext);
+        }, &audit)) {
         audit.setSource(QStringLiteral("external_agent"));
         audit.accept(externalResult.kind == AIResult::Pass
             ? QStringLiteral("pass") : QStringLiteral("card"));
@@ -5680,7 +6924,7 @@ bool AiDecisionCoordinator::decide(ServerPlayer *player, const AIRequest &reques
                 ? QStringLiteral("isolated_envelope_rejected") : result.errorCode);
             return false;
         }
-        if (!validateAction(result)) {
+        if (!validateAction(result, false)) {
             audit.reject(QStringLiteral("authority_rejected"));
             return false;
         }

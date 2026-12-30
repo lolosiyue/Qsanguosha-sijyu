@@ -11,6 +11,7 @@ struct lua_State;
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QSet>
 
 struct AICardView {
     int cardId;
@@ -55,6 +56,8 @@ struct AICardView {
     // isCardLimited per handling method (outside and inside the hand) and
     // Room::isProhibited per alive target.
     bool ownerRulesKnown = false;
+    bool ownerSeatRulesDeferred = false;
+    bool ownerPlayRulesDeferred = false;
     bool analepticStaticKnown = false;
     bool analepticStaticAvailable = false;
     QMap<int, bool> limits;
@@ -79,6 +82,8 @@ struct AICardView {
           typeId(int(Card::TypeSkill)), equipSlot(-1), handlingMethod(int(Card::MethodNone)),
           virtualCard(false), targetFixed(false), damageCard(false),
           red(false), black(false) {}
+
+    bool hasTargetResidue() const { return (targetFixed && typeId < int(Card::TypeTrick)) || damageCard; }
 };
 
 // A named pile. The count is what the viewer may know about its size; the ids only
@@ -145,6 +150,18 @@ struct AICardCandidateView {
           targetFixed(false), feasibleWithNoTarget(false), completeCoverage(false) {}
 };
 
+// A bare ActiveSkillCard has no named card face. Its original activation and
+// its exact native inputs identify the offered action.
+struct AIActiveSkillCandidateView {
+    SkillInstanceRef activationRef;
+    SkillInstanceRef sourceRef;
+    QString description;
+    QList<int> selectedCardIds;
+    QList<QStringList> targetCombinations;
+    bool feasibleWithNoTarget = false;
+    bool completeCoverage = false;
+};
+
 // One conversion this request authorizes: a card the authority itself built by asking
 // a view-as skill the player actually holds, together with the exact cost it was built
 // from. The AI never turns a name into a card - it names a conversionId from this list
@@ -184,6 +201,7 @@ struct AICardConversionView {
     bool targetFixed;
     bool feasibleWithNoTarget;
     bool completeCoverage;
+    bool targetsDeferred = false;
     QStringList legalTargets;
     bool affectedTargetsKnown = false;
     QStringList affectedTargets;
@@ -387,8 +405,64 @@ struct AIEventView {
           place(int(Player::PlaceUnknown)), good(false) {}
 };
 
+enum class AIEventPlayerField {
+    Hand, KnownCards, Equips, JudgingArea, Piles, CanDiscard, CanSlashWithoutCrossbow,
+    MaxCards, AttackRange, AttackRangeWithoutWeapon
+};
+
+inline bool isSeatStatistic(AIEventPlayerField field)
+{
+    return field == AIEventPlayerField::MaxCards || field == AIEventPlayerField::AttackRange
+        || field == AIEventPlayerField::AttackRangeWithoutWeapon;
+}
+
+// Immutable roster metadata only. Each observer owns their policy values.
+struct AIPolicyRoster {
+    struct Seat {
+        QString name;
+        QByteArray key;
+    };
+    QList<Seat> seats;
+    QList<qsizetype> sortedRows;
+    // These orders can differ from the action order in seats.
+    QList<QByteArray> playerOrder;
+    QList<QByteArray> alivePlayerOrder;
+    QStringList aliveLords;
+
+    void append(const QString &name)
+    {
+        sortedRows.append(seats.size());
+        seats.append(Seat{name, name.toUtf8()});
+    }
+
+    // The viewer-first projection places self in slot 0 and skips that
+    // row in the remaining slots. An unshared roster is already viewer-first.
+    static qsizetype rowForSlot(qsizetype slot, qsizetype viewer)
+    {
+        if (viewer < 0) return slot;
+        if (slot == 0) return viewer;
+        return slot <= viewer ? slot - 1 : slot;
+    }
+};
+
 struct AIWorldView {
+    AIPolicyRoster policyRoster;
+    qsizetype policyViewerRow = -1;
+    bool hasPolicyRoster() const
+    {
+        return policyViewerRow >= 0 && policyViewerRow < policyRoster.seats.size()
+            && policyRoster.seats.size() == players.size() + 1
+            && policyRoster.sortedRows.size() == policyRoster.seats.size();
+    }
     quint64 revision;
+    bool eventPlayerFieldsDeferred = false;
+    bool seatStatsDeferred = false;
+    // Native-only context for the held-card seat queries in this snapshot.
+    bool ownerSeatRulesDeferred = false;
+    CardUseStruct::CardUseReason ownerRuleReason = CardUseStruct::CARD_USE_REASON_UNKNOWN;
+    QString ownerRulePattern;
+    quint64 ownerRuleSkillGeneration = 0;
+    quint64 ownerRuleDefinitionVersion = 0;
     QString modeId;
     bool customRoles = false;
     QJsonObject modePolicy;
@@ -416,12 +490,31 @@ struct AIWorldView {
     // Preserve roster order independently of the viewer-first value projection.
     QStringList playerOrder;
     QStringList alivePlayerOrder;
+    // Native lookup only. Lua and external agents enumerate the ordered list.
+    QSet<QString> alivePlayerNames;
+    bool hasAlivePlayer(const QString &name) const
+    {
+        return alivePlayerNames.isEmpty() ? alivePlayerOrder.contains(name) : alivePlayerNames.contains(name);
+    }
     QString currentPlayer;
     int currentPhase;
     // Board distances among the living, source player first. Computed by the authority
     // because distance depends on the source's own skills and equipment.
     QMap<QString, QMap<QString, int>> distances;
     QString distanceScope = QStringLiteral("full");
+    bool distancesDeferred = false;
+    // The existing humanization policy deliberately excludes 20p.
+    static bool usesHighSeatCountRules(const QString &mode)
+    {
+        return mode == QStringLiteral("50p") || mode == QStringLiteral("100p") || mode == QStringLiteral("1000p");
+    }
+    // Only data access and equivalent calculations use this mode set.
+    static bool isLargeIdentityMode(const QString &mode)
+    {
+        return mode == QStringLiteral("20p") || usesHighSeatCountRules(mode);
+    }
+    bool isLargeIdentityRoom() const { return isLargeIdentityMode(modeId); }
+    bool defersDiscardRules() const { return eventPlayerFieldsDeferred || (isLargeIdentityRoom() && ownerSeatRulesDeferred); }
     // Recent events this viewer may know about, oldest first.
     QList<AIEventView> events;
 
@@ -527,6 +620,21 @@ struct AIRequest {
     // Conversions this request authorizes, built by the authority from the skills the
     // player actually holds.
     QList<AICardConversionView> cardConversions;
+    // Deferred conversion queries spend the unused part of the same target budget.
+    int conversionTargetBudget = 0;
+    quint64 conversionTargetSkillGeneration = 0;
+    quint64 conversionTargetDefinitionVersion = 0;
+    QList<AIActiveSkillCandidateView> activeSkillCandidates;
+    // Held cards that appeared in this seat's last complete native rescue projection.
+    // These historical hints confer no authority for a future response.
+    QList<int> priorRescueMaterialIds;
+    // Native-only scope for the opt-in bounded hybrid's joint action projection.
+    bool hybridActionProjection = false;
+    bool personaProjection = false;
+    QJsonObject cardDescriptions;
+    QJsonObject personaGlossary;
+    // Internal blind selection domain. Only its token and count cross.
+    QString personaHiddenCardToken;
     // Whether that list is the whole story. False means the authority could not
     // enumerate every conversion available here, which is a different statement from
     // "no conversion is available" - the planner must answer unsupported rather than
@@ -644,6 +752,7 @@ struct CardActionSpec {
 };
 
 struct AIResult {
+    static constexpr int MaxSelectedTargets = 64;
     // Answer carries the value-typed reply of every non-card decision kind.
     enum ActionKind { Pass, UseCard, Answer };
 

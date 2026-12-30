@@ -133,11 +133,14 @@ bool convertedEquipment(Room &room, ServerPlayer *player, const EquipmentConvers
     activation.selectedCardIds << equipmentId;
     const Card *issued = skill->createCard(activation);
     if (!issued) return false;
-    AICardConversionView ticket;
+    AICardConversionView ticket{};
     ticket.conversionId = 1;
-    ticket.name = issued->objectName();
-    ticket.suit = int(issued->getSuit());
-    ticket.number = issued->getNumber();
+    ticket.producedCard.objectName = issued->objectName();
+    ticket.producedCard.suit = int(issued->getSuit());
+    ticket.producedCard.number = issued->getNumber();
+    ticket.producedCard.virtualCard = issued->isVirtualCard();
+    ticket.producedCard.effectiveId = issued->getEffectiveId();
+    ticket.activationCardIds = activation.selectedCardIds;
     ticket.activationRef = SkillInstanceRef(player->objectName(),
         SkillInstanceKey(skill->objectName(), instanceId));
     ticket.sourceRef = ticket.activationRef;
@@ -146,7 +149,7 @@ bool convertedEquipment(Room &room, ServerPlayer *player, const EquipmentConvers
     request.cardConversions << ticket;
     AIResult answer = answerFor(request);
     answer.action.hasCardSpec = true;
-    answer.action.cardSpec.name = ticket.name;
+    answer.action.cardSpec.name = ticket.producedCard.objectName;
     answer.action.cardSpec.skillName = skill->objectName();
     answer.action.cardSpec.conversionId = ticket.conversionId;
     answer.action.cardSpec.subcardIds = ticket.subcardIds;

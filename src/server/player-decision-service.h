@@ -45,6 +45,8 @@ public:
                                      const QList<ServerPlayer *> &targets,
                                      const QString &skillName, const QString &prompt,
                                      bool optional, bool notify_skill);
+    QList<ServerPlayer *> askForSeatOrder(ServerPlayer *player, const QList<ServerPlayer *> &seats,
+                                          const QString &reason, const QString &prompt);
     QList<ServerPlayer *> askForPlayersChosen(ServerPlayer *player,
                                               const QList<ServerPlayer *> &targets,
                                               const QString &skillName, int min_num,
@@ -106,7 +108,8 @@ public:
                   QString skill_name);
     QVariant askForQml(ServerPlayer *player, const QString &qmlPath, const QVariantMap &params,
                        int timeout);
-    void activate(ServerPlayer *player, CardUseStruct &card_use);
+    void activate(ServerPlayer *player, CardUseStruct &card_use,
+                  bool *personalStyleDecision = nullptr);
     CardUseStruct askForUseCardStruct(ServerPlayer *player, const QString &pattern,
                                       const QString &prompt, int notice_index,
                                       Card::HandlingMethod method, bool addHistory,
@@ -121,11 +124,14 @@ public:
                                     bool positive);
     const Card *_askForNullification(const Card *trick, ServerPlayer *from, ServerPlayer *to,
                                      bool positive);
-    const Card *askForSinglePeach(ServerPlayer *player, ServerPlayer *dying);
+    const Card *askForSinglePeach(ServerPlayer *player, ServerPlayer *dying,
+                                 bool *personalStyleDecision = nullptr);
     QString askForTriggerOrder(ServerPlayer *player, const QString &reason,
                                QList<SkillContext> &contexts, bool optional, const QVariant &data);
 
 private:
+    bool requestPersonalStyleDecision(ServerPlayer *player, QSanProtocol::CommandType command,
+                                      const QVariant &argument, bool *personalStyleDecision);
     friend class Room;
     struct ProvisionFrame;
     ProvisionFrame *m_provisionFrame = nullptr;

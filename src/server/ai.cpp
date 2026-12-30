@@ -31,7 +31,7 @@ struct RoleMapping : public QMap < RolePair, AI::Relation >
             insert(qMakePair(role2, role1), relation);
     }
 
-    AI::Relation get(const QString &role1, const QString &role2)
+    AI::Relation get(const QString &role1, const QString &role2) const
     {
         return value(qMakePair(role1, role2), AI::Neutrality);
     }
@@ -79,54 +79,73 @@ AI::Relation AI::GetRelationHegemony(const ServerPlayer *a, const ServerPlayer *
 AI::Relation AI::GetRelation(const ServerPlayer *a, const ServerPlayer *b)
 {
     if (a == b) return Friend;
-    static RoleMapping map, map_good, map_bad;
-    if (map.isEmpty()) {
-        map.set("lord", "lord", Friend);
-        map.set("lord", "rebel", Enemy);
-        map.set("lord", "loyalist", Friend);
-        map.set("lord", "renegade", Neutrality);
+    // Function-local const initialization keeps concurrent rooms from
+    // observing a partially populated role table.
+    static const auto map = [] {
+        RoleMapping result;
+        result.set("lord", "lord", Friend);
+        result.set("lord", "rebel", Enemy);
+        result.set("lord", "loyalist", Friend);
+        result.set("lord", "renegade", Neutrality);
 
-        map.set("loyalist", "loyalist", Friend);
-        map.set("loyalist", "lord", Friend);
-        map.set("loyalist", "rebel", Enemy);
-        map.set("loyalist", "renegade", Neutrality);
+        result.set("loyalist", "loyalist", Friend);
+        result.set("loyalist", "lord", Friend);
+        result.set("loyalist", "rebel", Enemy);
+        result.set("loyalist", "renegade", Neutrality);
 
-        map.set("rebel", "rebel", Friend);
-        map.set("rebel", "lord", Enemy);
-        map.set("rebel", "loyalist", Enemy);
-        map.set("rebel", "renegade", Neutrality);
+        result.set("rebel", "rebel", Friend);
+        result.set("rebel", "lord", Enemy);
+        result.set("rebel", "loyalist", Enemy);
+        result.set("rebel", "renegade", Neutrality);
 
-        map.set("renegade", "lord", Friend);
-        map.set("renegade", "loyalist", Neutrality);
-        map.set("renegade", "rebel", Neutrality);
-        map.set("renegade", "renegade", Neutrality);
+        result.set("renegade", "lord", Friend);
+        result.set("renegade", "loyalist", Neutrality);
+        result.set("renegade", "rebel", Neutrality);
+        result.set("renegade", "renegade", Neutrality);
 
-        map_good = map;
-        map_good.set("renegade", "loyalist", Enemy, false);
-        map_good.set("renegade", "lord", Neutrality, true);
-        map_good.set("renegade", "rebel", Friend, false);
+        return result;
+    }();
+    const QString roleA = a->getRole();
+    const QString roleB = b->getRole();
+    // Only entries involving a renegade differ in the other two tables.
+    if (roleA != QLatin1String("renegade") && roleB != QLatin1String("renegade"))
+        return map.get(roleA, roleB);
+    static const auto map_good = [] {
+        RoleMapping result = map;
+        result.set("renegade", "loyalist", Enemy, false);
+        result.set("renegade", "lord", Neutrality, true);
+        result.set("renegade", "rebel", Friend, false);
+        return result;
+    }();
+    static const auto map_bad = [] {
+        RoleMapping result = map;
+        result.set("renegade", "loyalist", Neutrality, true);
+        result.set("renegade", "rebel", Enemy, true);
+        return result;
+    }();
 
-        map_bad = map;
-        map_bad.set("renegade", "loyalist", Neutrality, true);
-        map_bad.set("renegade", "rebel", Enemy, true);
-    }
-
-    /*if (a->aliveCount() == 2)
-        return Enemy;*/
-
-    int good = 0;
-
-    foreach (ServerPlayer *p, a->getRoom()->getAlivePlayers()) {
-        switch (p->getRoleEnum()) {
-        case Player::Lord:
-        case Player::Loyalist: good++; break;
-        case Player::Renegade: break;
-        case Player::Rebel: good--; break;
+    // This is the original native balance, never exported to the isolated
+    // policy. Keep no pair answers. Role changes and replacement of the
+    // exact living roster invalidate the aggregate, including during setup.
+    static thread_local QList<ServerPlayer *> roster;
+    static thread_local quint64 generation = 0;
+    static thread_local int good = 0;
+    const auto seats = a->getRoom()->getAlivePlayers();
+    const auto current = Player::controlStateGeneration();
+    if (generation != current || roster.size() != seats.size() || !roster.isSharedWith(seats)) {
+        int balance = 0;
+        for (ServerPlayer *p : seats) {
+            switch (p->getRoleEnum()) {
+            case Player::Lord:
+            case Player::Loyalist: ++balance; break;
+            case Player::Rebel: --balance; break;
+            default: break;
+            }
         }
+        roster = seats;
+        generation = current;
+        good = balance;
     }
-    QString roleA = a->getRole();
-    QString roleB = b->getRole();
-
     if (good>0) return map_good.get(roleA, roleB);
     else if (good<0) return map_bad.get(roleA, roleB);
     return map.get(roleA, roleB);
