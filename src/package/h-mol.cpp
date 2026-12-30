@@ -777,11 +777,15 @@ public:
     }
     int getPriority(TriggerEvent) const override { return 3; }
     bool usesEventPriority() const override { return true; }
-    bool recordEvent(TriggerEvent event, Room *room, ServerPlayer *, QVariant &data) const override
+    bool recordEvent(TriggerEvent event, Room *room, ServerPlayer *player, QVariant &data) const override
     {
         if (event != EventPhaseChanging && event != CardsMoveBatch) return true;
+        // Receipts can outlive the skill or its holder. Skip only a proven
+        // absence across all seats, then read every live receipt as before.
+        const QString receiptKey = QStringLiteral("HHongyuanApplied");
+        if (player && player->parent() == room && !player->hasTagInRoom(receiptKey)) return true;
         for (ServerPlayer *holder : room->getAllPlayers(true)) {
-            const QVariantList previous = holder->getTag("HHongyuanApplied").toList();
+            const QVariantList previous = holder->getTag(receiptKey).toList();
             if (previous.isEmpty()) continue;
             QVariantList remaining;
             QStringList ids = holder->property("view_as_transferable").toString().split("+", Qt::SkipEmptyParts);
@@ -795,12 +799,12 @@ public:
                         if (move.card_ids.at(i) == id && move.from_places.value(i) == Player::PlaceHand) leftHand = true;
                 }
                 if ((event == EventPhaseChanging && room->historyEvent(entry.toMap().value("phase").toLongLong()).value("status").toString() != "active")
-                    || leftHand || !holder->handCards().contains(id))
+                    || leftHand || !holder->hasHandCardId(id))
                     ids.removeAll(QString::number(id));
                 else remaining << entry;
             }
             if (previous != remaining) {
-                holder->setTag("HHongyuanApplied", remaining);
+                holder->setTag(receiptKey, remaining);
                 room->setPlayerProperty(holder, "view_as_transferable", ids.join("+"));
             }
         }
@@ -871,7 +875,7 @@ public:
                 return TriggerList{{player, {objectName()}}};
 
         } else if (triggerEvent == CardsMoveBatch) {
-            const qint64 event = room->historyParent(room->currentHistoryEventId(), "move_cards", true).value("id").toLongLong();
+            const qint64 event = room->resolutionHistory().currentEventIdOfKind(QStringLiteral("move_cards"));
             if (event <= 0) return {};
             QVariantMap query{{"event_id", event}, {"from", player->objectName()}};
             QSet<int> red;

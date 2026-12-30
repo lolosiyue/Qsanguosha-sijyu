@@ -99,6 +99,7 @@ class Lirang : public TriggerSkillV2 {
 public:
     Lirang() : TriggerSkillV2("lirang") {
         events << CardsMoveOneTime;
+        m_recordAtOwnerSeat = true;
         frequency = Frequent;
     }
 
@@ -683,32 +684,7 @@ public:
     }
     bool recordEvent(TriggerEvent, Room *room, ServerPlayer *, QVariant &) const override
     {
-        // Lord skills are real children of each Weidi copy. Their own V2 admission,
-        // payment, quota and target effects therefore run with a valid activation ref.
-        for (ServerPlayer *holder : room->getAllPlayers(true)) {
-            QStringList names;
-            QList<SkillInstanceRef> parents;
-            if (holder->isAlive() && holder->hasSkill(objectName())) {
-                for (int id : holder->getValidSkillInstanceIds(objectName()))
-                    parents << SkillInstanceRef(holder->objectName(), SkillInstanceKey(objectName(), id));
-                for (ServerPlayer *lord : room->getOtherPlayers(holder)) {
-                    if (!lord->isLord()) continue;
-                    for (const Skill *skill : lord->getVisibleSkillList())
-                        if (skill->isLordSkill() && holder->hasLordSkill(skill->objectName())) names << skill->objectName();
-                }
-                names.removeDuplicates();
-            }
-            for (const SkillInstance &entry : holder->getSkillInstances()) {
-                if (entry.source == SourceAttached && entry.parentRef.key.skillName == objectName()
-                    && (!parents.contains(entry.parentRef) || !names.contains(entry.skillName)))
-                    room->detachAttachedSkill(SkillInstanceRef(holder->objectName(), entry.key()));
-            }
-            for (const SkillInstanceRef &parent : parents)
-                for (const QString &name : names)
-                    if (holder->hasSkill(objectName()) && holder->hasLordSkill(name)
-                        && !holder->isSkillInvalid(parent.key.skillName, parent.key.instanceID))
-                        room->attachSkillToPlayer(holder, name, parent);
-        }
+        room->syncSharedLordSkills(this);
         return true;
     }
     TriggerList triggerable(TriggerEvent, Room *, ServerPlayer *, QVariant &) const override { return {}; }
@@ -798,6 +774,9 @@ public:
         if (event == EventPhaseStart) return false;
         if (event != BeforeCardsMove) return true;
         const CardsMoveOneTimeStruct move = data.value<CardsMoveOneTimeStruct>();
+        // No receipt can match outside the discard pile. Other move handlers
+        // may redirect a move, so check its current destination on every call.
+        if (move.to_place != Player::DiscardPile || move.card_ids.isEmpty()) return true;
         for (ServerPlayer *holder : room->getAlivePlayers()) {
             const QVariantMap receipts = holder->property("yanyu_receipts").toMap();
             for (auto it = receipts.cbegin(); it != receipts.cend(); ++it) {
@@ -4498,7 +4477,7 @@ public:
 		TriggerList result;
 		if (triggerEvent != EventPhaseStart || !player || player->getPhase() != Player::Play) return result;
 		foreach(ServerPlayer*sunluyu, room->getOtherPlayers(player)){
-			if (!player->inMyAttackRange(sunluyu) && sunluyu->isAlive() && sunluyu->hasSkill(objectName()))
+			if (sunluyu->isAlive() && sunluyu->hasSkill(objectName()) && !player->inMyAttackRange(sunluyu))
 				result[sunluyu] << objectName();
 		}
 		return result;
@@ -5557,9 +5536,16 @@ public:
     {
         // Any actual card use opens a new failure window for every concrete copy.
         for (ServerPlayer *player : room->getPlayers()) {
-            for (int id : player->getSkillInstanceIds(objectName()))
-                player->setSkillInstanceStateValue(objectName(), id, "failed", false);
-            room->setPlayerFlag(player, "-Global_AocaiFailed");
+            if (player->hasSkill(objectName(), true)) {
+                for (int id : player->getSkillInstanceIds(objectName())) {
+                    const auto value = player->getSkillInstanceStateValue(objectName(), id, "failed");
+                    if (value.userType() == QMetaType::Bool && !value.toBool()
+                        && player->getSkillInstanceStateVisibility(objectName(), id, "failed") == SkillStatePrivate) continue;
+                    player->setSkillInstanceStateValue(objectName(), id, "failed", false);
+                }
+            }
+            if (player->hasFlag(QStringLiteral("Global_AocaiFailed")))
+                room->setPlayerFlag(player, "-Global_AocaiFailed");
         }
         return true;
     }
@@ -6602,7 +6588,7 @@ class XcxXiaojieInvalidity : public InvaliditySkill
 public:
     XcxXiaojieInvalidity() : InvaliditySkill("#xcx_xiaojie-invalidity") {}
     bool isSkillValid(const Player *p, const Skill *skill) const override
-    { return skill->objectName() != "xcx_xiaojie" || p->getMark("xcx_xiaojie_invalid-Clear") == 0; }
+    { return skill->objectName() != QStringLiteral("xcx_xiaojie") || p->getMark(QStringLiteral("xcx_xiaojie_invalid-Clear")) == 0; }
 };
 
 class XcxJiaohao : public ViewAsSkillV2
@@ -8059,7 +8045,11 @@ public:
 
 class XcxHengyi : public TriggerSkillV2 {
 public:
-    XcxHengyi() : TriggerSkillV2("xcx_hengyi") { events << BeforeCardsMove << CardsMoveOneTime; }
+    XcxHengyi() : TriggerSkillV2("xcx_hengyi") {
+        events << BeforeCardsMove << CardsMoveOneTime;
+        m_eventRecordRequiresOwner = true;
+        m_ownerRecordTiming = BeforeCardsMove;
+    }
     LimitScope getLimitScope() const override { return Limit_Turn; }
     bool prepareSource(Room *room, SkillContext &ctx) const override
     { return TriggerSkillV2::prepareSource(room, ctx) && isUsable(ctx); }
@@ -8089,11 +8079,21 @@ public:
         if (!p || !p->hasSkill(objectName())) return true;
         const CardsMoveOneTimeStruct move = data.value<CardsMoveOneTimeStruct>();
         if (move.from != p || (move.to == p && move.to_place == Player::PlaceHand)) return true;
-        int maximum = 0; for (const Card *card : p->getHandcards()) maximum = qMax(maximum, card->getNumber());
         QVariantMap highest = p->getTag("xcx_hengyi_departures").toMap();
-        for (int i = 0; i < move.card_ids.size(); ++i)
-            if (i < move.from_places.size() && move.from_places.at(i) == Player::PlaceHand) highest[QString::number(move.card_ids.at(i))] = Sanguosha->getCard(move.card_ids.at(i))->getNumber() == maximum;
-        p->setTag("xcx_hengyi_departures", highest); return true;
+        const auto count = qMin(move.card_ids.size(), move.from_places.size());
+        const auto first = move.from_places.indexOf(Player::PlaceHand);
+        if (first >= 0 && first < count) {
+            int maximum = 0;
+            for (const Card *card : p->getHandcards()) maximum = qMax(maximum, card->getNumber());
+            for (auto i = first; i < count; ++i) {
+                if (move.from_places.at(i) != Player::PlaceHand) continue;
+                const int id = move.card_ids.at(i);
+                highest[QString::number(id)] = Sanguosha->getCard(id)->getNumber() == maximum;
+            }
+        }
+        // The original first write normalizes even an empty receipt map.
+        p->setTag("xcx_hengyi_departures", highest);
+        return true;
     }
     bool cost(TriggerEvent, Room *room, ServerPlayer *, SkillContext &ctx) const override {
         if (!isUsable(ctx) || !room->askForSkillInvoke(ctx.owner, objectName(), *ctx.original_data)) return false;
@@ -8275,7 +8275,13 @@ public:
 
 class XcxEnshe : public TriggerSkillV2 {
 public:
-    XcxEnshe() : TriggerSkillV2("xcx_enshe") { events << DamageCaused << CardsMoveOneTime; global = true; frequency = Compulsory; }
+    XcxEnshe() : TriggerSkillV2("xcx_enshe") {
+        events << DamageCaused << CardsMoveOneTime;
+        global = true;
+        frequency = Compulsory;
+        m_eventRecordRequiresOwner = true;
+        m_ownerRecordTiming = CardsMoveOneTime;
+    }
     bool recordEvent(TriggerEvent event, Room *, ServerPlayer *p, QVariant &data) const override {
         if (event != CardsMoveOneTime) return false;
         if (!p || !p->hasSkill(objectName())) return true;

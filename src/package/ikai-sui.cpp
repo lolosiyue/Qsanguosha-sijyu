@@ -697,6 +697,7 @@ public:
     IkLinglong() : TriggerSkillV2("iklinglong")
     {
         events << GameStart << EventAcquireSkill << CardsMoveOneTime;
+        m_recordAtOwnerSeat = true;
         frequency = Compulsory;
         markOwnerOnly(this);
     }
@@ -2708,6 +2709,7 @@ public:
     IkHonglian() : TriggerSkillV2("ikhonglian")
     {
         events << GameStart << EventAcquireSkill << CardsMoveOneTime;
+        m_recordAtOwnerSeat = true;
         frequency = Compulsory;
     }
 
@@ -3135,32 +3137,7 @@ public:
 
     bool recordEvent(TriggerEvent, Room *room, ServerPlayer *, QVariant &) const override
     {
-        foreach (ServerPlayer *holder, room->getAllPlayers(true)) {
-            QStringList names;
-            QList<SkillInstanceRef> parents;
-            if (holder->isAlive() && holder->hasSkill(objectName())) {
-                foreach (int id, holder->getValidSkillInstanceIds(objectName()))
-                    parents << SkillInstanceRef(holder->objectName(), SkillInstanceKey(objectName(), id));
-                foreach (ServerPlayer *lord, room->getOtherPlayers(holder)) {
-                    if (!lord->isLord())
-                        continue;
-                    foreach (const Skill *skill, lord->getVisibleSkillList())
-                        if (skill->isLordSkill() && holder->hasLordSkill(skill->objectName()))
-                            names << skill->objectName();
-                }
-                names.removeDuplicates();
-            }
-            foreach (const SkillInstance &entry, holder->getSkillInstances()) {
-                if (entry.source == SourceAttached && entry.parentRef.key.skillName == objectName()
-                    && (!parents.contains(entry.parentRef) || !names.contains(entry.skillName)))
-                    room->detachAttachedSkill(SkillInstanceRef(holder->objectName(), entry.key()));
-            }
-            foreach (const SkillInstanceRef &parent, parents)
-                foreach (const QString &name, names)
-                    if (holder->hasSkill(objectName()) && holder->hasLordSkill(name)
-                        && !holder->isSkillInvalid(parent.key.skillName, parent.key.instanceID))
-                        room->attachSkillToPlayer(holder, name, parent);
-        }
+        room->syncSharedLordSkills(this);
         return true;
     }
 
@@ -3281,7 +3258,11 @@ public:
 class IkLihui : public TriggerSkillV2
 {
 public:
-    IkLihui() : TriggerSkillV2("iklihui") { events << CardsMoveOneTime << EventPhaseStart; }
+    IkLihui() : TriggerSkillV2("iklihui")
+    {
+        events << CardsMoveOneTime << EventPhaseStart;
+        m_recordAtOwnerSeat = true;
+    }
 
     // Discards resolve at the retired skill's priority 3.
     bool usesEventPriority() const override { return true; }

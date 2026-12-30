@@ -10,6 +10,7 @@
 //#include "wrapped-card.h"
 #include "room.h"
 #include "skill-instance-utils.h"
+#include "skill-receipt.h"
 #include "roomthread.h"
 #include "yjcm2013.h"
 #include <QScopeGuard>
@@ -634,20 +635,24 @@ public:
 static void writeCaishiRestrictions(Room *room, const QString &skill, qint64 turn)
 {
     if (!room) return;
-    static bool projecting = false;
+    static thread_local bool projecting = false;
     if (projecting) return;
     projecting = true;
     const auto stop = qScopeGuard([&] { projecting = false; });
     const QVariantList receipts = room->getTag(skill + "Restrictions").toList();
+    static thread_local QHash<QString, SkillReceipt::TurnProjectionStamp> last;
+    const SkillReceipt::TurnProjectionStamp stamp(room, turn, receipts);
+    if (stamp == last.value(skill)) return;
+    const QByteArray property = (skill + "_restrictions").toLatin1();
     for (ServerPlayer *recipient : room->getAllPlayers(true)) {
         QStringList restrictions;
         for (const QVariant &entry : receipts) {
             const QVariantMap receipt = entry.toMap(); const QString choice = receipt.value("choice").toString();
             if (receipt.value("turn").toLongLong() == turn && receipt.value("recipient").toString() == recipient->objectName() && !choice.isEmpty() && !restrictions.contains(choice)) restrictions << choice;
         }
-        const QByteArray property = (skill + "_restrictions").toLatin1();
         if (recipient->property(property.constData()).toStringList() != restrictions) room->setPlayerProperty(recipient, property.constData(), restrictions);
     }
+    last.insert(skill, stamp);
 }
 
 class Caishi : public TriggerSkillV2
@@ -1181,16 +1186,7 @@ public:
     Wengua() : TriggerSkillV2("wengua") { events << GameStart << EventPhaseStart << EventAcquireSkill << EventLoseSkill << Death; global = true; view_as_skill = new WenguaVS; }
     bool recordEvent(TriggerEvent, Room *room, ServerPlayer *, QVariant &) const override
     {
-        QList<SkillInstanceRef> parents;
-        for (ServerPlayer *owner : room->getAlivePlayers()) for (int id : owner->getSkillInstanceIds(objectName())) parents << SkillInstanceRef(owner->objectName(), SkillInstanceKey(objectName(), id));
-        for (ServerPlayer *donor : room->getAllPlayers(true)) {
-            for (const SkillInstance &instance : donor->getSkillInstances()) {
-                if (instance.skillName != "wenguagive" || instance.source != SourceAttached || instance.parentRef.key.skillName != objectName()) continue;
-                if (donor->isDead() || !parents.contains(instance.parentRef) || instance.parentRef.ownerObjectName == donor->objectName()) room->detachAttachedSkill(SkillInstanceRef(donor->objectName(), instance.key()));
-            }
-            if (donor->isDead()) continue;
-            for (const SkillInstanceRef &parent : parents) if (parent.ownerObjectName != donor->objectName()) room->attachSkillToPlayer(donor, "wenguagive", parent);
-        }
+        room->syncAttachedChildren(objectName(), QStringLiteral("wenguagive"), false);
         return true;
     }
     TriggerList triggerable(TriggerEvent, Room *, ServerPlayer *, QVariant &) const override { return {}; }

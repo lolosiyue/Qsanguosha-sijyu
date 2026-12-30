@@ -4404,7 +4404,11 @@ public:
     bool recordEvent(TriggerEvent event, Room *room, ServerPlayer *player, QVariant &data) const override
     {
         if (!player) return false;
-        QVariantMap due = player->getTag("MobileRenGuyingDue").toMap();
+        const QVariant previous = player->getTag("MobileRenGuyingDue");
+        // A move only normalizes this tag. The first write of an empty
+        // map is observable, but ServerPlayer already ignores equal maps.
+        if (event == CardsMoveOneTime && previous.userType() == QMetaType::QVariantMap) return false;
+        QVariantMap due = previous.toMap();
         const qint64 phase = room->historyScopes().value("phase_id").toLongLong();
         if (event == EventPhaseStart && player->getPhase() == Player::Start && phase > 0) {
             due[QString::number(phase)] = player->getTag("MobileRenGuyingReceipts").toList();
@@ -5274,6 +5278,7 @@ public:
     MobileYongZaoli() : TriggerSkillV2("mobileyongzaoli")
     {
         events << CardUsed << CardResponded << EventPhaseStart << CardsMoveOneTime << EventPhaseChanging << EventAcquireSkill;
+        m_recordAtOwnerSeat = true;
         frequency = Compulsory;
     }
     void record(TriggerEvent event, Room *room, ServerPlayer *player, SkillContext &ctx) const override
@@ -5870,7 +5875,7 @@ public:
 
 	bool isSkillValid(const Player *player, const Skill *skill) const
 	{
-		return player->getMark("&tingwei+1-SelfClear")<1||skill->getFrequency(player)==Compulsory;
+		return player->getMark(QStringLiteral("&tingwei+1-SelfClear"))<1||skill->getFrequency(player)==Compulsory;
 	}
 };
 

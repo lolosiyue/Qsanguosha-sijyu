@@ -1,4 +1,5 @@
 #include "mobilemougong.h"
+#include "skill-owner-index.h"
 //#include "settings.h"
 //#include "skill.h"
 //#include "standard.h"
@@ -1896,8 +1897,10 @@ public:
     QString limitPattern(const Player *target, const Card *card) const override
     {
         // Public projection of accepted, card-scoped restrictions; virtual cards remain allowed.
-        if (!target || !card || card->isVirtualCard() || !target->handCards().contains(card->getEffectiveId())) return QString();
-        for (const QString &suit : target->property("mobilemougongqi_suits").toStringList())
+        if (!target || !card || card->isVirtualCard()) return QString();
+        const auto suits = target->property("mobilemougongqi_suits").toStringList();
+        if (suits.isEmpty() || !target->hasHandCardId(card->getEffectiveId())) return QString();
+        for (const QString &suit : suits)
             if (suit != card->getSuitString()) return card->toString();
         return QString();
     }
@@ -2185,11 +2188,11 @@ public:
 
 	QString limitPattern(const Player *target, const Card *card) const
 	{
-		if(target->getMark("&mobilemoufangzhu+2-SelfClear")>0&&card->getTypeId()!=1&&target->handCards().contains(card->getId()))
+		if(target->getMark("&mobilemoufangzhu+2-SelfClear")>0&&card->getTypeId()!=1&&target->hasHandCardId(card->getId()))
 			return card->toString();
-		if(target->getMark("&mobilemoufangzhu+6-SelfClear")>0&&card->getTypeId()!=2&&target->handCards().contains(card->getId()))
+		if(target->getMark("&mobilemoufangzhu+6-SelfClear")>0&&card->getTypeId()!=2&&target->hasHandCardId(card->getId()))
 			return card->toString();
-		if(target->getMark("&mobilemoufangzhu+8-SelfClear")>0&&card->getTypeId()!=3&&target->handCards().contains(card->getId()))
+		if(target->getMark("&mobilemoufangzhu+8-SelfClear")>0&&card->getTypeId()!=3&&target->hasHandCardId(card->getId()))
 			return card->toString();
 		QString record = target->property("MobileMouLiegongTargetRecords").toString();
 		if (record.isEmpty()) return "";
@@ -2711,11 +2714,11 @@ public:
 
 	QString limitPattern(const Player *target) const
 	{
-		foreach (const Player *p, target->getAliveSiblings()){
-			if(p->hasFlag("CurrentPlayer")&&p->hasSkill("mobilemoujinjiu"))
-				return "Analeptic";
-		}
-		return "";
+        const QString skill = QStringLiteral("mobilemoujinjiu");
+        const bool locked = SkillOwnerIndex::visitLivingHolders(target, skill, false, [&](const Player *p) {
+            return p->hasFlag("CurrentPlayer") && p->hasSkill(skill);
+        });
+        return locked ? QStringLiteral("Analeptic") : QStringLiteral("");
 	}
 };
 
@@ -3340,7 +3343,11 @@ public:
 class MobileMouZhijiPro : public ProhibitSkillV2
 {
 public:
-    MobileMouZhijiPro() : ProhibitSkillV2("#MobileMouZhijiPro") { setHolderSelector(CorrectSkill_System); }
+    MobileMouZhijiPro() : ProhibitSkillV2("#MobileMouZhijiPro")
+    {
+        setHolderSelector(CorrectSkill_System);
+        setGate({QStringLiteral("mark_prefix:&mou_beifa+#")});
+    }
     bool isProhibited(const ProhibitSkillContext &context) const override
     {
         const Player *from = context.from, *to = context.to;

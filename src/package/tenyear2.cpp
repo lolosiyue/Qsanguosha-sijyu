@@ -1,4 +1,5 @@
 #include "tenyear.h"
+#include "skill-owner-index.h"
 #include <algorithm>
 #include "skill-declaration.h"
 #include "skill-instance-utils.h"
@@ -13,12 +14,14 @@
 #include "maneuvering.h"
 #include "wrapped-card.h"
 #include "room.h"
+#include "room-roster.h"
 #include "roomthread.h"
 #include "game-rng.h"
 #include "ol.h"
 #include "wind.h"
 #include "mobile.h"
 #include <QMutexLocker>
+#include <QScopeGuard>
 #include "skill-dialog-info.h"
 #include <QRandomGenerator>
 
@@ -14688,11 +14691,11 @@ public:
 
 	QString limitPattern(const Player*target,const Card*c)const
 	{
-		foreach(const Player*p,target->getAliveSiblings(true)){
-			if(p->handCards().contains(c->getId())&&p->hasSkill("thtunchu"))
-				return c->toString();
-		}
-		return "";
+        const QString skill = QStringLiteral("thtunchu");
+        const bool locked = SkillOwnerIndex::visitLivingHolders(target, skill, true, [&](const Player *p) {
+            return p->hasHandCardId(c->getId()) && p->hasSkill(skill);
+        });
+        return locked ? c->toString() : QStringLiteral("");
 	}
 };
 
@@ -16367,7 +16370,7 @@ public:
 
 	bool isSkillValid(const Player*player,const Skill*skill)const
 	{
-		return player->getMark("xiongrao_debuff")<1 || skill->getFrequency(player)== Skill::Compulsory
+		return player->getMark(QStringLiteral("xiongrao_debuff"))<1 || skill->getFrequency(player)== Skill::Compulsory
 			|| skill->getFrequency(player)== Skill::Wake || skill->isLimitedSkill();
 	}
 };
@@ -16587,6 +16590,12 @@ public:
 		} else if(event==CardsMoveOneTime){
 			CardsMoveOneTimeStruct move = data.value<CardsMoveOneTimeStruct>();
 			if(!move.from&& move.from_places.contains(Player::DrawPile)){
+                // Avoid a transient empty tag and two board invalidations per seat.
+                // Scenarios observe onTagSet, and even dead seats can need cleanup.
+                if (!room->getScenario() && !room->getAllTags().contains(QStringLiteral("spqianxin_xin"))
+                    && !RoomRoster::firstMarked(room->getAllPlayers(true), QStringLiteral("spqianxin_disabled"),
+                                                RoomRoster::MarkTest::Nonzero))
+                    return false;
 				QVariantList list = room->getTag("spqianxin_xin").toList();
 				QList<int> ids = ListV2I(list);
 				foreach(int id,move.card_ids){
@@ -21340,7 +21349,7 @@ public:
 	static int firstSuits(Room *room, const CardsMoveOneTimeStruct &move)
 	{
 		const QVariant turn = room->historyScopes().value("turn_id");
-		const qint64 current = room->historyParent(room->currentHistoryEventId(), "move_cards", true).value("id").toLongLong();
+		const qint64 current = room->resolutionHistory().currentEventIdOfKind(QStringLiteral("move_cards"));
 		if (!turn.toULongLong() || current <= 0 || move.to_place != Player::DiscardPile) return -1;
 		QVariantMap filter{{"turn_id", turn}, {"limit", 64}};
 		QSet<int> seen;
@@ -30439,6 +30448,9 @@ public:
 
 	bool trigger(TriggerEvent event,Room*room,ServerPlayer*player,QVariant&data)const
 	{
+		if (event == CardsMoveOneTime && data.userType() == qMetaTypeId<CardsMoveOneTimeStruct>()
+			&& static_cast<const CardsMoveOneTimeStruct *>(data.constData())->from != player)
+			return false;
 		QVariantList tricks = player->getTag("JijiaoRecord").toList();
 		QVariantList _tricks = room->getTag("JijiaoRecord").toList();
 
@@ -30526,7 +30538,7 @@ public:
 	{
 		const bool entering = move.to == player && (move.to_place == Player::PlaceEquip || move.to_place == Player::PlaceDelayedTrick);
 		if (!entering && (move.from != player || (!move.from_places.contains(Player::PlaceEquip) && !move.from_places.contains(Player::PlaceDelayedTrick)))) return 0;
-		const qint64 eventId = room->historyParent(room->currentHistoryEventId(), "move_cards", true).value("id").toLongLong();
+		const qint64 eventId = room->resolutionHistory().currentEventIdOfKind(QStringLiteral("move_cards"));
 		if (eventId <= 0) return -1;
 		QVariantMap filter;
 		filter.insert("event_id", eventId);
@@ -32707,16 +32719,6 @@ static QString huashangZhizheName(int area)
 	return QString();
 }
 
-// filterCards(refilter) resets the card, then takes it over; equips still holds the old getRealCard() scheduled for deleteLater().
-static void huashangSyncEquipPointer(ServerPlayer *player, int cardId)
-{
-	const Card *c = Sanguosha->getCard(cardId);
-	if(!player||!c) return;
-	player->removeEquip(c);
-	if(c->isKindOf("EquipCard"))
-		player->setEquip(c);
-}
-
 static bool huashangPutAsEquip(Room *room, ServerPlayer *player, int cardId, int area)
 {
 	const QString name = huashangZhizheName(area);
@@ -32738,15 +32740,28 @@ static bool huashangPutAsEquip(Room *room, ServerPlayer *player, int cardId, int
 		cloned->deleteLater();
 		return false;
 	}
-	// Refilter during the move resets the card unless #zhizhe and this tag
-	// are already in place. Setting them afterwards leaves a non-equip in
-	// the equip area, and addCard's onInstall crashes.
+	// Register the face before the move can refilter the card or transfer it
+	// again. The filter follows this physical ID across equipment areas.
+	const QString id = QString::number(cardId);
+	const QString faceKey = "ZhizheFilter_" + id;
+	const QString equipKey = "huashangEquip_" + id;
+	const QVariant previousFace = room->getTag(faceKey);
 	QStringList filter;
 	filter << name << raw->getSuitString() << QString::number(raw->getNumber());
-	room->setTag("ZhizheFilter_" + QString::number(cardId), filter.join("+"));
-	foreach(ServerPlayer *p, room->getAlivePlayers())
-		room->acquireSkill(p, "#zhizhe");
-
+	room->setTag(faceKey, filter.join("+"));
+	room->setTag(equipKey, true);
+	// BeforeCardsMove can redirect, cancel, or interrupt the move. An
+	// equipment-to-equipment transfer, including a nested one, keeps the face.
+	const auto rollback = qScopeGuard([&] {
+		if(room->getCardPlace(cardId)==Player::PlaceEquip || !room->getTag(equipKey).toBool()) return;
+		room->removeTag(equipKey);
+		if(previousFace.isValid()) room->setTag(faceKey, previousFace);
+		else room->removeTag(faceKey);
+		const Card *current = Sanguosha->getCard(cardId);
+		if(current && current->getRealCard()==cloned)
+			room->broadcastResetCard(room->getPlayers(), cardId);
+	});
+	cloned->setSkillName("zhizhe");
 	wrapped->takeOver(cloned);
 	room->notifyUpdateCard(player, cardId, wrapped);
 
@@ -32760,12 +32775,7 @@ static bool huashangPutAsEquip(Room *room, ServerPlayer *player, int cardId, int
 	moves << CardsMoveStruct(cardId, player, Player::PlaceEquip,
 		CardMoveReason(CardMoveReason::S_REASON_USE, player->objectName(), "huashang", ""));
 	room->moveCardsAtomic(moves, true);
-	huashangSyncEquipPointer(player, cardId);
-
-	QStringList ids = room->getTag("huashangEquip").toStringList();
-	ids << QString::number(cardId);
-	room->setTag("huashangEquip", ids);
-	return true;
+	return room->getCardPlace(cardId)==Player::PlaceEquip;
 }
 
 static int huashangEquipSuitCount(const ServerPlayer *player)
@@ -32842,18 +32852,6 @@ public:
 			}
 		}else{
 			CardsMoveOneTimeStruct move = data.value<CardsMoveOneTimeStruct>();
-			if(move.from==player){
-				if(move.from_places.contains(Player::PlaceEquip)&&move.to_place!=Player::PlaceEquip){
-					QStringList info = room->getTag("huashangEquip").toStringList();
-					foreach(int id,move.card_ids){
-						if(info.contains(QString::number(id))){
-							info.removeOne(QString::number(id));
-							room->setTag("huashangEquip",info);
-							room->removeTag("ZhizheFilter_"+QString::number(id));
-						}
-					}
-				}
-			}
 			if((move.from==player&&move.from_places.contains(Player::PlaceHand))
 				||(move.to==player&&move.to_place==Player::PlaceEquip)){
 				if(player->hasFlag("huashangFilling")) return false;

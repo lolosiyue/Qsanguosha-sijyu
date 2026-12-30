@@ -12,6 +12,7 @@
 #include "json.h"
 #include "settings.h"
 #include "skill-instance-utils.h"
+#include "skill-owner-index.h"
 #include "card-lifetime-manager.h"
 #include <QScopeGuard>
 
@@ -91,28 +92,59 @@ void MapoTofu::onEffect(CardEffectStruct &effect) const
 // Applied receipts share the native pair projection; preserve a pre-existing external pair.
 static void rememberInovationAkarin(Room *room, ServerPlayer *hidden, ServerPlayer *observer)
 {
-    QVariantMap baseline = room->getTag("InovationAkarinBaseline").toMap();
-    const QString key = hidden->objectName() + ":" + observer->objectName();
-    if (!baseline.contains(key)) baseline.insert(key, room->isAkarin(hidden, observer));
-    room->setTag("InovationAkarinBaseline", baseline);
+    const auto tag = QStringLiteral("InovationAkarinBaseline");
+    auto baseline = room->getTag(tag).toMap();
+    const QString key = hidden->objectName() + QLatin1Char(':') + observer->objectName();
+    const auto old = baseline.constFind(key);
+    if (old != baseline.cend() && old->userType() != QMetaType::Bool) {
+        room->setTag(tag, baseline);
+        return;
+    }
+    const bool wasHidden = old != baseline.cend() ? old->toBool() : room->isAkarin(hidden, observer);
+    room->setTagFlag(tag, std::move(baseline), key, wasHidden);
 }
 
-static void releaseInovationAkarin(Room *room, ServerPlayer *hidden, ServerPlayer *observer)
+// A release walk uses the original receipt order. Only membership is
+// indexed, and a nested tag write invalidates the index immediately.
+struct AkarinSources {
+    QVariantList huanxing, jianshi;
+    QHash<QString, QSet<QString>> viewers;
+
+    bool retains(Room *room, const QString &hidden, const QString &observer)
+    {
+        const auto pairs = room->getTag(QStringLiteral("HuanxingEffects")).toList();
+        const auto keys = room->getTag(QStringLiteral("JianshiEffects")).toList();
+        if (pairs.isEmpty() && keys.isEmpty()) return false;
+        if (pairs.size() != huanxing.size() || !pairs.isSharedWith(huanxing)
+            || keys.size() != jianshi.size() || !keys.isSharedWith(jianshi)) {
+            huanxing = pairs;
+            jianshi = keys;
+            viewers.clear();
+            for (const auto &value : pairs) {
+                const auto receipt = value.toMap();
+                viewers[receipt.value(QStringLiteral("owner")).toString()].insert(receipt.value(QStringLiteral("target")).toString());
+            }
+            for (const auto &value : keys) {
+                const auto receipt = value.toMap();
+                auto &names = viewers[receipt.value(QStringLiteral("target")).toString()];
+                for (const auto &name : receipt.value(QStringLiteral("observers")).toStringList()) names.insert(name);
+            }
+        }
+        const auto it = viewers.constFind(hidden);
+        return it != viewers.cend() && it->contains(observer);
+    }
+};
+
+static void releaseInovationAkarin(Room *room, ServerPlayer *hidden, ServerPlayer *observer, AkarinSources &sources)
 {
     if (!hidden || !observer) return;
-    if (!hidden->getTag("ToumingEffects").toList().isEmpty()) return;
-    for (const QVariant &value : room->getTag("HuanxingEffects").toList()) {
-        const QVariantMap receipt = value.toMap();
-        if (receipt.value("owner").toString() == hidden->objectName() && receipt.value("target").toString() == observer->objectName()) return;
-    }
-    for (const QVariant &value : room->getTag("JianshiEffects").toList()) {
-        const QVariantMap receipt = value.toMap();
-        if (receipt.value("target").toString() == hidden->objectName() && receipt.value("observers").toStringList().contains(observer->objectName())) return;
-    }
-    QVariantMap baseline = room->getTag("InovationAkarinBaseline").toMap();
-    const QString key = hidden->objectName() + ":" + observer->objectName();
+    if (!hidden->getTag(QStringLiteral("ToumingEffects")).toList().isEmpty()) return;
+    if (sources.retains(room, hidden->objectName(), observer->objectName())) return;
+    const auto tag = QStringLiteral("InovationAkarinBaseline");
+    auto baseline = room->getTag(tag).toMap();
+    const QString key = hidden->objectName() + QLatin1Char(':') + observer->objectName();
     if (baseline.contains(key) && !baseline.value(key).toBool()) room->removeAkarinEffect(hidden, observer);
-    baseline.remove(key); room->setTag("InovationAkarinBaseline", baseline);
+    room->setTagFlag(tag, std::move(baseline), key, std::nullopt);
 }
 
 //akarin
@@ -128,7 +160,11 @@ public:
         for (const QVariant &value : owner->getTag("ToumingEffects").toList())
             if (!all && owner->hasSkillInstance("inovation_SE_Touming", value.toMap().value("instance").toInt())) retained << value;
         owner->setTag("ToumingEffects", retained);
-        if (retained.isEmpty()) { for (ServerPlayer *observer : room->getAllPlayers()) releaseInovationAkarin(room, owner, observer); room->setPlayerMark(owner, "touming_used", 0); }
+        if (retained.isEmpty()) {
+            AkarinSources sources;
+            for (ServerPlayer *observer : room->getAllPlayers()) releaseInovationAkarin(room, owner, observer, sources);
+            room->setPlayerMark(owner, "touming_used", 0);
+        }
     }
     bool recordEvent(TriggerEvent event, Room *room, ServerPlayer *actor, QVariant &data) const override
     {
@@ -246,11 +282,12 @@ public:
             else kept << value;
         }
         room->setTag("HuanxingEffects", kept);
+        AkarinSources sources;
         for (const QVariant &value : removed) {
             const QVariantMap receipt = value.toMap();
             ServerPlayer *owner = room->findPlayerByObjectName(receipt.value("owner").toString(), true);
             ServerPlayer *target = room->findPlayerByObjectName(receipt.value("target").toString(), true);
-            if (owner && target) releaseInovationAkarin(room, owner, target);
+            if (owner && target) releaseInovationAkarin(room, owner, target, sources);
         }
         for (ServerPlayer *target : room->getAllPlayers()) {
             int count = 0;
@@ -1904,10 +1941,14 @@ public:
         const CardsMoveOneTimeStruct move = data.value<CardsMoveOneTimeStruct>();
         if (!move.to || !move.to->isAlive() || move.to_place != Player::PlaceHand
             || !move.from_places.contains(Player::DrawPile)) return result;
-        for (ServerPlayer *owner : room->getAlivePlayers())
+        const auto seats = room->getAlivePlayers();
+        const auto owners = SkillOwnerIndex::forPlayers<SkillOwnerIndex::Roster::AliveSeats>(room, seats);
+        owners.visitOwners(seats, this, objectName(), [&](ServerPlayer *owner, const QList<int> &, bool) {
             if (owner != move.to && owner->hasSkill(objectName())
                 && owner->getHandcardNum() < move.to->getHandcardNum() - move.card_ids.length())
                 result[owner] << objectName();
+            return false;
+        });
         return result;
     }
     bool cost(TriggerEvent, Room *room, ServerPlayer *, SkillContext &ctx) const override
@@ -3528,19 +3569,30 @@ public:
             if (receipt.value("owner").toString() == ownerName && (instance == 0 || receipt.value("instance").toInt() == instance)) removed << value;
             else kept << value;
         }
-        room->setTag("JianshiEffects", kept);
+        room->setTag(QStringLiteral("JianshiEffects"), kept);
+        AkarinSources sources;
         for (const QVariant &value : removed) {
             const QVariantMap receipt = value.toMap();
             ServerPlayer *target = room->findPlayerByObjectName(receipt.value("target").toString(), true);
             if (!target) continue;
-            for (const QString &name : receipt.value("observers").toStringList()) {
-                bool retained = false;
-                for (const QVariant &remaining : kept) retained |= remaining.toMap().value("target") == receipt.value("target")
-                    && remaining.toMap().value("observers").toStringList().contains(name);
-                if (!retained) if (ServerPlayer *observer = room->findPlayerByObjectName(name, true)) releaseInovationAkarin(room, target, observer);
+            // Compare against the original kept receipts, then recheck live
+            // overlapping effects at each release in case a hook changed them.
+            const auto targetName = receipt.value(QStringLiteral("target"));
+            QSet<QString> retained;
+            for (const auto &remaining : std::as_const(kept)) {
+                const auto row = remaining.toMap();
+                if (row.value(QStringLiteral("target")) != targetName) continue;
+                for (const auto &name : row.value(QStringLiteral("observers")).toStringList()) retained.insert(name);
             }
-            int count = 0; for (const QVariant &remaining : kept) count += remaining.toMap().value("target").toString() == target->objectName();
-            room->setPlayerMark(target, "@Jianshi_akarin", count);
+            for (const QString &name : receipt.value(QStringLiteral("observers")).toStringList()) {
+                if (retained.contains(name)) continue;
+                if (auto *observer = room->findPlayerByObjectName(name, true))
+                    releaseInovationAkarin(room, target, observer, sources);
+            }
+            int count = 0;
+            for (const auto &remaining : std::as_const(kept))
+                count += remaining.toMap().value(QStringLiteral("target")).toString() == target->objectName();
+            room->setPlayerMark(target, QStringLiteral("@Jianshi_akarin"), count);
         }
     }
     bool recordEvent(TriggerEvent event, Room *room, ServerPlayer *, QVariant &data) const override
@@ -3549,12 +3601,20 @@ public:
     {
         TriggerList result;
         if (event != CardsMoveOneTime) return result;
-        const CardsMoveOneTimeStruct move = data.value<CardsMoveOneTimeStruct>();
-        if (move.to_place == Player::DrawPile) return result;
-        bool found = false;
-        for (int i = 0; i < move.card_ids.size(); ++i)
-            found |= move.from_places.value(i) == Player::DrawPile && Sanguosha->getCard(move.card_ids.at(i))->isKindOf("KeyTrick");
-        if (found) for (ServerPlayer *owner : room->getAlivePlayers()) if (owner->hasSkill(objectName())) result[owner] << objectName();
+        // Read the current move only until the first owner callback. A
+        // previous seat may have taken the key or replaced the payload.
+        const auto hasKey = [room](const CardsMoveOneTimeStruct &move) {
+            return RoomThread::hasCardLeavingPlace(*room, move, Player::DrawPile, "KeyTrick");
+        };
+        if (data.userType() == qMetaTypeId<CardsMoveOneTimeStruct>()) {
+            if (!hasKey(*static_cast<const CardsMoveOneTimeStruct *>(data.constData()))) return result;
+        } else if (!hasKey(data.value<CardsMoveOneTimeStruct>())) return result;
+        const auto seats = room->getAlivePlayers();
+        const auto owners = SkillOwnerIndex::forPlayers<SkillOwnerIndex::Roster::AliveSeats>(room, seats);
+        owners.visitOwners(seats, this, objectName(), [&](ServerPlayer *owner, const QList<int> &, bool) {
+            if (owner->hasSkill(objectName())) result[owner] << objectName();
+            return false;
+        });
         return result;
     }
     bool cost(TriggerEvent, Room *, ServerPlayer *, SkillContext &ctx) const override { return ctx.owner != nullptr; }
@@ -3563,11 +3623,14 @@ public:
         ServerPlayer *target = ctx.owner;
         if (!target || !target->isAlive() || !ctx.original_data) return false;
         const CardsMoveOneTimeStruct move = ctx.original_data->value<CardsMoveOneTimeStruct>();
-        QList<int> ids; int key = -1;
+        QList<int> ids;
+        ids.reserve(move.card_ids.size());
+        int key = -1;
         for (int i = 0; i < move.card_ids.size(); ++i) {
             const int id = move.card_ids.at(i);
-            if (room->getCardPlace(id) != move.to_place || room->getCardOwner(id) != move.to) continue;
+            if (room->getCardPlace(id) != move.to_place) continue;
             ServerPlayer *holder = room->getCardOwner(id);
+            if (holder != move.to) continue;
             if (holder && holder != target && !target->canGet(holder, id)) continue;
             ids << id;
             if (move.from_places.value(i) == Player::DrawPile && Sanguosha->getCard(id)->isKindOf("KeyTrick")) key = id;
@@ -3575,11 +3638,14 @@ public:
         if (key < 0 || ids.isEmpty()) return false;
         const Card::Suit suit = Sanguosha->getCard(key)->getSuit(); const int number = Sanguosha->getCard(key)->getNumber();
         DummyCard cards(ids); room->obtainCard(target, &cards, objectName()); room->broadcastSkillInvoke(objectName());
+        const auto others = room->getOtherPlayers(target);
         QList<ServerPlayer *> candidates;
-        for (ServerPlayer *p : room->getOtherPlayers(target)) if (p->hasJudgeArea() && !p->containsTrick("key_trick")) candidates << p;
+        candidates.reserve(others.size());
+        for (ServerPlayer *p : others)
+            if (p->hasJudgeArea() && !p->containsTrick(QStringLiteral("key_trick"))) candidates << p;
         if (candidates.isEmpty() || room->getCardOwner(key) != target || room->getCardPlace(key) != Player::PlaceHand) return false;
         ServerPlayer *recipient = room->askForPlayerChosen(target, candidates, objectName());
-        if (!recipient || !recipient->isAlive() || !target->handCards().contains(key)) return false;
+        if (!recipient || !recipient->isAlive() || !target->hasHandCardId(key)) return false;
         auto *card = new KeyTrick(suit, number); CardLifetimeLease cardLease(globalCardLifetimeManager(), globalCardLifetimeManager().observeCard(card)); card->deleteLater(); card->addSubcard(key); card->setSkillName(objectName());
         room->useCardFromSkillEffect(CardUseStruct(card, target, recipient), ctx, false);
         skillEffect(event, room, actor, ctx, recipient);
@@ -3589,9 +3655,14 @@ public:
     {
         if (!target || !target->isAlive() || !ctx.owner) return false;
         clear(room, ctx.activationRef.ownerObjectName, ctx.activationRef.key.instanceID);
+        const auto seats = room->getOtherPlayers(target);
         QStringList observers;
-        for (ServerPlayer *observer : room->getOtherPlayers(target)) if (observer != ctx.owner) {
-            observers << observer->objectName(); rememberInovationAkarin(room, target, observer); room->akarinPlayer(target, observer);
+        observers.reserve(seats.size());
+        for (ServerPlayer *observer : seats) {
+            if (observer == ctx.owner) continue;
+            observers << observer->objectName();
+            rememberInovationAkarin(room, target, observer);
+            room->akarinPlayer(target, observer);
         }
         QVariantList receipts = room->getTag("JianshiEffects").toList();
         receipts << QVariantMap{{"owner", ctx.activationRef.ownerObjectName}, {"instance", ctx.activationRef.key.instanceID},
@@ -3618,7 +3689,11 @@ public:
     {
         if (event == GameStart && actor) actor->setTag("QiyueInitialMaxHp", actor->getMaxHp());
         bool empty = event == SwappedPile;
-        if (event == BeforeCardsMove) empty = data.value<CardsMoveOneTimeStruct>().from_places.contains(Player::DrawPile) && room->getDrawPile().isEmpty();
+        if (event == BeforeCardsMove && room->getDrawPile().isEmpty()) {
+            empty = data.userType() == qMetaTypeId<CardsMoveOneTimeStruct>()
+                ? static_cast<const CardsMoveOneTimeStruct *>(data.constData())->from_places.contains(Player::DrawPile)
+                : data.value<CardsMoveOneTimeStruct>().from_places.contains(Player::DrawPile);
+        }
         if (empty) {
             QVariantList executions = room->getTag("QiyueExecutions").toList();
             for (QVariant &value : executions) { QVariantMap receipt = value.toMap(); receipt["empty"] = true; value = receipt; }
@@ -3971,7 +4046,7 @@ class LunpoInvalidity : public InvaliditySkill
 public:
     LunpoInvalidity() : InvaliditySkill("#lunpo-inv") {}
     bool isSkillValid(const Player *player, const Skill *skill) const override
-    { return player->getMark("lunpo") == 0 || skill->getFrequency() == Skill::Compulsory || skill->getFrequency() == Skill::Wake || skill->isAttachedLordSkill(); }
+    { return player->getMark(QStringLiteral("lunpo")) == 0 || skill->getFrequency() == Skill::Compulsory || skill->getFrequency() == Skill::Wake || skill->isAttachedLordSkill(); }
 };
 
 class Xinyang : public TriggerSkillV2

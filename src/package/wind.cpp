@@ -585,22 +585,7 @@ public:
     { events << GameStart << EventPhaseStart << EventAcquireSkill << EventLoseSkill << Death << GeneralShown << GeneralHidden; global = true; }
     bool recordEvent(TriggerEvent, Room *room, ServerPlayer *, QVariant &) const override
     {
-        QList<SkillInstanceRef> parents;
-        for (ServerPlayer *lord : room->getAlivePlayers())
-            if (lord->hasLordSkill(objectName(), true))
-                for (int id : lord->getSkillInstanceIds(objectName()))
-                    parents << SkillInstanceRef(lord->objectName(), SkillInstanceKey(objectName(), id));
-        for (ServerPlayer *donor : room->getAllPlayers(true)) {
-            // Keep exact attached sources across extra phases so a fresh attachment cannot reset turn quota.
-            for (const SkillInstance &instance : donor->getSkillInstances()) {
-                if (instance.skillName != "huangtian_attach" || instance.source != SourceAttached || instance.parentRef.key.skillName != objectName()) continue;
-                if (!donor->isAlive() || !parents.contains(instance.parentRef) || instance.parentRef.ownerObjectName == donor->objectName())
-                    room->detachAttachedSkill(SkillInstanceRef(donor->objectName(), instance.key()));
-            }
-            if (!donor->isAlive()) continue;
-            for (const SkillInstanceRef &parent : parents)
-                if (parent.ownerObjectName != donor->objectName()) room->attachSkillToPlayer(donor, "huangtian_attach", parent);
-        }
+        room->syncAttachedChildren(objectName(), QStringLiteral("huangtian_attach"), true);
         return true;
     }
     TriggerList triggerable(TriggerEvent, Room *, ServerPlayer *, QVariant &) const override { return {}; }
@@ -1770,7 +1755,8 @@ public:
 
     bool isSkillValid(const Player *player, const Skill *skill) const
     {
-        return player->getHp() != 1 || skill->objectName() == "chanyuan" || !player->hasSkill("chanyuan");
+        return player->getHp() != 1 || skill->objectName() == QStringLiteral("chanyuan")
+            || !player->hasSkill(QStringLiteral("chanyuan"));
     }
 };
 

@@ -3133,7 +3133,7 @@ public:
 
 	bool isSkillValid(const Player *player, const Skill *) const
 	{
-		return player->getMark("&yhpodi_wuxiao-Keep")<1;
+		return player->getMark(QStringLiteral("&yhpodi_wuxiao-Keep"))<1;
 	}
 };
 
@@ -5372,8 +5372,11 @@ public:
 	QString limitPattern(const Player *target) const
 	{
 		QString color;
-		foreach (QString mark, target->getMarkNames()) {
-			if (!mark.startsWith("&yhqupaicolor+") || !mark.endsWith("-PlayClear") || target->getMark(mark) <= 0) continue;
+		const QString prefix = QStringLiteral("&yhqupaicolor+");
+		const auto state = target->markSnapshot();
+		for (auto it = state.lowerBound(prefix); it != state.cend() && it.key().startsWith(prefix); ++it) {
+			const QString &mark = it.key();
+			if (it.value() <= 0 || !mark.endsWith("-PlayClear")) continue;
 			QStringList marks = mark.split("+");
 			if (marks.length() != 2) continue;
 			QStringList colors = marks.last().split("-");

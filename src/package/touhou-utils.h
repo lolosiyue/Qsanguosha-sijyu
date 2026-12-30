@@ -64,28 +64,7 @@ inline void markUsedThisPhase(Room *room, ServerPlayer *player, const QString &s
 // `parent` an owner holds (the Huangtian registry). Call it from recordEvent.
 inline void syncAttachedChildren(Room *room, const QString &parent, const QString &child, bool lordOnly)
 {
-    QList<SkillInstanceRef> parents;
-    foreach (ServerPlayer *owner, room->getAlivePlayers()) {
-        if (lordOnly ? !owner->hasLordSkill(parent, true) : !owner->hasSkill(parent, true))
-            continue;
-        foreach (int id, owner->getSkillInstanceIds(parent))
-            parents << SkillInstanceRef(owner->objectName(), SkillInstanceKey(parent, id));
-    }
-    foreach (ServerPlayer *donor, room->getAllPlayers(true)) {
-        foreach (const SkillInstance &instance, donor->getSkillInstances()) {
-            if (instance.skillName != child || instance.source != SourceAttached
-                || instance.parentRef.key.skillName != parent)
-                continue;
-            if (!donor->isAlive() || !parents.contains(instance.parentRef)
-                || instance.parentRef.ownerObjectName == donor->objectName())
-                room->detachAttachedSkill(SkillInstanceRef(donor->objectName(), instance.key()));
-        }
-        if (!donor->isAlive())
-            continue;
-        foreach (const SkillInstanceRef &ref, parents)
-            if (ref.ownerObjectName != donor->objectName())
-                room->attachSkillToPlayer(donor, child, ref);
-    }
+    room->syncAttachedChildren(parent, child, lordOnly);
 }
 
 // The living owner of the exact parent instance behind an attached activation.

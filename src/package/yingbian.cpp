@@ -504,7 +504,7 @@ public:
     static void retainMovement(ServerPlayer *player, int cardId, bool drawing)
     {
         Room *room = player->getRoom();
-        const qint64 moveEvent = room->historyParent(room->currentHistoryEventId(), "move_cards", true).value("id").toLongLong();
+        const qint64 moveEvent = room->resolutionHistory().currentEventIdOfKind(QStringLiteral("move_cards"));
         if (cardId < 0 || moveEvent <= 0) return;
         const int serial = player->getTag("TianjituNextReceipt").toInt() + 1;
         player->setTag("TianjituNextReceipt", serial);
@@ -518,10 +518,14 @@ public:
                                 QList<SkillContext> &contexts) const override
     {
         if (!player || !player->isAlive()) return true;
-        const CardsMoveOneTimeStruct move = data.value<CardsMoveOneTimeStruct>();
-        const qint64 moveEvent = room->historyParent(room->currentHistoryEventId(), "move_cards", true).value("id").toLongLong();
+        // The physical callbacks create receipts only on the affected seat.
+        // A later observer can see new receipts after a nested movement.
+        const auto receipts = player->getTag(QStringLiteral("TianjituReceipts")).toList();
+        if (receipts.isEmpty()) return true;
+        const qint64 moveEvent = room->resolutionHistory().currentEventIdOfKind(QStringLiteral("move_cards"));
         if (moveEvent <= 0) return true;
-        for (const QVariant &value : player->getTag("TianjituReceipts").toList()) {
+        const CardsMoveOneTimeStruct move = data.value<CardsMoveOneTimeStruct>();
+        for (const QVariant &value : receipts) {
             const QVariantMap receipt = value.toMap();
             const int index = move.card_ids.indexOf(receipt.value("card").toInt());
             if (index < 0 || receipt.value("move_event").toLongLong() != moveEvent) continue;

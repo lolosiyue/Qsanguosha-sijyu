@@ -10,6 +10,7 @@
 #include "wrapped-card.h"
 #include "room.h"
 #include "roomthread.h"
+#include "skill-receipt.h"
 #include <QScopeGuard>
 
 Chengxiang::Chengxiang() : TriggerSkillV2("chengxiang")
@@ -1592,11 +1593,14 @@ static void appendZhuikongReceipt(Room *room, ServerPlayer *beneficiary, const S
 
 static void projectZhuikong(Room *room, qint64 turnId)
 {
-    static bool projecting = false;
+    static thread_local bool projecting = false;
     if (!room || projecting) return;
     projecting = true;
     const auto stop = qScopeGuard([&]() { projecting = false; });
     const QVariantList receipts = room->getTag("YJCM2013ZhuikongReceipts").toList();
+    static thread_local SkillReceipt::TurnProjectionStamp last;
+    const SkillReceipt::TurnProjectionStamp stamp(room, turnId, receipts);
+    if (stamp == last) return;
     for (ServerPlayer *beneficiary : room->getAllPlayers(true)) {
         QStringList fixedTargets;
         bool prohibit = false;
@@ -1633,6 +1637,7 @@ static void projectZhuikong(Room *room, qint64 turnId)
         if (beneficiary->property("zhuikong_prohibit_active").toBool() != prohibit)
             room->setPlayerProperty(beneficiary, "zhuikong_prohibit_active", prohibit);
     }
+    last = stamp;
 }
 
 static void projectZhuikongCurrent(Room *room)

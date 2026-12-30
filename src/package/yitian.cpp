@@ -83,11 +83,14 @@ public:
                                 QList<SkillContext> &out) const override
     {
         if (event != CardsMoveOneTime) return false;
+        if (!player || !player->isAlive()) return true;
+        const auto receipts = player->getTag(QStringLiteral("YitianSwordRemovalReceipts")).toList();
+        if (receipts.isEmpty()) return true;
         const CardsMoveOneTimeStruct move = data.value<CardsMoveOneTimeStruct>();
-        if (!player || !player->isAlive() || !yitianSwordLeaving(player, move)) return true;
-        const qint64 moveId = room->historyParent(room->currentHistoryEventId(), "move_cards", true).value("id").toLongLong();
+        if (!yitianSwordLeaving(player, move)) return true;
+        const qint64 moveId = room->resolutionHistory().currentEventIdOfKind(QStringLiteral("move_cards"));
         if (moveId <= 0) return true;
-        for (const QVariant &value : player->getTag("YitianSwordRemovalReceipts").toList()) {
+        for (const QVariant &value : receipts) {
             const QVariantMap receipt = value.toMap();
             const int index = move.card_ids.indexOf(receipt.value("card").toInt());
             if (receipt.value("move").toLongLong() != moveId || index < 0
@@ -149,7 +152,7 @@ void YitianSword::onUninstall(ServerPlayer *player) const
 {
     if (player->isAlive() && player->hasWeapon(objectName())) {
         Room *room = player->getRoom();
-        const qint64 moveId = room->historyParent(room->currentHistoryEventId(), "move_cards", true).value("id").toLongLong();
+        const qint64 moveId = room->resolutionHistory().currentEventIdOfKind(QStringLiteral("move_cards"));
         if (moveId > 0) {
             QVariantList receipts = player->getTag("YitianSwordRemovalReceipts").toList();
             for (const Card *equip : player->getEquips()) {
@@ -2605,7 +2608,7 @@ public:
 		QList<int> ids;
 		if ((move.reason.m_reason & CardMoveReason::S_MASK_BASIC_REASON) != CardMoveReason::S_REASON_DISCARD)
 			return ids;
-        const qulonglong moveId = room->historyParent(room->currentHistoryEventId(), "move_cards", true).value("id").toULongLong();
+        const qulonglong moveId = room->resolutionHistory().currentEventIdOfKind(QStringLiteral("move_cards"));
         if (moveId == 0) return ids;
         QVariantMap query{{"event_id", moveId}};
         while (true) {

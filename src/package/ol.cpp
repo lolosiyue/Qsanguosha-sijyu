@@ -1,4 +1,5 @@
 #include "ol.h"
+#include "skill-owner-index.h"
 #include <QScopeGuard>
 #include "skill-declaration.h"
 #include "skill-instance-utils.h"
@@ -4578,34 +4579,34 @@ public:
 	{
 		events << GameStart << EventAcquireSkill << EventLoseSkill << CardsMoveOneTime << InvokeSkill;
 		frequency = Compulsory;
+		m_eventRecordRequiresOwner = true;
 	}
 	bool usesEventPriority() const override { return true; }
 	int getPriority(TriggerEvent) const override { return 2; }
-	TriggerList triggerable(TriggerEvent, Room *, ServerPlayer *, QVariant &) const override { return TriggerList(); }
+	// The inherited empty trigger list permits the dispatcher's no-op fast path.
 
 	// The qicai grant and linglong_qicai mark are owner state; settle once per event, not per instance.
 	bool recordEvent(TriggerEvent event, Room *room, ServerPlayer *player, QVariant &data) const override
 	{
 		if (!player || !player->isAlive() || !player->hasSkill(objectName())) return true;
-		if (event == EventLoseSkill && data.value<SkillChangeStruct>().skillName == "linglong"){
-			player->removeMark("linglong_qicai");
-			room->detachSkillFromPlayer(player, "qicai", false, true);
-		} else if (event == InvokeSkill && player->hasSkill("linglong")){
-			if (data.toString() != "eight_diagram" || player->getArmor()) return true;
-			room->sendCompulsoryTriggerLog(player, "linglong", true, true);
-		}else{
-			if (player->getTreasure()){
-				if(player->getMark("linglong_qicai")>0&&player->hasSkill("qicai", true)){
-					player->removeMark("linglong_qicai");
-					room->detachSkillFromPlayer(player, "qicai", false, true);
-				}
-			}else if(player->hasSkill("linglong")){
-				if(player->getMark("linglong_qicai")<1||!player->hasSkill("qicai", true)){
-					player->addMark("linglong_qicai");
-					room->notifySkillInvoked(player, "linglong");
-					room->acquireSkill(player, "qicai");
-				}
+		const auto name = QStringLiteral("linglong");
+		const auto grant = QStringLiteral("qicai");
+		const auto mark = QStringLiteral("linglong_qicai");
+		if (event == EventLoseSkill && data.value<SkillChangeStruct>().skillName == name) {
+			player->removeMark(mark);
+			room->detachSkillFromPlayer(player, grant, false, true);
+		} else if (event == InvokeSkill && player->hasSkill(name)) {
+			if (data.toString() == QStringLiteral("eight_diagram") && !player->getArmor())
+				room->sendCompulsoryTriggerLog(player, name, true, true);
+		} else if (player->getTreasure()) {
+			if (player->getMark(mark) > 0 && player->hasSkill(grant, true)) {
+				player->removeMark(mark);
+				room->detachSkillFromPlayer(player, grant, false, true);
 			}
+		} else if (player->hasSkill(name) && (player->getMark(mark) < 1 || !player->hasSkill(grant, true))) {
+			player->addMark(mark);
+			room->notifySkillInvoked(player, name);
+			room->acquireSkill(player, grant);
 		}
 		return true;
 	}
@@ -10731,11 +10732,18 @@ public:
 	}
 	bool recordEvent(TriggerEvent, Room *room, ServerPlayer *, QVariant &) const override
 	{
-		int count = 0;
-		for (const ServerPlayer *player : room->getAlivePlayers()) if (player->getRole() == "rebel") ++count;
-		for (ServerPlayer *holder : room->getAlivePlayers())
-			if (holder->getPhase() == Player::Play && holder->hasSkill(objectName()))
-				room->setPlayerMark(holder, "dingpan-PlayClear", count);
+		const auto seats = room->getAlivePlayers();
+		const auto owners = SkillOwnerIndex::forPlayers<SkillOwnerIndex::Roster::AliveSeats>(room, seats);
+		int count = -1;
+		owners.visitOwners(seats, this, objectName(), [&](ServerPlayer *holder, const QList<int> &, bool) {
+			if (holder->getPhase() != Player::Play) return false;
+			if (count < 0) {
+				count = 0;
+				for (const auto *player : seats) if (player->getRole() == "rebel") ++count;
+			}
+			if (holder->hasSkill(objectName())) room->setPlayerMark(holder, "dingpan-PlayClear", count);
+			return false;
+		});
 		return false;
 	}
 };
@@ -18197,7 +18205,7 @@ public:
 
 	bool isSkillValid(const Player*player, const Skill*skill) const
 	{
-		return player->getMark("&yashi")<1 || skill->getFrequency(player) == Skill::Compulsory;
+		return player->getMark(QStringLiteral("&yashi"))<1 || skill->getFrequency(player) == Skill::Compulsory;
 	}
 };
 
@@ -22467,16 +22475,12 @@ public:
 	{
 		if (event != CardsMoveOneTime || !player || !player->isAlive()) return false;
 		CardsMoveOneTimeStruct move = data.value<CardsMoveOneTimeStruct>();
-		if (move.from_places.contains(Player::PlaceHand) && move.from == player) {
-			foreach (ServerPlayer *p, room->getAlivePlayers()) {
-				if (p->getHandcardNum() < player->getHandcardNum())
-					return true;
-			}
-			player->addMark("xiangxu-Clear");
-		} else if (move.to_place == Player::PlaceHand && move.to == player) {
-			foreach (ServerPlayer *p, room->getAlivePlayers()) {
-				if (p->getHandcardNum() < player->getHandcardNum())
-					return true;
+		if ((move.from == player && move.from_places.contains(Player::PlaceHand))
+			|| (move.to == player && move.to_place == Player::PlaceHand)) {
+			const int hand = player->getHandcardNum();
+			if (hand > 0) {
+				for (const ServerPlayer *other : room->getAlivePlayers())
+					if (other->getHandcardNum() < hand) return true;
 			}
 			player->addMark("xiangxu-Clear");
 		}
@@ -31443,7 +31447,7 @@ private:
 	static bool firstNonDrawGain(Room *room, const CardsMoveOneTimeStruct &move)
 	{
 		const QVariant turn = room->historyScopes().value("turn_id");
-		const qint64 current = room->historyParent(room->currentHistoryEventId(), "move_cards", true).value("id").toLongLong();
+		const qint64 current = room->resolutionHistory().currentEventIdOfKind(QStringLiteral("move_cards"));
 		if (turn.toLongLong() <= 0 || current <= 0) return false;
 		QVariantMap query{{"turn_id", turn}, {"limit", 128}};
 		for (;;) {
@@ -34119,11 +34123,15 @@ public:
 		if (event == CardsMoveOneTime) {
 			CardsMoveOneTimeStruct move = data.value<CardsMoveOneTimeStruct>();
 			if (move.to_place == Player::DrawPile || move.from_places.contains(Player::DrawPile)) {
+				// The whole batch has already moved. Repeated notifications for
+				// an unchanged top must not manufacture two more mark changes.
+				const auto &pile = room->getDrawPile();
+				const int top = pile.isEmpty() ? -1 : pile.first();
+				if (player->getMark("zhijueId") == top) return true;
 				room->setPlayerMark(player, "zhijueId", -1);
-				foreach (int id, room->getDrawPile()) {
-					room->setPlayerMark(player, "zhijueId", id);
-					break;
-				}
+				// A real transition can run nested moves during the reset.
+				const auto &current = room->getDrawPile();
+				if (!current.isEmpty()) room->setPlayerMark(player, "zhijueId", current.first());
 			}
 			return true;
 		}
@@ -39012,9 +39020,12 @@ public:
 	bool trigger(TriggerEvent, Room *room, ServerPlayer *player, QVariant &data) const override
 	{
 		if (!player || !player->isAlive()) return false;
-		if (!player->hasSkill("renche", true) && !player->hasSkill("yalian", true)) return false;
+		if (data.userType() == qMetaTypeId<CardsMoveOneTimeStruct>()
+			&& static_cast<const CardsMoveOneTimeStruct *>(data.constData())->to_place != Player::DiscardPile)
+			return false;
 		const CardsMoveOneTimeStruct move = data.value<CardsMoveOneTimeStruct>();
 		if (move.to_place != Player::DiscardPile) return false;
+		if (!player->hasSkill("renche", true) && !player->hasSkill("yalian", true)) return false;
 		int n = 0;
 		foreach (int id, move.card_ids) {
 			const Card *card = Sanguosha->getCard(id);

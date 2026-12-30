@@ -344,7 +344,7 @@ public:
 
     QString limitPattern(const Player *target) const override
     {
-        if (!target || target->hasFlag("Global_Dying")) return QString();
+        if (!target || target->hasFlag("Global_Dying") || !target->firstCurrentSibling()) return QString();
         for (const Player *player : target->getAliveSiblings()) {
             if (!player->hasFlag("CurrentPlayer")) continue;
             // Same turn window as WanshaLimit: a concealed innate copy does not lock peaches.

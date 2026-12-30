@@ -1,4 +1,5 @@
 #include "olwenwu.h"
+#include "skill-owner-index.h"
 #include "skill-declaration.h"
 #include "skill-instance-utils.h"
 //#include "skill.h"
@@ -2461,8 +2462,11 @@ public:
 
 static QVariantList jinZhuoshengRoundCards(Room *room, const Player *player)
 {
-    QVariantList ids; const QVariant round = room->historyScopes().value("round_id");
-    if (!player || round.toLongLong() <= 0 || room->getTag("FirstRound").toBool()) return ids;
+    QVariantList ids;
+    if (!player || room->getTag(QStringLiteral("FirstRound")).toBool()) return ids;
+    const QVariant round = room->historyScopes().value(QStringLiteral("round_id"));
+    if (round.toLongLong() <= 0) return ids;
+    QSet<int> seen;
     QVariantMap query{{"round_id",round},{"to",player->objectName()}};
     for (;;) {
         const QVariantMap page = room->queryHistoryMoves(query);
@@ -2471,7 +2475,10 @@ static QVariantList jinZhuoshengRoundCards(Room *room, const Player *player)
             const QVariantMap fact = value.toMap().value("data").toMap();
             const int id = fact.value("card_id",-1).toInt();
             if (id >= 0 && fact.value("to_place",-1).toInt() == Player::PlaceHand
-                && fact.value("reason_skill").toString() != "jinzhuosheng" && !ids.contains(id)) ids << id;
+                && fact.value("reason_skill").toString() != "jinzhuosheng" && !seen.contains(id)) {
+                seen.insert(id);
+                ids << id;
+            }
         }
         if (!page.value("has_more").toBool()) return ids;
         query["watermark"] = page.value("watermark"); query["after"] = page.value("next_after");
@@ -2585,12 +2592,21 @@ public:
     bool recordEvent(TriggerEvent event, Room *room, ServerPlayer *, QVariant &) const override
     {
         // Owner-only client projection; server legality reads immutable history directly.
-        for (ServerPlayer *holder : room->getAllPlayers(true)) {
-            const auto instances = holder->getSkillInstanceIds("#jinzhuosheng-target");
-            if (instances.isEmpty()) continue;
-            const QVariantList ids = event == RoundEnd ? QVariantList() : jinZhuoshengRoundCards(room,holder);
-            for (int id : instances) holder->setSkillInstanceStateValue("#jinzhuosheng-target",id,"round_cards",ids);
-        }
+        const auto seats = room->getAllPlayers(true);
+        const auto owners = SkillOwnerIndex::forPlayers(room, seats);
+        const QString target = QStringLiteral("#jinzhuosheng-target");
+        const QString key = QStringLiteral("round_cards");
+        owners.visitOwners(seats, nullptr, target, [&](ServerPlayer *holder, const QList<int> &instances, bool) {
+            const QVariantList ids = event == RoundEnd ? QVariantList() : jinZhuoshengRoundCards(room, holder);
+            for (int id : instances) {
+                // ServerPlayer also sends an owner update for a no-op write.
+                const QVariant previous = holder->getSkillInstanceStateValue(target, id, key);
+                if (previous.userType() == QMetaType::QVariantList && previous.toList() == ids
+                    && holder->getSkillInstanceStateVisibility(target, id, key) == SkillStatePrivate) continue;
+                holder->setSkillInstanceStateValue(target, id, key, ids);
+            }
+            return false;
+        });
         return false;
     }
 };

@@ -1,4 +1,5 @@
 #include "mobile.h"
+#include "skill-owner-index.h"
 //#include "client.h"
 //#include "general.h"
 //#include "skill.h"
@@ -11,6 +12,7 @@
 #include "yjcm2013.h"
 #include "wrapped-card.h"
 #include "room.h"
+#include "room-roster.h"
 #include "roomthread.h"
 #include "settings.h"
 #include "skill-instance-utils.h"
@@ -618,18 +620,28 @@ public:
 			const Card *card = data.value<CardUseStruct>().card;
 			if (!card || card->isKindOf("SkillCard")) return false;
 			const QVariantList marked = eventPlayer->getTag("Sishi" + owner->objectName()).toList();
+			if (marked.isEmpty()) return false;
 			const QList<int> ids = card->isVirtualCard() ? card->getSubcards() : QList<int>{card->getId()};
 			for (int id : ids) if (marked.contains(id)) return true;
 		} else if (event == EventPhaseChanging) {
 			if (data.value<PhaseChangeStruct>().to != Player::NotActive || !owner->hasSkill(objectName())) return false;
 			const QVariantList marked = eventPlayer->getTag("Sishi" + owner->objectName()).toList();
+			if (marked.isEmpty()) return false;
 			for (const Card *card : eventPlayer->getCards("hej"))
 				if (marked.contains(card->getEffectiveId())) return true;
 		} else if (event == CardsMoveOneTime && owner == eventPlayer) {
+			if (data.userType() == qMetaTypeId<CardsMoveOneTimeStruct>()
+				&& static_cast<const CardsMoveOneTimeStruct *>(data.constData())->to_place != Player::DiscardPile)
+				return false;
+			const QString prefix = QStringLiteral("Sishi");
+			const QString key = prefix + owner->objectName();
+			const auto holders = RoomRoster::playersWithTag(room->getPlayers(), prefix, key);
+			if (holders.isEmpty()) return false;
 			const CardsMoveOneTimeStruct move = data.value<CardsMoveOneTimeStruct>();
 			if (move.to_place != Player::DiscardPile) return false;
-			for (ServerPlayer *target : room->getPlayers()) {
-				const QVariantList marked = target->getTag("Sishi" + owner->objectName()).toList();
+			for (ServerPlayer *target : holders) {
+				const QVariantList marked = target->getTag(key).toList();
+				if (marked.isEmpty()) continue;
 				for (int id : move.card_ids) if (marked.contains(id)) return true;
 			}
 		}
@@ -639,8 +651,19 @@ public:
 		QList<SkillContext> &contexts) const override
 	{
 		// Sishi is an applied card record: loss of the original grant does not erase it.
-		for (ServerPlayer *owner : room->getAlivePlayers()) {
-			if (!pending(event, room, owner, player, data)) continue;
+		// CardUsed can only consume a mark on the user of this card.
+		if (event == CardUsed) {
+			if (!player || !player->isAlive()) return true;
+			const auto tags = player->getAllTags();
+			const QString prefix = QStringLiteral("Sishi");
+			const auto first = tags.lowerBound(prefix);
+			if (first == tags.cend() || !first.key().startsWith(prefix)) return true;
+		}
+		const auto append = [&](ServerPlayer *owner) {
+			if (!pending(event, room, owner, player, data)) return;
+			// Membership is required only for a matching discard. A live flag
+			// alone need not imply membership while the room rebuilds its seats.
+			if (event == CardsMoveOneTime && !room->getAlivePlayers().contains(owner)) return;
 			SkillContext ctx;
 			ctx.skill_name = objectName();
 			ctx.owner = owner;
@@ -649,6 +672,12 @@ public:
 			ctx.original_data = &data;
 			ctx.current_event = event;
 			contexts << ctx;
+		};
+		if (event == CardsMoveOneTime) {
+			// The notified player is the only possible owner of this discard.
+			append(player);
+		} else {
+			for (ServerPlayer *owner : room->getAlivePlayers()) append(owner);
 		}
 		return true;
 	}
@@ -3874,30 +3903,25 @@ public:
 
 	QString limitPattern(const Player *target, const Card*card) const
 	{
-		foreach (const Player *p, target->getAliveSiblings()) {
-			if(p->hasFlag("CurrentPlayer")&&p->hasSkill("kubai")){
-				int n = p->property("kubaiUp").toInt();
-				foreach (QString m, p->getMarkNames()) {
-					if(m.contains("&kubai+")&&p->getMark(m)>0){
-						m.remove("_char");
-						m.remove("-Clear");
-						QStringList ms = m.split("+");
-						if(n>=3){
-							if(ms.contains(card->getNumberString()))
-								break;
-						}else if(n==2){
-							if(ms.contains(card->getSuitString()))
-								break;
-						}else{
-							if(ms.contains(card->getColorString()))
-								break;
-						}
-						return card->toString();
-					}
-				}
-			}
-		}
-		return "";
+        const QString skill = QStringLiteral("kubai");
+        const bool locked = SkillOwnerIndex::visitLivingHolders(target, skill, false, [&](const Player *p) {
+            if (!p->hasFlag("CurrentPlayer") || !p->hasSkill(skill)) return false;
+            const int n = p->property("kubaiUp").toInt();
+            const auto state = p->markSnapshot();
+            for (auto it = state.cbegin(); it != state.cend(); ++it) {
+                if (it.value() <= 0 || !it.key().contains(QStringLiteral("&kubai+"))) continue;
+                QString mark = it.key();
+                mark.remove("_char");
+                mark.remove("-Clear");
+                const QStringList fields = mark.split("+");
+                // Only the first active mark decides this holder's restriction.
+                if (n >= 3) return !fields.contains(card->getNumberString());
+                if (n == 2) return !fields.contains(card->getSuitString());
+                return !fields.contains(card->getColorString());
+            }
+            return false;
+        });
+        return locked ? card->toString() : QStringLiteral("");
 	}
 };
 
@@ -6590,7 +6614,7 @@ public:
 
 	bool isSkillValid(const Player *player, const Skill *skill) const override
 	{
-		if (!player || player->getMark("&zhuohun2-Clear") <= 0) return true;
+		if (!player || player->getMark(QStringLiteral("&zhuohun2-Clear")) <= 0) return true;
 		if (!skill || skill->inherits("InvaliditySkill")) return true;
 		if (skill->getFrequency(player) == Skill::Compulsory) return true;
 		return false;
@@ -10327,7 +10351,7 @@ public:
 	Qinguo() : TriggerSkillV2("qinguo") { events << CardFinished << CardsMoveOneTime; view_as_skill = new QinguoVS; }
 	static int equipmentDelta(Room *room, ServerPlayer *owner)
 	{
-		const qint64 event = room->historyParent(room->currentHistoryEventId(), "move_cards", true).value("id").toLongLong();
+		const qint64 event = room->resolutionHistory().currentEventIdOfKind(QStringLiteral("move_cards"));
 		if (event <= 0) return INT_MIN;
 		QVariantMap filter{{"event_id", QString::number(event)}};
 		int delta = 0;
@@ -11862,7 +11886,7 @@ public:
 		const int id = biao(owner, instance);
 		if (id < 0 || move.to_place != Player::DiscardPile) return {};
 		const Card *card = Sanguosha->getCard(id);
-		const qint64 moveId = room->historyParent(room->currentHistoryEventId(), "move_cards", true).value("id").toLongLong();
+		const qint64 moveId = room->resolutionHistory().currentEventIdOfKind(QStringLiteral("move_cards"));
 		if (moveId <= 0) return {};
 		QVariantMap query{{"event_id", moveId}};
 		for (;;) {
@@ -17827,7 +17851,8 @@ public:
 	{
 		const Player *from = context.from, *to = context.to;
 		const Card *card = context.card;
-		if(card->isKindOf("Slash")&&from->getPhase()==Player::Play){
+		if (card->isKindOf("Slash") && from->getPhase() == Player::Play
+			&& from->hasMarkWithPrefix(QStringLiteral("&luanqun+#"))) {
 			foreach (const Player *p, to->getAliveSiblings()){
 				if(from->getMark("&luanqun+#"+p->objectName())>0)
 					return true;
@@ -18754,8 +18779,8 @@ public:
 
 	bool isSkillValid(const Player *player, const Skill *) const
 	{
-		if(player->getMark("&mobilemoufangzhu+6-SelfClear")>0) return false;
-		return player->getMark("&qlfangzhu-SelfClear")<1;
+		if(player->getMark(QStringLiteral("&mobilemoufangzhu+6-SelfClear"))>0) return false;
+		return player->getMark(QStringLiteral("&qlfangzhu-SelfClear"))<1;
 	}
 };
 
@@ -22221,7 +22246,7 @@ public:
 	bool cost(TriggerEvent, Room *room, ServerPlayer *player, SkillContext &ctx) const override
 	{
 		const CardsMoveOneTimeStruct move = ctx.original_data->value<CardsMoveOneTimeStruct>();
-		const qint64 event = room->historyParent(room->currentHistoryEventId(), "move_cards", true).value("id").toLongLong();
+		const qint64 event = room->resolutionHistory().currentEventIdOfKind(QStringLiteral("move_cards"));
 		if (event <= 0) { qWarning("Shishu: missing exact movement identity"); return false; }
 		QVariantMap query{{"event_id", event}, {"from", player->objectName()}, {"to", move.to->objectName()}};
 		QSet<int> types;
@@ -26110,7 +26135,7 @@ public:
 	static int firstDiscard(Room *room)
 	{
 		const QVariant turn = room->historyScopes().value("turn_id");
-		const qint64 currentMove = room->historyParent(room->currentHistoryEventId(), "move_cards", true).value("id").toLongLong();
+		const qint64 currentMove = room->resolutionHistory().currentEventIdOfKind(QStringLiteral("move_cards"));
 		if (turn.toLongLong() <= 0 || currentMove <= 0) return -1;
 		QVariantMap query{{"turn_id", turn}};
 		for (;;) {

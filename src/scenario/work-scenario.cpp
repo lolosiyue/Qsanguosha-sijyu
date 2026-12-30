@@ -17,6 +17,17 @@
 
 namespace {
 QString runtimeText(const char *source) { return QCoreApplication::translate("ScenarioWorkRuntime", source); }
+
+const Card *physicalCardDefinition(int id)
+{
+    // Work setup is validated before its room exists; physical definitions
+    // do not require the live room context used by Engine::getCard().
+    if (id < 0 || id >= Sanguosha->getCardCount())
+        return nullptr;
+    const Card *card = Sanguosha->getEngineCard(id);
+    return card ? card->getRealCard() : nullptr;
+}
+
 const ScenarioWork::SceneDefinition *findScene(const ScenarioWork::WorkLaunch &launch, QString *entryId)
 {
     for (const auto &entry : launch.work.entries) {
@@ -151,7 +162,7 @@ bool mergeCarry(const ScenarioWork::WorkLaunch &launch, ScenarioWork::SceneDefin
             capacities[area.section('*', 0, 0).toInt()] = area.section('*', 1, 1).toInt();
         for (const auto &value : values.value(key).toArray()) {
             const int id = value.toInt(-1);
-            const Card *card = id >= 0 && id < Sanguosha->getCardCount() ? Sanguosha->getCard(id) : nullptr;
+            const Card *card = physicalCardDefinition(id);
             if (!value.isDouble() || value.toDouble() != id || !card || carried.contains(id))
                 return fail(runtimeText(
                     QT_TRANSLATE_NOOP("ScenarioWorkRuntime", "Invalid or repeated carried card")));
@@ -247,8 +258,7 @@ bool mergeCarry(const ScenarioWork::WorkLaunch &launch, ScenarioWork::SceneDefin
                 const int id = text.toInt(&ok);
                 // Published works use exact physical IDs, never installEquip's
                 // permissive name fallback, so identity is fingerprint-bound.
-                const Card *card
-                    = ok && id >= 0 && id < Sanguosha->getCardCount() ? Sanguosha->getCard(id) : nullptr;
+                const Card *card = ok ? physicalCardDefinition(id) : nullptr;
                 if (!card || ownedCards.contains(id)
                     || (zone == "equip" && !qobject_cast<const EquipCard *>(card))
                     || (zone == "judge" && !card->isKindOf("DelayedTrick")))
@@ -267,7 +277,7 @@ bool mergeCarry(const ScenarioWork::WorkLaunch &launch, ScenarioWork::SceneDefin
         }
     }
     for (int id : document.fixedPile)
-        if (id < 0 || id >= Sanguosha->getCardCount() || !Sanguosha->getCard(id))
+        if (!physicalCardDefinition(id))
             return fail(
                 runtimeText(QT_TRANSLATE_NOOP("ScenarioWorkRuntime", "Invalid scene draw-pile card")));
     scene->setup = ScenarioWork::serializeLegacyScene(document);

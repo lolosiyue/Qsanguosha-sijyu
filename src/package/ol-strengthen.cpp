@@ -1,4 +1,5 @@
 #include "ol-strengthen.h"
+#include "skill-owner-index.h"
 #include "skill-instance-utils.h"
 //#include "settings.h"
 //#include "skill.h"
@@ -6087,14 +6088,12 @@ public:
 
 	QString limitPattern(const Player *target, const Card *card) const
 	{
-		if(card->isKindOf("Armor")||card->isKindOf("Treasure")){
-			foreach (const Player *p, target->getAliveSiblings()) {// Iterate over other players.
-				if (p->getEquipsId().contains(card->getId())// The card is in this player's equipment area.
-					&&p->hasSkill("olqicai"))// This player has Qicai.
-					return card->toString();// Therefore, the target cannot discard this card.
-			}
-		}
-		return "";
+        if (!card->isKindOf("Armor") && !card->isKindOf("Treasure")) return "";
+        const QString skill = QStringLiteral("olqicai");
+        const bool locked = SkillOwnerIndex::visitLivingHolders(target, skill, false, [&](const Player *p) {
+            return p->hasEquipId(card->getId()) && p->hasSkill(skill);
+        });
+        return locked ? card->toString() : QStringLiteral("");
 	}
 };
 
@@ -6301,7 +6300,7 @@ public:
     {
         if (move.to_place != Player::DiscardPile) return -1;
         const QVariant turn = room->historyScopes().value("turn_id");
-        const qint64 event = room->historyParent(room->currentHistoryEventId(), "move_cards", true).value("id").toLongLong();
+        const qint64 event = room->resolutionHistory().currentEventIdOfKind(QStringLiteral("move_cards"));
         if (turn.toLongLong() <= 0 || event <= 0) return -1;
         QVariantMap filter{{"turn_id", turn}};
         for (;;) {
@@ -6951,7 +6950,7 @@ public:
     static bool firstDiscard(Room *room, const Player *from)
     {
         if (!from || room->historyScopes().value("turn_id").toLongLong() <= 0) return false;
-        const qint64 current = room->historyParent(room->currentHistoryEventId(), "move_cards", true).value("id").toLongLong();
+        const qint64 current = room->resolutionHistory().currentEventIdOfKind(QStringLiteral("move_cards"));
         if (current <= 0) return false;
         QVariantMap filter{{"turn_id", room->historyScopes().value("turn_id")}, {"from", from->objectName()}};
         for (;;) {

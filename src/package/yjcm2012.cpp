@@ -224,10 +224,16 @@ public:
         return request.initiator && card && !card->hasFlag("using") && !request.selectedCardIds.contains(card->getEffectiveId())
             && request.initiator->handCards().contains(card->getEffectiveId());
     }
+    bool canonicalCardSelection(const ActiveSkillRequest &request, QList<int> &selection) const override
+    {
+        if (!request.initiator) return false;
+        selection = request.initiator->handCards();
+        return true;
+    }
     bool cardSelectionFeasible(const ActiveSkillRequest &request) const override
     {
-        if (!request.initiator || request.initiator->isKongcheng()) return false;
-        const QList<int> hand = request.initiator->handCards();
+        QList<int> hand;
+        if (!canonicalCardSelection(request, hand) || hand.isEmpty()) return false;
         if (!request.selectedCardIds.isEmpty()) {
             if (request.selectedCardIds.size() != hand.size()) return false;
             for (int id : hand) if (!request.selectedCardIds.contains(id)) return false;
@@ -239,7 +245,7 @@ public:
     {
         if (!canActivate(request) || !cardSelectionFeasible(request)) return nullptr;
         ActiveSkillRequest wholeHand = request;
-        wholeHand.selectedCardIds = request.initiator->handCards();
+        canonicalCardSelection(request, wholeHand.selectedCardIds);
         // Shared declaration admission enforces enabled packages, trick kind and live legality.
         return ViewAsSkillV2::createCard(wholeHand);
     }

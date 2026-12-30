@@ -4,6 +4,7 @@
 #include "clientplayer.h"
 //#include "client.h"
 #include "engine.h"
+#include "invalidity-gate.h"
 //#include "standard.h"
 #include "room.h"
 #include "roomthread.h"
@@ -1833,7 +1834,7 @@ public:
 
     bool isSkillValid(const Player *player, const Skill *skill) const
     {
-        return player->getMark("&dev_gepi+:+" + skill->objectName() + "-Keep")<1;
+        return skillInvalidityMark(player, skill, QStringLiteral("&dev_gepi+:+"), QStringLiteral("-Keep")) < 1;
     }
 };
 

@@ -2349,26 +2349,7 @@ public:
     // Each lord instance grants one exact "thtianchanv" child to every other living character.
     bool recordEvent(TriggerEvent, Room *room, ServerPlayer *, QVariant &) const override
     {
-        QList<SkillInstanceRef> parents;
-        foreach (ServerPlayer *lord, room->getAlivePlayers())
-            if (lord->hasLordSkill(objectName(), true))
-                foreach (int id, lord->getSkillInstanceIds(objectName()))
-                    parents << SkillInstanceRef(lord->objectName(), SkillInstanceKey(objectName(), id));
-        foreach (ServerPlayer *donor, room->getAllPlayers(true)) {
-            foreach (const SkillInstance &instance, donor->getSkillInstances()) {
-                if (instance.skillName != "thtianchanv" || instance.source != SourceAttached
-                    || instance.parentRef.key.skillName != objectName())
-                    continue;
-                if (!donor->isAlive() || !parents.contains(instance.parentRef)
-                    || instance.parentRef.ownerObjectName == donor->objectName())
-                    room->detachAttachedSkill(SkillInstanceRef(donor->objectName(), instance.key()));
-            }
-            if (!donor->isAlive())
-                continue;
-            foreach (const SkillInstanceRef &parent, parents)
-                if (parent.ownerObjectName != donor->objectName())
-                    room->attachSkillToPlayer(donor, "thtianchanv", parent);
-        }
+        room->syncAttachedChildren(objectName(), QStringLiteral("thtianchanv"), true);
         return true;
     }
 

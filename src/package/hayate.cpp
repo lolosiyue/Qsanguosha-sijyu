@@ -5,6 +5,7 @@
 #include "maneuvering.h"
 #include "clientplayer.h"
 #include "engine.h"
+#include "invalidity-gate.h"
 #include "client.h"
 #include "exppattern.h"
 #include "roomthread.h"
@@ -191,7 +192,7 @@ public:
 
     bool isSkillValid(const Player *player, const Skill *skill) const
     {
-        return player->getMark("Loneliness" + skill->objectName()) == 0;
+        return skillInvalidityMark(player, skill, QStringLiteral("Loneliness")) == 0;
     }
 };
 

@@ -23,6 +23,7 @@
 #include "h-formation.h"
 #include "skill.h"
 #include "skill-instance-utils.h"
+#include "skill-owner-index.h"
 #include "skill-receipt.h"
 #include "h-strategic-advantage.h"
 #include "standard.h"
@@ -2469,16 +2470,21 @@ public:
     bool recordEvent(TriggerEvent, Room *room, ServerPlayer *, QVariant &) const override
     {
         // With no edict source, pile or attached copy the sync below changes nothing.
-        if (room->getTag("HImperialEdictSources").toList().isEmpty()) {
-            bool pending = false;
-            for (ServerPlayer *player : room->getAllPlayers(true)) {
-                if (!player->getPile("ImperialEdict").isEmpty()
-                    || !player->getSkillInstanceIds("heg_imperialedictattach").isEmpty()) {
-                    pending = true;
-                    break;
+        if (room->getTag(QStringLiteral("HImperialEdictSources")).toList().isEmpty()) {
+            // The original query included dead and invalidated owners. Read the
+            // same raw ownership index once, then inspect only the live piles.
+            const auto players = room->getAllPlayers(true);
+            const auto owners = SkillOwnerIndex::forPlayers(room, players);
+            if (!owners.byName.contains(QStringLiteral("heg_imperialedictattach"))) {
+                bool pending = false;
+                for (const ServerPlayer *player : players) {
+                    if (!player->getPile(QStringLiteral("ImperialEdict")).isEmpty()) {
+                        pending = true;
+                        break;
+                    }
                 }
+                if (!pending) return true;
             }
-            if (!pending) return true;
         }
         if (room->getTag("HImperialEdictSyncing").toBool()) return true;
         room->setTag("HImperialEdictSyncing", true);
@@ -2515,10 +2521,9 @@ public:
                 if (holder && actor->isFriendWith(holder)) desired << SkillInstanceRef(holder->objectName(),
                     SkillInstanceKey("heg_imperialedicttrick", receipt.value("instance").toInt()));
             }
-            for (const SkillInstance &instance : actor->getSkillInstances()) {
-                if (instance.skillName != "heg_imperialedictattach" || instance.source != SourceAttached
-                    || instance.parentRef.key.skillName != "heg_imperialedicttrick") continue;
-                if (!desired.contains(instance.parentRef)) room->detachAttachedSkill(SkillInstanceRef(actor->objectName(), instance.key()));
+            for (const auto &instance : actor->attachedSkillLinks(QStringLiteral("heg_imperialedictattach"))) {
+                if (instance.parentRef.key.skillName != "heg_imperialedicttrick") continue;
+                if (!desired.contains(instance.parentRef)) room->detachAttachedSkill(SkillInstanceRef(actor->objectName(), instance.key));
             }
             for (const SkillInstanceRef &parent : desired) {
                 const SkillInstanceRef child = room->attachSkillToPlayer(actor, "heg_imperialedictattach", parent);

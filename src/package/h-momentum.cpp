@@ -816,6 +816,9 @@ public:
     TriggerList triggerable(TriggerEvent event, Room *room, ServerPlayer *player, QVariant &data) const override {
         const CardUseStruct use = data.value<CardUseStruct>();
         if ((Config.EnableHegemony && event != TargetSpecified) || (!Config.EnableHegemony && event != TargetConfirmed)) return {};
+        // targets() requires a Slash regardless of its owner. A non-Slash
+        // broadcasts TargetConfirmed to every seat too.
+        if (!use.card || !use.card->isKindOf("Slash")) return {};
         TriggerList result;
         for (ServerPlayer *owner : room->findPlayersBySkillName(objectName())) {
             if (!Config.EnableHegemony && player != owner) continue;

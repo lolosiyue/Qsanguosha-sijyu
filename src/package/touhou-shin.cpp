@@ -1,4 +1,5 @@
 #include "touhou-shin.h"
+#include "skill-owner-index.h"
 #include "touhou-utils.h"
 #include "engine.h"
 #include "exppattern.h"
@@ -852,13 +853,12 @@ public:
 
     QString limitPattern(const Player *target, const Card *card) const override
     {
-        if (card->isKindOf("Treasure"))
-            return QString();
-        foreach (const Player *p, target->getAliveSiblings())
-            if (p->getMark("thguzhen_active") > 0 && p->getEquipsId().contains(card->getId())
-                && p->hasSkill("thguzhen"))
-                return card->toString();
-        return QString();
+        if (card->isKindOf("Treasure")) return QString();
+        const QString skill = QStringLiteral("thguzhen");
+        const bool locked = SkillOwnerIndex::visitLivingHolders(target, skill, false, [&](const Player *p) {
+            return p->getMark("thguzhen_active") > 0 && p->hasEquipId(card->getId()) && p->hasSkill(skill);
+        });
+        return locked ? card->toString() : QString();
     }
 };
 

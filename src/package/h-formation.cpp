@@ -612,11 +612,13 @@ public:
 class HShoucheng : public TriggerSkillV2 {
 public:
     HShoucheng() : TriggerSkillV2("heg_shoucheng") { events << CardsMoveOneTime; frequency = Frequent; }
-    TriggerList triggerable(TriggerEvent, Room *room, ServerPlayer *, QVariant &data) const override
+    TriggerList triggerable(TriggerEvent, Room *room, ServerPlayer *seat, QVariant &data) const override
     {
         const auto move = data.value<CardsMoveOneTimeStruct>();
         TriggerList result;
-        if (!move.from || !move.from->isAlive() || move.from->getPhase() != Player::NotActive
+        // The loss is broadcast to every seat. Offer all owners their choices
+        // once, on the losing player's notification (also when they decline).
+        if (!move.from || move.from != seat || !move.from->isAlive() || move.from->getPhase() != Player::NotActive
             || !move.from_places.contains(Player::PlaceHand) || !move.is_last_handcard) return result;
         for (ServerPlayer *owner : room->findPlayersBySkillName(objectName()))
             if (!Config.EnableHegemony || owner->isFriendWith(move.from) || owner->willBeFriendWith(move.from))

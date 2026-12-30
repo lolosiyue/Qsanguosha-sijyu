@@ -4863,8 +4863,11 @@ public:
     QString limitPattern(const Player *target) const
     {
         QStringList trs;
-        foreach (QString mark, target->getMarkNames()) {
-            if (!mark.startsWith("mtbiancai_notwin_") || target->getMark(mark) < 1) continue;
+        const QString prefix = QStringLiteral("mtbiancai_notwin_");
+        const auto state = target->markSnapshot();
+        for (auto it = state.lowerBound(prefix); it != state.cend() && it.key().startsWith(prefix); ++it) {
+            if (it.value() < 1) continue;
+            const QString &mark = it.key();
             QStringList marks = mark.split("_");
             if (marks.length() != 3) continue;
             QString type = marks.last().split("-").first();

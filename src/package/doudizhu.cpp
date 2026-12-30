@@ -2915,7 +2915,7 @@ public:
     HuanliInvalidity() : InvaliditySkill("#huanli-invalidity") {}
     bool isSkillValid(const Player *player, const Skill *skill) const override
     {
-        return player->getMark("huanliInvalidity") <= 0 || player->getMark(skill->objectName() + "huanliSkill") > 0;
+        return player->getMark(QStringLiteral("huanliInvalidity")) <= 0 || player->getMark(skill->objectName() + QStringLiteral("huanliSkill")) > 0;
     }
 };
 
@@ -3563,7 +3563,7 @@ public:
     {
         if (!target->hasSkill("lieti")) return QString();
         const QString general = target->property("lietiGN").toString();
-        if (target->handCards().contains(card->getId()) && !card->hasTip(general)) return card->toString();
+        if (target->hasHandCardId(card->getId()) && !card->hasTip(general)) return card->toString();
         return QString();
     }
 };
@@ -3575,7 +3575,7 @@ public:
     QString limitList(const Player *) const override { return "ignore"; }
     QString limitPattern(const Player *target, const Card *card) const override
     {
-        return target->hasSkill("lieti") && target->handCards().contains(card->getId())
+        return target->hasSkill("lieti") && target->hasHandCardId(card->getId())
             && !card->hasTip(target->property("lietiGN").toString()) ? card->toString() : QString();
     }
 };
@@ -3736,7 +3736,7 @@ public:
     static bool secondOccurrence(Room *room, ServerPlayer *owner, bool damage)
     {
         const qint64 turn = room->historyScopes().value("turn_id").toLongLong();
-        const qint64 current = room->historyParent(room->currentHistoryEventId(), damage ? "damage" : "move_cards", true).value("id").toLongLong();
+        const qint64 current = room->resolutionHistory().currentEventIdOfKind(damage ? QStringLiteral("damage") : QStringLiteral("move_cards"));
         if (turn <= 0 || current <= 0) return false;
         QVariantMap filter{{"turn_id", turn}, {damage ? "from" : "to", owner->objectName()}};
         QList<qint64> occurred;
@@ -3997,7 +3997,13 @@ public:
             if (player && mark.name == "&so_jidao" && mark.gain > 0 && mark.count >= 3) { candidates << player; action = "knockdown"; }
         } else if (event == EventPhaseChanging) {
             if (player && data.value<PhaseChangeStruct>().to == Player::Play) { candidates << player; action = "skip"; }
-        } else { candidates = room->getAlivePlayers(); action = "release"; }
+        } else {
+            // A knockdown receipt can outlive its grant. Check tag presence,
+            // including on dead seats, before looking up each live receipt.
+            if (player && !player->hasTagInRoom(QStringLiteral("SanouKnockdown"))) return true;
+            candidates = room->getAlivePlayers();
+            action = "release";
+        }
         for (ServerPlayer *target : candidates) {
             const QVariantMap receipt = target->getTag(action == "knockdown" ? "SanouSource" : "SanouKnockdown").toMap();
             if (receipt.isEmpty() || (action == "release" && !recovered(room, receipt))) continue;
@@ -4676,6 +4682,11 @@ public:
 			data = QVariant::fromValue(use);
 			return false;
 		}
+        // The interceptor can only remove IDs leaving an equipment slot.
+        // Read the current move after earlier interceptors, before copying it.
+        if (data.userType() == qMetaTypeId<CardsMoveOneTimeStruct>()
+            && !static_cast<const CardsMoveOneTimeStruct *>(data.constData())->from_places.contains(Player::PlaceEquip))
+            return false;
 		CardsMoveOneTimeStruct move = data.value<CardsMoveOneTimeStruct>();
 		if (move.reason.m_skillName == "BreakCard" || move.reason.m_eventName == "break_equip") return false;
 		QList<int> ids;

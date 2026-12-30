@@ -899,7 +899,7 @@ public:
 
     QString limitPattern(const Player *target) const override
     {
-        if (!target || target->hasFlag("Global_Dying")) return QString();
+        if (!target || target->hasFlag("Global_Dying") || !target->firstCurrentSibling()) return QString();
         for (const Player *player : target->getAliveSiblings()) {
             if (!player->hasFlag("CurrentPlayer")) continue;
             // Passive limits require both validity and revelation of an innate hegemony skill.

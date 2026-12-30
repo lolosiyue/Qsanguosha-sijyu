@@ -1,4 +1,5 @@
 #include "godlailailai.h"
+#include "skill-owner-index.h"
 //#include "settings.h"
 //#include "skill.h"
 //#include "standard.h"
@@ -230,11 +231,11 @@ public:
 
     QString limitPattern(const Player *target) const
     {		
-		foreach (const Player *p, target->getAliveSiblings()) {
-			if (!p->hasFlag("CurrentPlayer") && p->hasSkill("futai"))
-				return "Peach";
-		}
-		return "";
+        const QString skill = QStringLiteral("futai");
+        const bool locked = SkillOwnerIndex::visitLivingHolders(target, skill, false, [&](const Player *p) {
+            return !p->hasFlag("CurrentPlayer") && p->hasSkill(skill);
+        });
+        return locked ? QStringLiteral("Peach") : QStringLiteral("");
     }
 };
 
@@ -502,13 +503,10 @@ public:
 
     bool isSkillValid(const Player *player, const Skill *skill) const
     {
-        if (skill->getFrequency(player)!=Skill::Compulsory){
-			foreach (const Player *p, player->getAliveSiblings()) {
-				if (p->hasFlag("CurrentPlayer")&&p->hasSkill(objectName()))
-					return false;
-			}
-		}
-        return true;
+        // Any flagged sibling with an effective Fengdong can invalidate the
+        // skill, even if another flagged sibling comes before that holder.
+        return skill->getFrequency(player) == Skill::Compulsory
+            || !player->firstCurrentSibling(this);
     }
 };
 
@@ -589,16 +587,17 @@ public:
     {
         if (!target) return QString();
         const ServerPlayer *server = qobject_cast<const ServerPlayer *>(target);
-        for (const Player *owner : target->getAliveSiblings()) {
-            if (owner->getPhase() != Player::Play || !owner->hasSkill("sipu")) continue;
+        const QString skill = QStringLiteral("sipu");
+        const bool locked = SkillOwnerIndex::visitLivingHolders(target, skill, false, [&](const Player *owner) {
+            if (owner->getPhase() != Player::Play || !owner->hasSkill(skill)) return false;
             const ServerPlayer *serverOwner = qobject_cast<const ServerPlayer *>(owner);
             const int count = server && serverOwner
                 ? server->getRoom()->countHistoryCards(serverOwner, "phase", QString(), false, true)
                 : owner->property("SipuUsedCards").isValid() ? owner->property("SipuUsedCards").toInt() : -1;
             // Keep responses unavailable until the authoritative count proves the window has ended.
-            if (count <= 2) return ".";
-        }
-        return QString();
+            return count <= 2;
+        });
+        return locked ? QStringLiteral(".") : QString();
     }
 };
 
@@ -1958,10 +1957,17 @@ public:
     GodBowSkill() : WeaponSkillV2("god_bow", "god_bow") { events << CardsMoveOneTime; }
     TriggerList triggerable(TriggerEvent, Room *, ServerPlayer *player, QVariant &data) const override
     {
-        const CardsMoveOneTimeStruct move = data.value<CardsMoveOneTimeStruct>();
-        return player && WeaponSkillV2::triggerable(player) && move.from == player
-            && player->getPhase() == Player::Play && move.from_places.count(Player::PlaceHand) >= 2
-            ? TriggerList{{player, {objectName()}}} : TriggerList();
+        // Weapon validity can call view-as skills. Keep its position and
+        // the pre-callback move, without copying card leases for every seat.
+        const QVariant snapshot = data;
+        const auto matches = [&](const CardsMoveOneTimeStruct &move) {
+            return player && WeaponSkillV2::triggerable(player) && move.from == player
+                && player->getPhase() == Player::Play && move.from_places.count(Player::PlaceHand) >= 2;
+        };
+        const bool hit = snapshot.userType() == qMetaTypeId<CardsMoveOneTimeStruct>()
+            ? matches(*static_cast<const CardsMoveOneTimeStruct *>(snapshot.constData()))
+            : matches(snapshot.value<CardsMoveOneTimeStruct>());
+        return hit ? TriggerList{{player, {objectName()}}} : TriggerList();
     }
     bool cost(TriggerEvent, Room *room, ServerPlayer *owner, SkillContext &ctx) const override
     {
@@ -2151,7 +2157,7 @@ public:
         // A dead recipient is absent from the move dispatch, so use the first living seat.
         const Player *dispatchPlayer = move.to->isAlive() ? move.to : room->getAllPlayers().value(0);
         if (!eventPlayer || eventPlayer != dispatchPlayer) return result;
-        const qint64 eventId = room->historyParent(room->currentHistoryEventId(), "move_cards", true).value("id").toLongLong();
+        const qint64 eventId = room->resolutionHistory().currentEventIdOfKind(QStringLiteral("move_cards"));
         if (!eventId) return result;
         QVariantMap filter{{"turn_id", room->historyScopes().value("turn_id")}, {"to", move.to->objectName()}, {"limit", 128}};
         bool firstGain = false;

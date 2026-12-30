@@ -1,4 +1,5 @@
 #include "mobile-strengthen.h"
+#include "skill-owner-index.h"
 #include "settings.h"
 //#include "skill.h"
 //#include "standard.h"
@@ -3690,11 +3691,11 @@ public:
 
     QString limitPattern(const Player *target) const
     {
-        foreach (const Player *p, target->getAliveSiblings()) {
-            if (p->hasFlag("CurrentPlayer") && p->hasSkill("mobilejinjiu"))
-                return "Analeptic";
-        }
-        return "";
+        const QString skill = QStringLiteral("mobilejinjiu");
+        const bool locked = SkillOwnerIndex::visitLivingHolders(target, skill, false, [&](const Player *p) {
+            return p->hasFlag("CurrentPlayer") && p->hasSkill(skill);
+        });
+        return locked ? QStringLiteral("Analeptic") : QStringLiteral("");
     }
 };
 

@@ -5220,12 +5220,13 @@ public:
     }
     TriggerList triggerable(TriggerEvent event, Room *room, ServerPlayer *player, QVariant &data) const override
     {
-        if (!player || !player->isAlive() || !player->hasSkill(objectName()) || candidates(room, player).isEmpty()) return {};
+        if (!player || !player->isAlive()) return {};
         if (event == CardsMoveOneTime) {
-            const CardsMoveOneTimeStruct move = data.value<CardsMoveOneTimeStruct>();
-            // This event is broadcast; only the actual former equipment holder offers its copies.
+            const auto move = data.value<CardsMoveOneTimeStruct>();
             if (move.from != player || !move.from_places.contains(Player::PlaceEquip)) return {};
-        } else if (player->getPhase() != Player::Discard || discardedInPhase(room, player) < 2) return {};
+        }
+        if (!player->hasSkill(objectName()) || candidates(room, player).isEmpty()) return {};
+        if (event != CardsMoveOneTime && (player->getPhase() != Player::Discard || discardedInPhase(room, player) < 2)) return {};
         return {{player, {objectName()}}};
     }
     bool cost(TriggerEvent, Room *, ServerPlayer *, SkillContext &ctx) const override

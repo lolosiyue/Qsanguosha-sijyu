@@ -27,6 +27,43 @@ Slash::Slash(Suit suit, int number) : BasicCard(suit, number)
     single_target = true;
 }
 
+// Slash probes the nearest seats first, with sibling order breaking ties.
+// The same hand can contain many Slashes. Pin the order across nested queries
+// but check actual seat numbers: a swap need not change the living roster.
+static QList<const Player *> slashTargetOrder(const Player *player)
+{
+    const auto living = player->getAliveSiblings(true);
+    const int count = player->getSiblings(true).size();
+    const int origin = player->getSeat();
+    static thread_local QList<const Player *> roster, ordered;
+    static thread_local QList<int> numbers;
+    static thread_local const Player *source = nullptr;
+    static thread_local int lastCount = 0, lastOrigin = 0;
+    if (source == player && origin == lastOrigin && count == lastCount
+        && roster.isSharedWith(living) && numbers.size() == living.size()
+        && std::equal(living.cbegin(), living.cend(), numbers.cbegin(),
+                      [](const Player *p, int seat) { return p->getSeat() == seat; }))
+        return ordered;
+
+    roster = living;
+    source = player;
+    lastOrigin = origin;
+    lastCount = count;
+    numbers.clear();
+    numbers.reserve(living.size());
+    for (const Player *p : living) numbers.append(p->getSeat());
+    ordered = living;
+    ordered.removeOne(player);
+    const auto gap = [origin, count](const Player *p) {
+        const int distance = qAbs(p->getSeat() - origin);
+        return qMin(distance, count - distance);
+    };
+    std::stable_sort(ordered.begin(), ordered.end(), [&](const Player *a, const Player *b) {
+        return gap(a) < gap(b);
+    });
+    return ordered;
+}
+
 bool Slash::IsAvailable(const Player *player, const Card *slash, bool)
 {
     Card *temporary = slash ? nullptr : new Slash(Card::NoSuit, 0);
@@ -37,18 +74,8 @@ bool Slash::IsAvailable(const Player *player, const Card *slash, bool)
     const auto retire = qScopeGuard([temporary] {
         if (temporary) temporary->deleteLater();
     });
-    // Any valid target answers; probe the nearest seats first, since an in-range
-    // target usually sits beside the player. Seat gaps keep the sort free of rule queries.
-    QList<const Player *> siblings = player->getAliveSiblings();
-    const int seats = player->getSiblings(true).size();
-    const auto seatGap = [player, seats](const Player *p) {
-        const int gap = qAbs(p->getSeat() - player->getSeat());
-        return qMin(gap, seats - gap);
-    };
-    std::stable_sort(siblings.begin(), siblings.end(), [&seatGap](const Player *a, const Player *b) {
-        return seatGap(a) < seatGap(b);
-    });
-	foreach (const Player *p, siblings) {
+    const auto siblings = slashTargetOrder(player);
+    for (const Player *p : siblings) {
 		if(slash->targetFilter(QList<const Player *>(),p,player))
 			return true;
 	}
@@ -256,12 +283,12 @@ bool Slash::targetFilter(const QList<const Player *> &targets, const Player *to_
 	if (Self->hasFlag("slashDisableExtraTarget")){
 		if (!to_select->hasFlag("SlashAssignee"))
 			return false;
-	}else if(Self->hasFlag("slashTargetFix")){
-		int n = 0;
-		foreach (const Player *p, Self->getAliveSiblings())
-			if (p->hasFlag("SlashAssignee")) n++;
-		if (n>targets.length()&&!to_select->hasFlag("SlashAssignee"))
-			return false;
+	}else if(Self->hasFlag("slashTargetFix") && !to_select->hasFlag("SlashAssignee")){
+        int assigned = 0;
+        const auto living = Self->getAliveSiblings(true);
+        for (const Player *p : living)
+            if (p != Self && p->hasFlag("SlashAssignee") && ++assigned > targets.size())
+                return false;
 	}
 
     if (Sanguosha->getCurrentCardUseReason()==CardUseStruct::CARD_USE_REASON_PLAY
@@ -269,7 +296,7 @@ bool Slash::targetFilter(const QList<const Player *> &targets, const Player *to_
 		return false;
 
 	int rangefix = 0;
-	const Card *card = Self->getOffensiveHorse();
+    const Card *card = subcards.isEmpty() ? nullptr : Self->getOffensiveHorse();
     if (card&&subcards.contains(card->getId())&&Self->hasOffensiveHorse(card->objectName()))
         rangefix -= qobject_cast<const Horse *>(card->getRealCard())->getCorrect(Self);
 
@@ -300,7 +327,7 @@ bool Slash::targetFilter(const QList<const Player *> &targets, const Player *to_
         return slash_targets > 0 && targets.length() < candidateTargets
             && to_select != Self && !Self->isProhibited(to_select, this, targets);
     }
-	card = Self->getWeapon();
+    card = subcards.isEmpty() ? nullptr : Self->getWeapon();
 	if (card&&subcards.contains(card->getId())&&Self->hasWeapon(card->objectName()))
         rangefix += qobject_cast<const Weapon *>(card->getRealCard())->getRange(Self) - Self->getAttackRange(false);
 
@@ -1405,7 +1432,8 @@ bool Snatch::targetFilter(const QList<const Player *> &targets, const Player *to
 		||targets.length()>=1+Sanguosha->correctCardTarget(TargetModSkill::ExtraTarget,Self,this))
         return false;
     int rangefix = 0;
-    if (Self->getOffensiveHorse() && subcards.contains(Self->getOffensiveHorse()->getId()))
+    const auto *horse = subcards.isEmpty() ? nullptr : Self->getOffensiveHorse();
+    if (horse && subcards.contains(horse->getId()))
         rangefix += 1;
     if (getSkillName() == "jixi")
         rangefix += 1;

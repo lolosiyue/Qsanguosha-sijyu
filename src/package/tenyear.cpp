@@ -1,4 +1,5 @@
 #include "tenyear.h"
+#include "skill-owner-index.h"
 #include <QScopeGuard>
 #include "skill-instance-utils.h"
 //#include "settings.h"
@@ -16,6 +17,8 @@
 #include "wind.h"
 #include "mobile.h"
 #include "game-rng.h"
+#include "util.h"
+#include "room-roster.h"
 #include "skill-dialog-info.h"
 #include <QRandomGenerator>
 
@@ -403,9 +406,10 @@ public:
 	QString limitPattern(const Player *target) const
 	{
 		QStringList limits;
-		foreach (QString mark, target->getMarkNames()) {
-			if (mark.contains("_zhizheLimit"))
-				limits << mark.split("_").first();
+		const auto state = target->markSnapshot();
+		for (auto it = state.cbegin(); it != state.cend(); ++it) {
+			if (it.key().contains(QStringLiteral("_zhizheLimit")))
+				limits << it.key().split("_").first();
 		}
 		return limits.join(",");
 	}
@@ -1633,24 +1637,35 @@ public:
 		room->sendCompulsoryTriggerLog(player, this);
 
 		QList<ServerPlayer *> players;
-		ServerPlayer *p = player->getNextAlive();
-		while (p!=player){
+		players.reserve(room->getAlivePlayers().size());
+		for (ServerPlayer *p = player->getNextAlive(); p != player; p = p->getNextAlive())
 			players << p;
-			p = p->getNextAlive();
-		}
 		players << player;
 
-		foreach (ServerPlayer *to, players) {
-			if(to->isDead()) continue;
+		int exhaustedSize = -1;
+		for (ServerPlayer *to : std::as_const(players)) {
+			if (to->isDead()) continue;
+			if (exhaustedSize >= 0) {
+				// No availability or card-use callback can run on this suffix.
+				// Still consume every bounded draw of each living seat's shuffle.
+				qsanShufflePositions(exhaustedSize, [](int, int) {});
+				continue;
+			}
+
 			QList<int> ids = room->getDrawPile();
 			qsanShuffle(ids);
-			foreach (int id, ids) {
-				const Card *c = Sanguosha->getCard(id);
-				if (c->isKindOf("Horse")&&c->isAvailable(to)){
-					room->useCard(CardUseStruct(c, to));
-					break;
-				}
+			bool sawHorse = false;
+			for (int id : std::as_const(ids)) {
+				const Card *card = Sanguosha->getCard(id);
+				if (!card->isKindOf("Horse")) continue;
+				// Even an unusable horse may be legal for the next player.
+				// Both isAvailable and useCard may also change the live deck.
+				sawHorse = true;
+				if (!card->isAvailable(to)) continue;
+				room->useCard(CardUseStruct(card, to));
+				break;
 			}
+			if (!sawHorse) exhaustedSize = ids.size();
 		}
 	}
 };
@@ -1702,11 +1717,17 @@ public:
 				if (death.who != player || player != room->getCurrent())
 					return false;
 			}
-			foreach (ServerPlayer *p, room->getAllPlayers(true)) {
-				int mark = p->getMark("&shouli_debuff-Clear");
-				if (mark<1) continue;
+			const auto seats = room->getAllPlayers(true);
+			const QString debuff = QStringLiteral("&shouli_debuff-Clear");
+			ServerPlayer *first = RoomRoster::firstMarked(seats, debuff, RoomRoster::MarkTest::Positive);
+			if (!first) return false;
+			// Other marks can change while filtering the preceding seat's cards.
+			for (qsizetype i = seats.indexOf(first); i < seats.size(); ++i) {
+				ServerPlayer *p = seats.at(i);
+				const int mark = p->getMark(debuff);
+				if (mark < 1) continue;
 				room->removePlayerMark(p, "@skill_invalidity", mark);
-				room->setPlayerMark(p, "&shouli_debuff-Clear", 0);
+				room->setPlayerMark(p, debuff, 0);
 	
 				foreach(ServerPlayer *p2, room->getAllPlayers())
 					room->filterCards(p2, p2->getCards("he"), false);
@@ -3382,6 +3403,9 @@ public:
 				}
 			}
 		} else {
+			if (data.userType() == qMetaTypeId<CardsMoveOneTimeStruct>()
+				&& static_cast<const CardsMoveOneTimeStruct *>(data.constData())->to_place != Player::DiscardPile)
+				return false;
 			CardsMoveOneTimeStruct move = data.value<CardsMoveOneTimeStruct>();
 			if (move.to_place==Player::DiscardPile && player->hasFlag("CurrentPlayer")&&player->hasSkill(objectName(),true)) {
 				foreach (int id, move.card_ids) {
@@ -4870,7 +4894,7 @@ public:
 
 	bool isSkillValid(const Player *player, const Skill *skill) const
 	{
-		return player->getMark("yinzhiBf-SelfClear")<1||!player->hasFlag("CurrentPlayer")||skill->getFrequency(player)==Compulsory;
+		return player->getMark(QStringLiteral("yinzhiBf-SelfClear"))<1||!player->hasFlag(QStringLiteral("CurrentPlayer"))||skill->getFrequency(player)==Compulsory;
 	}
 };
 
@@ -5450,6 +5474,8 @@ public:
 				guXianlueClear(room, from);
 			return false;
 		}
+		if (event == CardsMoveOneTime && data.userType() == qMetaTypeId<CardsMoveOneTimeStruct>()
+			&& !static_cast<const CardsMoveOneTimeStruct *>(data.constData())->from) return false;
 		if (room->findPlayersBySkillName("xianlue").isEmpty()) return false;
 		if (event == Damaged) {
 			const DamageStruct damage = data.value<DamageStruct>();
@@ -8083,20 +8109,23 @@ public:
 
 	QString limitPattern(const Player *target, const Card *card) const
 	{
-		if(!card->hasTip("dianlun")&&target->handCards().contains(card->getId())){
-			foreach (const Player *p, target->getAliveSiblings(true)) {
-				if(p->hasSkill("shugang",true)){
-					foreach (QString m, p->getMarkNames()) {
-						if(m.contains("&shugang+2:+")){
-							m.remove("&shugang+2:+");
-							m.remove("-Clear");
-							return ".|.|"+m;
-						}
-					}
-				}
-			}
-		}
-		return "";
+        if (card->hasTip("dianlun") || !target->hasHandCardId(card->getId())) return "";
+        const QString skill = QStringLiteral("shugang");
+        QString pattern = QStringLiteral("");
+        SkillOwnerIndex::visitLivingHolders(target, skill, true, [&](const Player *p) {
+            if (!p->hasSkill(skill, true)) return false;
+            const auto state = p->markSnapshot();
+            for (auto it = state.cbegin(); it != state.cend(); ++it) {
+                if (!it.key().contains(QStringLiteral("&shugang+2:+"))) continue;
+                QString mark = it.key();
+                mark.remove("&shugang+2:+");
+                mark.remove("-Clear");
+                pattern = ".|.|" + mark;
+                return true;
+            }
+            return false;
+        });
+        return pattern;
 	}
 };
 
@@ -13908,7 +13937,7 @@ public:
 
 	bool isSkillValid(const Player *player, const Skill *skill) const override
 	{
-		if (!player || player->getMark("&zhengong-Clear") <= 0) return true;
+		if (!player || player->getMark(QStringLiteral("&zhengong-Clear")) <= 0) return true;
 		if (!skill || skill->inherits("InvaliditySkill")) return true;
 		return skill->getFrequency(player) == Skill::Compulsory;
 	}

@@ -1200,8 +1200,8 @@ QixingCard::QixingCard()
 
 void QixingCard::onUse(Room *room, CardUseStruct &card_use) const
 {
-    QList<int> pile = card_use.from->getPile("stars");
-    QList<int> subCards = card_use.card->getSubcards();
+    const auto pile = qsanToSet(card_use.from->getPile(QStringLiteral("stars")));
+    const auto subCards = card_use.card->getSubcards();
     QList<int> to_handcard, to_pile;
     foreach (int id, subCards) {
         if (pile.contains(id))
@@ -1248,28 +1248,45 @@ public:
 
     bool willThrowSelectedCards() const override { return false; }
 
+    static int selectableId(const Card *card)
+    {
+        if (!card || card->isEquipped() || card->hasFlag(QStringLiteral("using"))) return -1;
+        return card->getEffectiveId();
+    }
+
     bool canSelectCard(const ActiveSkillRequest &request, const Card *to_select) const override
     {
-        if (!request.initiator || !to_select || to_select->isEquipped() || to_select->hasFlag("using")) return false;
-        if (request.selectedCardIds.size() >= 2 * request.initiator->getPile("stars").size()) return false;
-        const int id = to_select->getEffectiveId();
-        return id >= 0 && !request.selectedCardIds.contains(id) && (request.initiator->handCards().contains(id)
-            || request.initiator->getPile("stars").contains(id));
+        if (!request.initiator) return false;
+        const int id = selectableId(to_select);
+        if (id < 0 || request.selectedCardIds.contains(id)) return false;
+        const auto stars = request.initiator->getPile(QStringLiteral("stars"));
+        return request.selectedCardIds.size() < 2 * stars.size()
+            && (stars.contains(id) || request.initiator->hasHandCardId(id));
     }
 
     bool cardSelectionFeasible(const ActiveSkillRequest &request) const override
     {
-        if (request.selectedCardIds.isEmpty() || request.selectedCardIds.size() % 2 != 0) return false;
-        ActiveSkillRequest selection = request;
-        selection.selectedCardIds.clear();
-        int hand = 0, pile = 0;
-        for (int id : request.selectedCardIds) {
-            const Card *card = Sanguosha->getCard(id);
-            if (!card || !canSelectCard(selection, card)) return false;
-            selection.selectedCardIds << id;
-            if (request.initiator->getPile("stars").contains(id)) ++pile; else ++hand;
+        const auto &ids = request.selectedCardIds;
+        if (!request.initiator || ids.isEmpty() || ids.size() % 2 != 0) return false;
+        const auto stars = request.initiator->getPile(QStringLiteral("stars"));
+        if (ids.size() > 2 * stars.size()) return false;
+
+        // Index this validation only. A response or a nested move can change
+        // either zone before effect(), which takes its own snapshot.
+        const auto inPile = qsanToSet(stars);
+        const auto inHand = qsanToSet(request.initiator->handCards());
+        QSet<int> selected;
+        selected.reserve(ids.size());
+        qsizetype fromPile = 0;
+        for (int id : ids) {
+            const int effective = selectableId(Sanguosha->getCard(id));
+            if (effective < 0 || selected.contains(effective)
+                || (!inPile.contains(effective) && !inHand.contains(effective))) return false;
+            // Match the request's physical ID order even for a wrapped card.
+            selected.insert(id);
+            if (inPile.contains(id)) ++fromPile;
         }
-        return hand == pile;
+        return 2 * fromPile == ids.size();
     }
 
     const Card *createCard(const ActiveSkillRequest &request) const override
@@ -1290,10 +1307,11 @@ public:
         ServerPlayer *target = ctx.invoker;
         if (!target || !target->isAlive() || !ctx.use_card) return FinishSkill;
         QList<int> toHand, toPile;
-        const QList<int> pile = target->getPile("stars");
+        const auto pile = qsanToSet(target->getPile(QStringLiteral("stars")));
+        const auto hand = qsanToSet(target->handCards());
         for (int id : ctx.use_card->getSubcards()) {
             if (pile.contains(id)) toHand << id;
-            else if (target->handCards().contains(id)) toPile << id;
+            else if (hand.contains(id)) toPile << id;
             else return FinishSkill;
         }
         if (toHand.isEmpty() || toHand.size() != toPile.size()) return FinishSkill;
@@ -1324,16 +1342,20 @@ public:
     TriggerList triggerable(TriggerEvent event, Room *, ServerPlayer *player, QVariant &data) const override
     {
         if (!player || !player->isAlive() || !player->hasSkill(objectName())) return {};
-        if (event == DrawNCards && data.value<DrawStruct>().reason == "InitialHandCards") return {{player, {objectName()}}};
-        if (event == EventPhaseEnd && player->getPhase() == Player::Draw && !player->getPile("stars").isEmpty()) return {{player, {objectName()}}};
+        if (event == DrawNCards && data.value<DrawStruct>().reason == QStringLiteral("InitialHandCards")) return {{player, {objectName()}}};
+        if (event == EventPhaseEnd && player->getPhase() == Player::Draw && !player->getPile(QStringLiteral("stars")).isEmpty()) return {{player, {objectName()}}};
         return {};
     }
     bool collectTriggerContexts(TriggerEvent event, Room *room, ServerPlayer *player, QVariant &data,
                                 QList<SkillContext> &contexts) const override
     {
         if (event != AfterDrawNCards) return false;
-        if (!player || !player->isAlive() || data.value<DrawStruct>().reason != "InitialHandCards") return true;
-        for (const QVariant &value : player->getTag("QixingInitialDraw").toList()) {
+        if (!player || !player->isAlive()) return true;
+        // A receipt can outlive the original skill. Most seats have none.
+        const auto receipts = player->getTag(QStringLiteral("QixingInitialDraw")).toList();
+        if (receipts.isEmpty() || data.value<DrawStruct>().reason != QStringLiteral("InitialHandCards")) return true;
+        contexts.reserve(contexts.size() + receipts.size());
+        for (const QVariant &value : receipts) {
             const QVariantMap receipt = value.toMap();
             ServerPlayer *owner = room->findPlayerByObjectName(receipt.value("owner").toString(), true);
             if (!owner) continue;
@@ -1378,10 +1400,11 @@ public:
         if (!target->isAlive()) return false;
         if (event == DrawNCards) {
             DrawStruct draw = ctx.original_data->value<DrawStruct>();
-            draw.num += getEffectiveAmount(ctx);
+            const int amount = getEffectiveAmount(ctx);
+            draw.num += amount;
             ctx.original_data->setValue(draw);
-            QVariantList receipts = target->getTag("QixingInitialDraw").toList();
-            receipts << QVariantMap{{"owner", owner->objectName()}, {"instance", ctx.instanceID}, {"amount", getEffectiveAmount(ctx)}};
+            QVariantList receipts = target->getTag(QStringLiteral("QixingInitialDraw")).toList();
+            receipts << QVariantMap{{"owner", owner->objectName()}, {"instance", ctx.instanceID}, {"amount", amount}};
             target->setTag("QixingInitialDraw", receipts);
             room->sendCompulsoryTriggerLog(owner, this);
         } else {
@@ -1389,8 +1412,10 @@ public:
             if (count <= 0) return false;
             const Card *cards = room->askForExchange(target, objectName(), count, count);
             if (!cards || cards->subcardsLength() != count) return false;
-            for (int id : cards->getSubcards()) if (!target->handCards().contains(id)) return false;
-            target->addToPile("stars", cards->getSubcards(), false);
+            const auto ids = cards->getSubcards();
+            const auto hand = qsanToSet(target->handCards());
+            for (int id : ids) if (!hand.contains(id)) return false;
+            target->addToPile(QStringLiteral("stars"), ids, false);
         }
         return false;
     }
