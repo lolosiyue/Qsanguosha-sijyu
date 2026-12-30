@@ -40,6 +40,7 @@ struct ClientLiveSessionOptions
     // Keeping this injectable leaves the transport session usable in bridges
     // and protocol fixtures that do not construct an Engine.
     QJsonObject localRulesBundle;
+    QVariantMap personalStyleBinding;
 };
 
 class ClientLiveSession final : public QObject
@@ -59,6 +60,7 @@ public:
     bool requestManagedGameStart(QString *error = nullptr);
     quint64 generation() const;
     ClientLiveSessionOptions options() const { return m_options; }
+    const QVariantMap &submittedPersonalStyleBinding() const { return m_submittedPersonalStyleBinding; }
 
     bool requestSignup(QString *error = nullptr);
     bool sendControl(QSanProtocol::CommandType command, const QVariant &payload,
@@ -99,6 +101,7 @@ private:
     ClientCore *m_core = nullptr;
     QPointer<ClientSocket> m_socket;
     ClientLiveSessionOptions m_options;
+    QVariantMap m_submittedPersonalStyleBinding;
     QSanProtocol::ProtocolCodecRouter m_router;
     QSanProtocol::ClientSessionController m_session;
     QTimer m_phaseTimer;

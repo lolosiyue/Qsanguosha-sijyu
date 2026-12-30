@@ -271,6 +271,8 @@ QVariantMap SignupRequestPayload::toVariant() const
         object.insert(QStringLiteral("rules_bundle"), rulesBundle.toVariantMap());
     if (hasMaxPlayers)
         object.insert(QStringLiteral("max_players"), maxPlayers);
+    if (!personalStyleBinding.isEmpty())
+        object.insert(QStringLiteral("personal_style_binding"), personalStyleBinding);
     return object;
 }
 
@@ -330,6 +332,9 @@ bool SignupRequestPayload::parse(const QVariant &value, SignupRequestPayload *pa
         parsed.hasMaxPlayers = true;
         parsed.maxPlayers = parsedMaxPlayers;
     }
+    const QVariant bindingValue = object.value(QStringLiteral("personal_style_binding"));
+    if (bindingValue.userType() == QMetaType::QVariantMap)
+        parsed.personalStyleBinding = bindingValue.toMap();
     *payload = parsed;
     return true;
 }

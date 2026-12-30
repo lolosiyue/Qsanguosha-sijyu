@@ -17,7 +17,7 @@ class RoomNotifier
 {
 public:
     explicit RoomNotifier(Room &room);
-    QList<ServerPlayer *> resolveRecipients(const QList<ServerPlayer *> &players) const;
+    QList<ServerPlayer *> resolveRecipients(const QList<ServerPlayer *> &players, bool observedOnly = false) const;
 
     bool doNotify(ServerPlayer *player, int command, const char *arg);
     bool doNotify(ServerPlayer *player, int command, const QVariant &arg);
@@ -25,6 +25,8 @@ public:
     bool doBroadcastNotify(const QList<ServerPlayer *> &players, int command, const char *arg);
     bool doBroadcastNotify(int command, const QVariant &arg);
     bool doBroadcastNotify(const QList<ServerPlayer *> &players, int command, const QVariant &arg);
+    void notifyGameOver(ServerPlayer *receiver, const QVariantMap &body,
+                        quint64 personalStyleConnection);
     // Receivers must already be resolved; private bodies are sent without forwarding.
     bool notifyMoveCards(int moveId, bool isLostPhase, const QList<CardsMoveStruct> &moves,
                          bool visible, const QList<ServerPlayer *> &players);

@@ -1,4 +1,6 @@
+#include "author-session.h"
 #include "client.h"
+#include "character-growth-profile.h"
 #include "correction-trace.h"
 #include "build-features.h"
 #include "controller-interaction-contract.h"
@@ -39,6 +41,7 @@
 #include <QSet>
 #include <QJsonDocument>
 #include <QDebug>
+#include <QHostAddress>
 #include <QElapsedTimer>
 #include <QDateTime>
 #include <QCoreApplication>
@@ -328,6 +331,10 @@ Client::Client(QObject *parent, const QString &filename, ClientSocket *injectedS
 				options.host.truncate(separator);
 			}
 		}
+		if (options.host.compare(QLatin1String("localhost"), Qt::CaseInsensitive) == 0
+			|| QHostAddress(options.host).isLoopback())
+			if (!AuthorSession::isActive())
+				options.personalStyleBinding = CharacterGrowthProfile::binding();
 		m_liveSession->connectToServer(options, injectedSocket);
 	} else {
 		recorder = nullptr;
@@ -624,15 +631,36 @@ void Client::processLiveProtocolMessage(const ProtocolMessage &message)
 		return;
 	}
 
+	ProtocolMessage publicMessage = message;
+	if (message.command == S_COMMAND_GAME_OVER && message.type == ProtocolMessageType::Notification
+		&& message.source == ProtocolEndpoint::Room && message.destination == ProtocolEndpoint::Client) {
+		QVariantMap result = message.payload.toMap();
+		const QVariant evidence = result.take(QStringLiteral("personal_style"));
+		if (evidence.isValid()) {
+			publicMessage.payload = result;
+			if (!AuthorSession::isActive() && m_original_self && m_liveSession) {
+				QString error;
+				QStringList creditedDirections;
+				CharacterGrowthProfile::recordMatch(evidence.toMap(),
+					m_liveSession->submittedPersonalStyleBinding(),
+					m_original_self->objectName(), m_original_self->getGeneralName(),
+					&creditedDirections, &error);
+				if (!error.isEmpty())
+					qWarning().noquote() << error;
+				if (!creditedDirections.isEmpty())
+					emit characterGrowthProgressChanged(creditedDirections);
+			}
+		}
+	}
 	if (recorder != nullptr
-		&& ProtocolPayloadRegistry::isReplayEligible(message, false)) {
+		&& ProtocolPayloadRegistry::isReplayEligible(publicMessage, false)) {
 		QString replayError;
-		if (!recorder->recordMessage(message, &replayError)) {
+		if (!recorder->recordMessage(publicMessage, &replayError)) {
 			failProtocol(QStringLiteral("Replay recording failed: %1").arg(replayError));
 			return;
 		}
 	}
-	dispatchProtocolMessage(message, false);
+	dispatchProtocolMessage(publicMessage, false);
 }
 
 bool Client::dispatchProtocolMessage(const ProtocolMessage &message, bool replayInput)

@@ -1149,7 +1149,8 @@ QList<ProtocolFlowDescriptor> buildDescriptors()
     result.last().requiredFields << QStringLiteral("reconnect_requested")
                                  << QStringLiteral("screen_name")
                                  << QStringLiteral("avatar");
-    result.last().optionalFields << QStringLiteral("room_id");
+    result.last().optionalFields << QStringLiteral("room_id")
+                                 << QStringLiteral("personal_style_binding");
     result.append(flow(ProtocolMessageType::Reply,
                        ProtocolEndpoint::Lobby, ProtocolEndpoint::Client,
                        S_COMMAND_SIGNUP, "S_COMMAND_SIGNUP",
@@ -1194,6 +1195,7 @@ QList<ProtocolFlowDescriptor> buildDescriptors()
     ROOM_NOTIFICATION(S_COMMAND_SPEAK, "Client::speak", "ChatMessagePayload");
     ROOM_NOTIFICATION(S_COMMAND_GAME_START, "Client::startGame", "GameStartPayload");
     ROOM_NOTIFICATION(S_COMMAND_GAME_OVER, "Client::gameOver", "GameOverPayload");
+    result.last().optionalFields << QStringLiteral("personal_style");
     ROOM_NOTIFICATION(S_COMMAND_CHANGE_HP, "Client::hpChange", "HpChangePayload");
     ROOM_NOTIFICATION(S_COMMAND_CHANGE_MAXHP, "Client::maxhpChange", "MaxHpChangePayload");
     ROOM_NOTIFICATION(S_COMMAND_KILL_PLAYER, "Client::killPlayer", "PlayerIdentityPayload");

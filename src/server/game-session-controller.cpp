@@ -1,11 +1,15 @@
 #include "game-session-controller.h"
 #include "headless-replay-session.h"
+#include "physical-deck.h"
 
 #include "ai.h"
+#include "ai-decision-coordinator.h"
 #include "banpair.h"
 #include "card-movement-service.h"
+#include "character-growth-definition.h"
 #include "engine.h"
 #include "engine-runtime-context.h"
+#include "external-agent.h"
 #include "gamerule.h"
 #include "generalselector.h"
 #include "protocol/gameplay/simple-choice-payloads.h"
@@ -31,6 +35,7 @@
 #include "standard.h"
 
 #include <QFile>
+#include <QJsonArray>
 #include <QScopeGuard>
 #include <QSet>
 #include <algorithm>
@@ -284,7 +289,8 @@ void GameSessionController::gameOver(const QString &winner, TerminationCause cau
 		{QStringLiteral("winner_tokens"), winnerTokens},
 		{QStringLiteral("roles"), all_roles}};
 	m_room.notifyResolutionState(QStringLiteral("reset"));
-	m_room.doBroadcastNotify(S_COMMAND_GAME_OVER, arg);
+	m_room.notifyGameOverWithPersonalStyle(arg, cause == TerminationCause::GameOver
+		&& !winner.isEmpty() && winner != QLatin1String("."));
 	throw GameFinished;
 }
 
@@ -622,11 +628,34 @@ void GameSessionController::assignGeneralsForPlayers(const QList<ServerPlayer *>
 		}
 	}
 
+	if (toAssign.isEmpty()) return;
 	const int max_choice = Config.value("MaxChoice", 5).toInt();
 	const int total = Sanguosha->getGeneralCount();
 	const int max_available = (total - existed.size()) / toAssign.length();
 	const int choice_count = qMin(max_choice, max_available);
 	QStringList choices = Sanguosha->getRandomGenerals(total - existed.size(), existed);
+	if (QSanCards::extraIdentityDeckSets(m_room.getMode())) {
+		// Deal one legal version ID per seat before offering anyone a second option.
+		for (ServerPlayer *player : toAssign) player->clearSelected();
+		for (int round = 0; round < qMax(1, max_choice) && !choices.isEmpty(); ++round) {
+			bool assigned = false;
+			for (ServerPlayer *player : toAssign) {
+				const QString choice = player->findReasonable(choices, true);
+				if (choice.isEmpty()) continue;
+				player->addToSelected(choice);
+				choices.removeOne(choice);
+				assigned = true;
+			}
+			if (!assigned) break;
+		}
+		for (ServerPlayer *player : toAssign) {
+			QStringList hidden;
+			for (int i = 0; i < player->getSelected().size(); ++i) hidden << QStringLiteral("unknown");
+			m_room.doAnimate(S_ANIMATE_HUASHEN, player->objectName(), hidden.join(":"));
+		}
+		if (m_room.thread) m_room.thread->delay();
+		return;
+	}
 
 	foreach(ServerPlayer*player, toAssign){
 		player->clearSelected();
@@ -706,6 +735,24 @@ void GameSessionController::assignGeneralsForPlayersOfJianGeDefenseMode(const QL
 	}
 }
 
+ServerPlayer *GameSessionController::personalStyleSeat(const QString &generalId) const
+{
+	if (m_room.isAuthorStandalone() || generalId.isEmpty() || Config.EnableHegemony || Config.Enable2ndGeneral
+		|| m_room.isWorkSession() || m_room.isTakeoverSession() || m_room.scenario
+		|| !m_room.property("to_test").toString().isEmpty()
+		|| !Server::forcedGeneral.isEmpty() || !Server::forcedHeadlessGeneral.isEmpty()
+		|| !Server::forcedHeadlessGeneral2.isEmpty()
+		|| !(isNormalGameMode(m_room.mode) || m_room.mode == QStringLiteral("03_1v2")))
+		return nullptr;
+	ServerPlayer *owner = m_room.getOwner();
+	const General *general = Sanguosha->getGeneral(generalId);
+	if (!owner || !general || ServerInfo.BanPackages.contains(general->getPackage())
+		|| !m_room.personalStyleBindingIsLocal(owner))
+		return nullptr;
+	return m_room.personalStyleBinding(owner).value(QStringLiteral("general_id")).toString() == generalId
+		? owner : nullptr;
+}
+
 void GameSessionController::chooseGenerals(QList<ServerPlayer *> players)
 {
 	m_preparationPhase = PreparationPhase::ChoosingGenerals;
@@ -714,11 +761,21 @@ void GameSessionController::chooseGenerals(QList<ServerPlayer *> players)
 		RoomThreadHegemony::chooseGenerals(&m_room);
 		return;
 	}
+	const auto selectPersonaGeneral = [this](ServerPlayer *player, const QString &reason) {
+		const auto endpoint = m_room.externalAgent(player->objectName());
+		const auto candidates = player->getSelected();
+		QString answer;
+		if (endpoint && endpoint->personaEnabled() && candidates.size() > 1)
+			m_room.m_aiDecisions->decideGeneral(player, candidates, QString(), reason, answer, true);
+		return answer;
+	};
 	// NoHiddenGeneral and QSAN_NO_HIDDEN_GENERAL skip the opening conceal.
 	const bool concealHiddenGenerals = Config.concealOpeningHiddenGenerals();
 	if (Config.Enable2ndGeneral)
 		Config.Enable2ndGeneral = m_room.mode!="02_1v1"&&m_room.mode!="06_3v3"&&m_room.mode!="06_XMode"&&m_room.mode!="04_1v3";
 	if (players.isEmpty()) players = m_room.getPlayers();
+	const QString companionId = CharacterGrowthDefinition::neutral().value(QStringLiteral("id")).toString();
+	ServerPlayer *companionSeat = personalStyleSeat(companionId);
 	// for lord.
 	QString general = "sujiang";
 	ServerPlayer*the_lord = m_room.getLord();
@@ -745,7 +802,13 @@ void GameSessionController::chooseGenerals(QList<ServerPlayer *> players)
 				}
 			}else
 				lord_list = Sanguosha->getRandomLords();
-			general = m_room.askForGeneral(the_lord, lord_list, QString(), "for_lord");
+			QString defaultChoice;
+			if (the_lord == companionSeat) {
+				if (!lord_list.isEmpty())
+					defaultChoice = lord_list.at(qsanRandomBounded(lord_list.size()));
+				lord_list.prepend(companionId);
+			}
+			general = m_room.askForGeneral(the_lord, lord_list, defaultChoice, "for_lord");
 		}
 		the_lord->setGeneralName(general);
 		m_room.notifyProperty(the_lord, the_lord, "general");
@@ -782,9 +845,27 @@ void GameSessionController::chooseGenerals(QList<ServerPlayer *> players)
 	}
 
 	assignGeneralsForPlayers(players);
+	const bool uniqueDraft = QSanCards::extraIdentityDeckSets(m_room.mode) > 0;
+	QHash<QString, ServerPlayer *> reserved;
+	if (uniqueDraft) {
+		for (ServerPlayer *seat : m_room.getPlayers()) {
+			for (const QString &id : seat->getSelected()) reserved.insert(id, seat);
+			for (const QString &id : {seat->getGeneralName(), seat->getGeneral2Name(),
+					seat->property("yinni_general").toString(), seat->property("yinni_general2").toString()})
+				if (!id.isEmpty()) reserved.insert(id, seat);
+		}
+	}
 	foreach(ServerPlayer*player, players){
 		QStringList selected = player->getSelected();
+		const QStringList original = selected;
 		selected = triggerPreSelectionSkills(player, selected, "for_general");
+		if (player == companionSeat && !selected.contains(companionId))
+			selected.prepend(companionId);
+		if (uniqueDraft) {
+			qsanRemoveIf(selected, [&](const QString &id) { return reserved.value(id, player) != player; });
+			if (selected.isEmpty()) selected = original;
+			for (const QString &id : selected) reserved.insert(id, player);
+		}
 		player->clearSelected();
 		foreach(const QString &gen, selected)
 			player->addToSelected(gen);
@@ -797,14 +878,27 @@ void GameSessionController::chooseGenerals(QList<ServerPlayer *> players)
 		bool playerChose = false;
 		if (player->m_isClientResponseReady){
 			clientChoice = player->getClientReply().toString();
-			if (player->getSelected().contains(clientChoice) || Config.FreeChoose)
+			if (player->getSelected().contains(clientChoice) || (Config.FreeChoose && clientChoice != companionId
+					&& (!uniqueDraft || !reserved.contains(clientChoice))))
 				playerChose = true;
 		}
 		QString chosen;
 		if (playerChose)
 			chosen = clientChoice;
-		else
-			chosen = m_room._chooseDefaultGeneral(player);
+		else {
+			// A timeout or automated fallback must use the ordinary candidate pool.
+			if (player == companionSeat) {
+				QStringList ordinary = player->getSelected();
+				ordinary.removeAll(companionId);
+				if (!ordinary.isEmpty()) {
+					player->clearSelected();
+					for (const auto &candidate : ordinary)
+						player->addToSelected(candidate);
+				}
+			}
+			chosen = selectPersonaGeneral(player, QStringLiteral("for_general"));
+			if (chosen.isEmpty()) chosen = m_room._chooseDefaultGeneral(player);
+		}
 
 		if (chosen.isEmpty() || !Sanguosha->getGeneral(chosen)) {
 			const QString reason = QStringLiteral("No legal general candidate for %1").arg(player->objectName());
@@ -818,6 +912,7 @@ void GameSessionController::chooseGenerals(QList<ServerPlayer *> players)
 			return;
 		}
 
+		if (uniqueDraft) reserved.insert(chosen, player);
 		if (!playerChose)
 			triggerGeneralNotChosen(player, player->getSelected(), chosen, "for_general");
 
@@ -837,8 +932,16 @@ void GameSessionController::chooseGenerals(QList<ServerPlayer *> players)
 
 		m_room.doBroadcastRequest(players, S_COMMAND_CHOOSE_GENERAL);
 		foreach(ServerPlayer*player, players){
-			if ((player->m_isClientResponseReady&&m_room._setPlayerGeneral(player, player->getClientReply().toString(), false))
-				||m_room._setPlayerGeneral(player, m_room._chooseDefaultGeneral(player), false)){
+			const QString reply = player->getClientReply().toString();
+			bool selected = player->m_isClientResponseReady
+				&& (!uniqueDraft || player->getSelected().contains(reply))
+				&& m_room._setPlayerGeneral(player, reply, false);
+			if (!selected) {
+				QString choice = selectPersonaGeneral(player, QStringLiteral("for_general2"));
+				if (choice.isEmpty()) choice = m_room._chooseDefaultGeneral(player);
+				selected = m_room._setPlayerGeneral(player, choice, false);
+			}
+			if (selected) {
 				if(concealHiddenGenerals && player->hasHideSkill(2)){
 					m_room.setPlayerProperty(player, "yinni_general2", player->getGeneral2Name());
 					player->setGeneral2Name("yinni_hide");
@@ -877,6 +980,11 @@ void GameSessionController::chooseGeneralsOfJianGeDefenseMode()
 		if (player->property("jiange_defense_type").toString() != "general"){ // randomly chosen
 			QStringList selected = player->getSelected();
 			result = selected.at(qsanRandomBounded(selected.length()));
+		} else {
+			QStringList selected;
+			if (m_room.m_aiDecisions->decidePersonaGeneralDraft(player, player->getSelected(),
+				QStringLiteral("for_general"), 1, selected))
+				result = selected.first();
 		}
 		m_room._setPlayerGeneral(player, result, true);
 	}
@@ -894,7 +1002,11 @@ void GameSessionController::chooseGeneralsOfJianGeDefenseMode()
 		m_room.doBroadcastRequest(toAssign, S_COMMAND_CHOOSE_GENERAL);
 		foreach(ServerPlayer*player, toAssign){
 			if (player->m_isClientResponseReady&&m_room._setPlayerGeneral(player, player->getClientReply().toString(), false)) continue;
-			m_room._setPlayerGeneral(player, m_room._chooseDefaultGeneral(player), false);
+			QStringList selected;
+			const QString choice = m_room.m_aiDecisions->decidePersonaGeneralDraft(
+				player, player->getSelected(), QStringLiteral("for_general2"), 1, selected)
+				? selected.first() : m_room._chooseDefaultGeneral(player);
+			m_room._setPlayerGeneral(player, choice, false);
 		}
 	}
 }
@@ -1354,6 +1466,27 @@ void GameSessionController::startGame()
 	if(!m_room.thread) m_room.thread = new RoomThread(&m_room);
 
 	m_room.thread->preparePlayers();
+	const QJsonObject companion = CharacterGrowthDefinition::neutral();
+	const QString companionId = companion.value(QStringLiteral("id")).toString();
+	ServerPlayer *companionSeat = personalStyleSeat(companionId);
+	if (companionSeat && companionSeat->getGeneralName() == companionId) {
+		const QVariantMap binding = m_room.personalStyleBinding(companionSeat);
+		QSet<QString> requested;
+		for (const QString &id : binding.value(QStringLiteral("skill_ids")).toStringList())
+			requested.insert(id);
+		const QJsonArray routes = companion.value(QStringLiteral("routes")).toArray();
+		for (const auto &route : routes) {
+			const QJsonArray choices = route.toObject().value(QStringLiteral("choices")).toArray();
+			QStringList selected;
+			for (const auto &choice : choices) {
+				const QString id = choice.toObject().value(QStringLiteral("skillID")).toString();
+				if (requested.contains(id))
+					selected << id;
+			}
+			if (selected.size() == 1 && !companionSeat->hasSkill(selected.first()))
+				m_room.acquireSkill(companionSeat, selected.first());
+		}
+	}
 	// Flush the completed initial roster before snapshots and GAME_START.
 	m_room.thread->flushPlayerUiState();
 	foreach (ServerPlayer *receiver, players)
@@ -1377,6 +1510,8 @@ void GameSessionController::startGame()
     }
 	const QVariant cardCatalog = JsonUtils::toJsonArray(m_room.m_cardMovement->drawPile());
 	if (m_headlessReplay) m_headlessReplay->setCardCatalog(cardCatalog);
+	if (!m_room.isAuthorStandalone())
+		m_room.startPersonalStyleCapture(companionSeat);
 	m_room.doBroadcastNotify(S_COMMAND_GAME_START, cardCatalog);
 	m_room.notifyResolutionState(QStringLiteral("reset"));
 

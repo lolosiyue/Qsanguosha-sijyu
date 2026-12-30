@@ -590,6 +590,7 @@ signals:
     void pile_num_changed(int draw_count);
 
     void game_started();
+    void characterGrowthProgressChanged(const QStringList &directions);
     void game_over();
     void standoff();
     void event_received(const QVariant &);

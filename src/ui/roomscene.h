@@ -419,6 +419,9 @@ private:
     void useCard(const Card *card);
     QDialog *prepareResultDialog();
     QPointer<QDialog> m_resultDialog;
+#if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
+    QStringList m_characterGrowthDirections;
+#endif
     void fillTable(QTableWidget *table, const QList<const ClientPlayer *> &players);
     void fillTable(QTableWidget *table, const QList<const ClientPlayer *> &players,
         const QMap<QString, PlayerRecordStruct *> &record_map);
@@ -604,6 +607,9 @@ signals:
     void return_to_start();
     // Desktop works use the normal result table with work-specific navigation.
     void scenarioWorkResultDialogCreated(QDialog *dialog);
+#if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
+    void characterGrowthResultDialogCreated(QDialog *dialog, const QStringList &directions);
+#endif
     void game_over_dialog_rejected();
 };
 

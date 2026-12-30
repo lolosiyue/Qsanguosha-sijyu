@@ -14,6 +14,7 @@
 #include "settings.h"
 
 #include <QSet>
+#include <QVarLengthArray>
 
 using namespace QSanProtocol;
 
@@ -22,24 +23,48 @@ RoomNotifier::RoomNotifier(Room &room)
 {
 }
 
-QList<ServerPlayer *> RoomNotifier::resolveRecipients(const QList<ServerPlayer *> &players) const
+QList<ServerPlayer *> RoomNotifier::resolveRecipients(const QList<ServerPlayer *> &players, bool observedOnly) const
 {
     QList<ServerPlayer *> recipients;
+    // A controller may be outside this list. Its normal resolution also
+    // repairs broken links, so retain that walk while the roster has links.
+    const bool checkControllers = ServerPlayer::hasControllerLinks(players);
+    // A stable full roster is already in delivery order. Only reuse it after
+    // proving that this exact list contains neither nulls nor duplicates.
+    static thread_local QList<ServerPlayer *> uniqueSeats;
+    if (!checkControllers) {
+        if (players.size() <= 1) {
+            if (!players.isEmpty() && players.first()
+                && (!observedOnly || players.first()->hasNotificationConsumer())) return players;
+            return {};
+        }
+        if (observedOnly) {
+            if (!ServerPlayer::anyNotificationConsumer(players)) return {};
+        } else if (uniqueSeats.isSharedWith(players) && uniqueSeats.size() == players.size()) {
+            return players;
+        }
+    }
     QSet<ServerPlayer *> delivered;
     foreach (ServerPlayer *player, players) {
         if (player == nullptr)
             continue;
-        if (!delivered.contains(player)) {
+        if ((!observedOnly || player->hasNotificationConsumer()) && !delivered.contains(player)) {
             delivered.insert(player);
             recipients << player;
         }
 
+        if (!checkControllers) continue;
         ServerPlayer *controller = m_room.getActualController(player);
         if (controller != nullptr && controller != player && controller->isOnline()
+            && (!observedOnly || controller->hasNotificationConsumer())
             && !delivered.contains(controller)) {
             delivered.insert(controller);
             recipients << controller;
         }
+    }
+    if (!checkControllers && !observedOnly && recipients.size() == players.size()) {
+        uniqueSeats = players;
+        return players;
     }
     return recipients;
 }
@@ -54,17 +79,21 @@ bool RoomNotifier::sendPacket(const QList<ServerPlayer *> &receivers, int comman
     message.command = command;
     message.hasPayload = !body.isNull();
     message.payload = body;
-    foreach (ServerPlayer *receiver, receivers) {
-        ProtocolMessage perConnection = message;
-        receiver->sendProtocolMessage(perConnection);
-    }
+    // sendProtocolMessage still allocates the per-connection id under its
+    // outbound lock. No request, numbering callback or replay is coalesced.
+    if (receivers.size() == 1) receivers.first()->sendProtocolMessage(message);
+    else if (!receivers.isEmpty())
+        ServerPlayer::forEachNotificationRecipient(receivers, [&](ServerPlayer *receiver) {
+            receiver->sendProtocolMessage(message);
+        });
     return true;
 }
 
 bool RoomNotifier::broadcast(const QList<ServerPlayer *> &players, int command,
                              const QVariant &body)
 {
-    return sendPacket(resolveRecipients(players), command, body);
+    const bool observedOnly = m_room.property("to_test").toString() == QLatin1String("headless");
+    return sendPacket(resolveRecipients(players, observedOnly), command, body);
 }
 
 bool RoomNotifier::doNotify(ServerPlayer *player, int command, const char *arg)
@@ -109,40 +138,89 @@ bool RoomNotifier::doBroadcastNotify(int command, const QVariant &arg)
     return doBroadcastNotify(m_room.getPlayers(), command, arg);
 }
 
+void RoomNotifier::notifyGameOver(ServerPlayer *receiver, const QVariantMap &body,
+                                  quint64 personalStyleConnection)
+{
+    ProtocolMessage message;
+    message.type = ProtocolMessageType::Notification;
+    message.source = ProtocolEndpoint::Room;
+    message.destination = ProtocolEndpoint::Client;
+    message.command = S_COMMAND_GAME_OVER;
+    message.hasPayload = true;
+    message.payload = body;
+    receiver->sendProtocolMessage(message, {}, personalStyleConnection);
+}
+
 bool RoomNotifier::notifyMoveCards(int moveId, bool isLostPhase,
                                    const QList<CardsMoveStruct> &moves, bool visible,
                                    const QList<ServerPlayer *> &players)
 {
+    if (players.isEmpty()) return true;
     const int command = isLostPhase ? S_COMMAND_LOSE_CARD : S_COMMAND_GET_CARD;
-    JsonArray publicArg;
     if (visible) {
+        JsonArray publicArg;
+        publicArg.reserve(moves.size() + 1);
         publicArg << moveId;
         for (CardsMoveStruct move : moves) {
             move.open = true;
             publicArg << move.toVariant();
         }
+        return sendPacket(players, command, publicArg);
     }
-    // Room resolves and filters recipients once, before rendering private data.
-    // Forwarding each seat's rendered payload duplicates moves at its controller.
+    // Cache only this batch's value conversions. Visibility is a live property
+    // of each viewer, and visible flags may change during a nested delivery.
+    struct RenderedMove {
+        QVariant open;
+        QVariant hidden;
+        QList<int> maskedIds;
+    };
+    auto batch = moves;
+    QVarLengthArray<RenderedMove, 4> rendered(batch.size());
     for (ServerPlayer *receiver : players) {
-        if (visible) {
-            sendPacket({receiver}, command, publicArg);
-            continue;
+        if (!receiver->hasNotificationConsumer()) continue;
+        // Pin the input across sends. A caller replacing the list during a
+        // synchronous delivery must not reuse another move's visibility.
+        if (!batch.isSharedWith(moves) || batch.size() != moves.size()) {
+            batch = moves;
+            rendered.clear();
+            rendered.resize(batch.size());
         }
         JsonArray arg;
+        arg.reserve(batch.size() + 1);
         arg << moveId;
-        for (CardsMoveStruct move : moves) {
-            move.open = move.isRelevant(receiver);
-            if (!move.open) {
-                for (int &cardId : move.card_ids) {
-                    const Card *card = cardId >= 0 ? m_room.getCard(cardId) : nullptr;
-                    const bool visibleSpecialOrigin = card
-                        && (move.from_place == Player::PlaceSpecial || move.from_place == Player::DrawPile)
-                        && card->hasFlag("visible");
-                    if (!visibleSpecialOrigin) cardId = Card::S_UNKNOWN_CARD_ID;
+        for (qsizetype i = 0; i < batch.size(); ++i) {
+            const CardsMoveStruct &move = batch.at(i);
+            auto &wire = rendered[i];
+            if (move.isRelevant(receiver)) {
+                if (!wire.open.isValid()) {
+                    CardsMoveStruct visibleMove = move;
+                    visibleMove.open = true;
+                    wire.open = visibleMove.toVariant();
+                }
+                arg << wire.open;
+                continue;
+            }
+            const bool checkFlags = move.from_place == Player::PlaceSpecial || move.from_place == Player::DrawPile;
+            bool changed = !wire.hidden.isValid();
+            if (changed) wire.maskedIds = move.card_ids;
+            if (changed || checkFlags) {
+                for (qsizetype j = 0; j < move.card_ids.size(); ++j) {
+                    const int cardId = move.card_ids.at(j);
+                    const Card *card = checkFlags && cardId >= 0 ? m_room.getCard(cardId) : nullptr;
+                    const int masked = card && card->hasFlag("visible") ? cardId : Card::S_UNKNOWN_CARD_ID;
+                    if (wire.maskedIds.at(j) != masked) {
+                        wire.maskedIds[j] = masked;
+                        changed = true;
+                    }
                 }
             }
-            arg << move.toVariant();
+            if (changed) {
+                CardsMoveStruct hiddenMove = move;
+                hiddenMove.open = false;
+                hiddenMove.card_ids = wire.maskedIds;
+                wire.hidden = hiddenMove.toVariant();
+            }
+            arg << wire.hidden;
         }
         // Already resolved: doNotify would forward the private body again.
         sendPacket({receiver}, command, arg);
@@ -237,9 +315,32 @@ void RoomNotifier::broadcastTagProperty(ServerPlayer *owner, const QString &tagK
 void RoomNotifier::notifyPlayerUIState(ServerPlayer *owner, const PlayerUIState &state)
 {
     if (!owner) return;
-    // Select the payload before sending. Never broadcast an owner-only cache.
-    foreach (ServerPlayer *receiver, m_room.getAllPlayers(true))
-        notifyPlayerUIState(receiver, owner, state);
+    const auto receivers = m_room.getAllPlayers(true);
+    const auto control = Player::controllerTagGeneration();
+    if (control && owner->hasControllerLink()) {
+        for (ServerPlayer *receiver : receivers)
+            notifyPlayerUIState(receiver, owner, state);
+        return;
+    }
+    // Only ordinary observers have the same public view. The owner, an
+    // attached controller and hidden generals require individual projection.
+    PlayerUIState snapshot;
+    QString name;
+    QVariant publicBody;
+    ServerPlayer::forEachNotificationRecipient(receivers, [&](ServerPlayer *receiver) {
+        if (receiver == owner || Config.EnableHegemony || control != Player::controllerTagGeneration()) {
+            notifyPlayerUIState(receiver, owner, state);
+            return;
+        }
+        // broadcastHandMax can supply a reference to mutable state. A nested
+        // notification must not leave later observers with the previous value.
+        if (!publicBody.isValid() || name != owner->objectName() || !(snapshot == state)) {
+            name = owner->objectName();
+            snapshot = state;
+            publicBody = PlayerUIStateMessage{name, snapshot.forObserver()}.toVariant();
+        }
+        sendPacket({receiver}, S_COMMAND_UPDATE_PLAYER_UI_STATE, publicBody);
+    }, true);
 }
 
 void RoomNotifier::notifyPlayerUIState(ServerPlayer *receiver, const ServerPlayer *owner,
@@ -252,6 +353,7 @@ void RoomNotifier::notifyPlayerUIState(ServerPlayer *receiver, const ServerPlaye
     // while sending exactly once to each physical connection.
     const bool controlsOwner = m_room.getActualController(const_cast<ServerPlayer *>(owner)) == receiver
         && receiver->isOnline();
+    if (!receiver->hasNotificationConsumer()) return;
     message.state = receiver == owner || controlsOwner ? state : state.forObserver();
     if (Config.EnableHegemony) {
         // A controller inherits the owner's view, including private usage, but
@@ -327,10 +429,12 @@ void RoomNotifier::notifySkillInstanceState(ServerPlayer *owner, const SkillInst
         owner->objectName(), instance.skillName, instance.instanceID, "replace", QString(),
         publicState, publicState.keys());
     const QList<ServerPlayer *> privateReceivers = resolveRecipients(QList<ServerPlayer *>() << owner);
-    for (ServerPlayer *receiver : m_room.getPlayers()) {
+    QVariant publicBody;
+    ServerPlayer::forEachNotificationRecipient(m_room.getPlayers(), [&](ServerPlayer *receiver) {
         if (privateReceivers.contains(receiver)
-            || !SkillRuntimeCoordinator::canReceiveSkillInstance(m_room, receiver, owner, instance)) continue;
+            || !SkillRuntimeCoordinator::canReceiveSkillInstance(m_room, receiver, owner, instance)) return;
         // Do not expand controllers again after selecting a filtered observer payload.
-        sendPacket(QList<ServerPlayer *>() << receiver, S_COMMAND_SKILL_INSTANCE, publicMessage.toVariant());
-    }
+        if (!publicBody.isValid()) publicBody = publicMessage.toVariant();
+        sendPacket({receiver}, S_COMMAND_SKILL_INSTANCE, publicBody);
+    });
 }

@@ -76,6 +76,7 @@ private:
     void assignGeneralsForPlayersOfJianGeDefenseMode(
         const QList<ServerPlayer *> &toAssign);
     void chooseGeneralsOfJianGeDefenseMode();
+    ServerPlayer *personalStyleSeat(const QString &generalId) const;
     QStringList triggerPreSelectionSkills(ServerPlayer *player, QStringList generals,
                                           const QString &reason);
     void triggerGeneralNotChosen(ServerPlayer *player, const QStringList &generals,

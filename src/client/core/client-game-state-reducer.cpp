@@ -473,7 +473,9 @@ ClientStateReduction ClientGameStateReducer::applyNotification(
             .arg(command);
         return result;
     }
-    const QVariantMap object = payload.toMap();
+    QVariantMap object = payload.toMap();
+    if (command == S_COMMAND_GAME_OVER)
+        object.remove(QStringLiteral("personal_style"));
     bool schemaOk = false;
     const int schemaVersion = object.value(QStringLiteral("schema_version")).toInt(&schemaOk);
     if (!schemaOk || schemaVersion <= 0) {
@@ -491,7 +493,7 @@ ClientStateReduction ClientGameStateReducer::applyNotification(
         result.detail = QStringLiteral("Invalid ArrangeSeatsPayload direction");
         return result;
     }
-    state->recordFlow(command, payload);
+    state->recordFlow(command, object);
     if (result.disposition == ClientFlowDisposition::PresentationEvent
         || result.disposition == ClientFlowDisposition::ExplicitTextIrrelevant) {
         if (command == S_COMMAND_SPEAK) {

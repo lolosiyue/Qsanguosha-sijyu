@@ -1,3 +1,4 @@
+#include "author-session.h"
 #include "runtime/client-target-tip.h"
 #include "roomscene.h"
 #include "game-view.h"
@@ -562,6 +563,11 @@ RoomScene::RoomScene(QMainWindow*main_window)
 
 	connect(ClientInstance,SIGNAL(game_started()),this,SLOT(onGameStart()));
 	connect(ClientInstance,SIGNAL(game_over()),this,SLOT(onGameOver()));
+#if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
+	connect(ClientInstance, &Client::characterGrowthProgressChanged, this, [this](const QStringList &directions) {
+		m_characterGrowthDirections = directions;
+	});
+#endif
 	connect(ClientInstance,SIGNAL(standoff()),this,SLOT(onStandoff()));
 
 	connect(ClientInstance,SIGNAL(move_cards_lost(int,QList<CardsMoveStruct>)),this,SLOT(loseCards(int,QList<CardsMoveStruct>)));
@@ -5263,6 +5269,8 @@ void RoomScene::changeMaxHp(const QString&who,int delta)
 
 void RoomScene::onStandoff()
 {
+    if (AuthorSession::isActive())
+        return;
 	log_box->append(QString(tr("<font color='%1'>---------- Game Finish ----------</font>").arg(ThemePacks::color(QStringLiteral("log-text"), UiConfig.TextEditColor).name())));
 
 	freeze();
@@ -5342,6 +5350,8 @@ QDialog *RoomScene::prepareResultDialog()
 
 void RoomScene::onGameOver()
 {
+    if (AuthorSession::isActive())
+        return;
 	const bool traceResult = qEnvironmentVariableIntValue("QSAN_WINNER_DIALOG_TRACE") != 0;
 	QElapsedTimer resultTimer;
 	if (traceResult) resultTimer.start();
@@ -5416,6 +5426,13 @@ void RoomScene::onGameOver()
 	m_replay->recorderAutoSave();
 	traceStage("autosave");
 
+#if !defined(Q_OS_ANDROID) && !defined(QSAN_XP_LEGACY)
+	if (!AuthorSession::isActive() && !m_characterGrowthDirections.isEmpty()) {
+		const QStringList directions = m_characterGrowthDirections;
+		m_characterGrowthDirections.clear();
+		emit characterGrowthResultDialogCreated(dialog, directions);
+	}
+#endif
 	addRestartButton(dialog);
 	connect(dialog,SIGNAL(rejected()),this,SIGNAL(game_over_dialog_rejected()));
 	traceStage("ready");

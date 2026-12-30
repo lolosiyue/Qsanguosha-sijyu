@@ -43,6 +43,22 @@ matching; historical reply aliases are not accepted.
 Unregistered flows fail closed. No decoded frame is converted to a V1 array,
 scalar, delimiter string, `Packet`, or compatibility facade.
 
+## Room notifications
+
+The server indexes potential notification recipients in roster order. Attaching
+a connection or starting a recording invalidates that index. If a send adds a
+recipient, delivery continues with the next original seat. The server checks
+controller links against the current roster before rendering private data.
+Changing or removing a link, clearing tags and restoring room state invalidate
+that check. Each connection retains its own message numbering, wire encoding
+and replay handling.
+
+Within a move batch the server can reuse an open or masked payload. Each viewer
+still gets a separate visibility check. For draws and special piles the server
+reads the current visibility flags and replaces the masked payload whenever
+the visible card IDs change. Ordinary observers may share a filtered UI payload.
+Owner, controller and hegemony views retain their individual authorization checks.
+
 ## Non-goals
 
 - Protocol negotiation or runtime switching;

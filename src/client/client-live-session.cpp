@@ -1,3 +1,4 @@
+#include "author-session.h"
 #include "client-live-session.h"
 
 #include "core/client-core.h"
@@ -11,6 +12,7 @@
 #include "socket.h"
 
 #include <QDateTime>
+#include <QHostAddress>
 
 using namespace QSanProtocol;
 
@@ -21,6 +23,23 @@ bool reject(QString *error, const QString &detail)
     if (error != nullptr)
         *error = detail;
     return false;
+}
+
+ProtocolMessage diagnosticMessage(const ProtocolMessage &message)
+{
+    QString privateField;
+    if (message.command == S_COMMAND_GAME_OVER)
+        privateField = QStringLiteral("personal_style");
+    else if (message.command == S_COMMAND_SIGNUP)
+        privateField = QStringLiteral("personal_style_binding");
+    if (privateField.isEmpty())
+        return message;
+    QVariantMap payload = message.payload.toMap();
+    if (!payload.remove(privateField))
+        return message;
+    ProtocolMessage sanitized = message;
+    sanitized.payload = payload;
+    return sanitized;
 }
 
 } // namespace
@@ -53,6 +72,7 @@ void ClientLiveSession::beginConnection(bool reconnectRequested,
     m_phaseTimer.stop();
     m_pendingRequests.clear();
     m_requestStartedAt.clear();
+    m_submittedPersonalStyleBinding.clear();
     m_syncActive = false;
     m_syncId.clear();
     m_pendingPresentationEvents.clear();
@@ -151,7 +171,7 @@ bool ClientLiveSession::consumeFrame(const QByteArray &frame, quint64 generation
         fail(4, QStringLiteral("session_transition"), error);
         return false;
     }
-    emit protocolMessageReceived(message);
+    emit protocolMessageReceived(diagnosticMessage(message));
 
     if (message.command == S_COMMAND_CHECK_VERSION
         && message.type == ProtocolMessageType::Notification) {
@@ -261,8 +281,10 @@ bool ClientLiveSession::consumeFrame(const QByteArray &frame, quint64 generation
     return dispatchMessage(message);
 }
 
-bool ClientLiveSession::dispatchMessage(const ProtocolMessage &message)
+bool ClientLiveSession::dispatchMessage(const ProtocolMessage &incoming)
 {
+    const ProtocolMessage message = AuthorSession::isActive() && incoming.command == S_COMMAND_GAME_OVER
+        ? diagnosticMessage(incoming) : incoming;
     if (message.type == ProtocolMessageType::Request) {
         if (InteractionCommandRegistry::find(static_cast<CommandType>(message.command)) == nullptr) {
             fail(4, QStringLiteral("unsupported_interaction"),
@@ -400,8 +422,10 @@ bool ClientLiveSession::requestSignup(QString *error)
 {
     SignupRequestPayload signup;
     signup.reconnectRequested = m_reconnectAttempt;
-    signup.screenName = m_options.screenName;
+    signup.screenName = AuthorSession::isActive() ? AuthorSession::signupIdentity() : m_options.screenName;
     signup.avatar = m_options.avatar;
+    if (!AuthorSession::isActive() && m_socket && QHostAddress(m_socket->peerAddress()).isLoopback())
+        signup.personalStyleBinding = m_options.personalStyleBinding;
     // Only a sealed identity is admission metadata. The desktop Engine's
     // error stub is omitted so native TCP keeps legacy signup; WebSocket
     // still fails closed because that transport requires a bundle.
@@ -418,6 +442,7 @@ bool ClientLiveSession::requestSignup(QString *error)
         || !writeFrame(request, error)) {
         return false;
     }
+    m_submittedPersonalStyleBinding = signup.personalStyleBinding;
     startPhaseTimeout(QStringLiteral("signup"), m_options.handshakeTimeoutMs);
     return true;
 }
@@ -545,7 +570,7 @@ bool ClientLiveSession::writeFrame(const ProtocolMessage &message, QString *erro
     if (m_socket == nullptr || !m_socket->isConnected())
         return reject(error, QStringLiteral("socket write failed"));
     m_socket->send(frame);
-    emit protocolMessageSent(message);
+    emit protocolMessageSent(diagnosticMessage(message));
     return true;
 }
 

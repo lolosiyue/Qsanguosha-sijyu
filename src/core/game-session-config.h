@@ -36,6 +36,9 @@ struct GameSessionConfig
     QString takeoverSeatName;
     // Immutable work launch owned by this room; never stored in global Config.
     QSharedPointer<const ScenarioWork::WorkLaunch> workLaunch;
+    bool expeditionTactics = false;
+    // Set once by the private host and carried into its sole Room.
+    bool authorStandalone = false;
 };
 
 #endif
