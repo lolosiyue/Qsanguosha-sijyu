@@ -57,6 +57,12 @@ public:
 
     void broadcast(const QString &msg);
     ServerStatusSnapshot statusSnapshot() const;
+    struct RulesHandshake {
+        QJsonObject bundle;
+        QJsonObject content;
+    };
+    // The rules identity and content manifest sent in HELLO, reused for a short while.
+    RulesHandshake rulesHandshake();
     QList<RoomStatusSnapshot> roomSnapshots() const;
     QList<PlayerStatusSnapshot> playerSnapshots() const;
     bool kickPlayer(const QString &id, int roomId = -1);
@@ -80,6 +86,8 @@ public:
     // Fill with robots and let the ready path start the game; a full room that never started is started as if ready.
     bool startRoomGame(int roomId, QString *error = nullptr);
     bool listen();
+    // Start only the native listener on an OS-assigned IPv4 loopback port.
+    quint16 listenOnPrivateLoopback();
     QStringList startupMessages() const;
     void daemonize();
     Room *createNewRoom();
@@ -126,7 +134,6 @@ private:
     Room *resolveWaitingRoom(int roomId, QString *error) const;
     // Reclaim path shared by gameOver() and closeRoom().
     void retireRoom(Room *room, bool kickPlayers);
-
     ServerSocket *server;
     ServerSocket *websocketServer = nullptr;
     Room *current;
@@ -151,9 +158,14 @@ private:
     int playerCount;
     quint64 m_nextGameSeedIndex;
     QString m_headlessReplayDirectory;
+    const bool m_authorStandalone;
+    quint16 m_authorLoopbackPort = 0;
+    bool m_authorSeatClaimed = false;
     GameSessionConfig m_nextSessionConfig;
     bool m_hasNextSessionConfig = false;
     QElapsedTimer m_uptimeTimer;
+    RulesHandshake m_rulesHandshake;
+    QElapsedTimer m_rulesHandshakeAge;
     QHash<Room *, qint64> m_roomCreatedAtMs;
     QHash<ClientSocket *, ServerConnectionContext *> m_connectionContexts;
     quint64 m_nextConnectionGeneration = 1;
@@ -193,6 +205,7 @@ signals:
     void roomGameOver(int roomId, const QString &mode, const QString &winner);
     void initialRoomReady();
     void initialRoomFailed(const QString &error);
+    void authorStandaloneFailed(const QString &error);
     void takeoverReady();
     void takeoverFailed(const QString &error);
 };

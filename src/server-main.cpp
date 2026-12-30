@@ -8,6 +8,19 @@
 #include <QTimer>
 #include <QVariantMap>
 
+#include "webhost/web-host-feature.h"
+#if QSAN_ENABLE_WEBHOST
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QHostAddress>
+#include <QNetworkInterface>
+#include <QRegularExpression>
+#include <QUrl>
+
+#include <algorithm>
+#endif
+
 #if defined(Q_OS_WIN)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -36,6 +49,10 @@
 #include "server/server-logger.h"
 #include "crashhandler.h"
 #include "websocket-gateway.h"
+#if QSAN_ENABLE_WEBHOST
+#include "core/protocol/rules-bundle-identity.h"
+#include "webhost/web-host.h"
+#endif
 
 namespace
 {
@@ -241,6 +258,258 @@ QVariantMap effectiveServerConfiguration()
     values.insert(QStringLiteral("AddGodGeneral"), Config.AddGodGeneral);
     return values;
 }
+
+#if QSAN_ENABLE_WEBHOST
+struct WebHostStartup
+{
+    QString address;
+    quint16 port = 0;
+    QString webRoot;
+    QStringList joinUrls;
+};
+
+// The same address mapping the game sockets use (src/util/nativesocket.cpp).
+QHostAddress gameBindAddress(const QString &configured)
+{
+    const QString value = configured.trimmed().toLower();
+    if (value.isEmpty() || value == QLatin1String("any"))
+        return QHostAddress(QHostAddress::Any);
+    if (value == QLatin1String("any-ipv4"))
+        return QHostAddress(QHostAddress::AnyIPv4);
+    if (value == QLatin1String("any-ipv6"))
+        return QHostAddress(QHostAddress::AnyIPv6);
+    QHostAddress address;
+    return address.setAddress(value) ? address : QHostAddress();
+}
+
+QString joinUrl(QHostAddress address, quint16 port)
+{
+    address.setScopeId(QString());
+    const QString host = address.protocol() == QAbstractSocket::IPv6Protocol
+        ? QStringLiteral("[%1]").arg(address.toString()) : address.toString();
+    return QStringLiteral("http://%1:%2/").arg(host).arg(port);
+}
+
+// A specific --bind-address is the only address a phone can use. Otherwise every
+// up, non-loopback IPv4 address is offered: adapters that look virtual (VM, VPN, tunnels)
+// last, and within each group private ranges first (192.168, 10, 172.16/12).
+QStringList partyJoinUrls(const QHostAddress &bindAddress, quint16 port)
+{
+    if (bindAddress != QHostAddress::Any && bindAddress != QHostAddress::AnyIPv4
+        && bindAddress != QHostAddress::AnyIPv6)
+        return {joinUrl(bindAddress, port)};
+
+    struct Candidate
+    {
+        QString url;
+        int rank;
+        bool isVirtual;
+    };
+    const QStringList virtualMarkers = {
+        QStringLiteral("vEthernet"), QStringLiteral("VirtualBox"), QStringLiteral("VMware"),
+        QStringLiteral("Hamachi"), QStringLiteral("Radmin"), QStringLiteral("TAP"),
+        QStringLiteral("TUN"), QStringLiteral("WSL"), QStringLiteral("Loopback"),
+        QStringLiteral("Nord"), QStringLiteral("Outline"), QStringLiteral("VPN")};
+    QList<Candidate> candidates;
+    const QList<QNetworkInterface> interfaces = QNetworkInterface::allInterfaces();
+    for (const QNetworkInterface &networkInterface : interfaces) {
+        const QNetworkInterface::InterfaceFlags flags = networkInterface.flags();
+        if (!flags.testFlag(QNetworkInterface::IsUp) || !flags.testFlag(QNetworkInterface::IsRunning)
+            || flags.testFlag(QNetworkInterface::IsLoopBack))
+            continue;
+        bool isVirtual = false;
+        for (const QString &marker : virtualMarkers) {
+            if (networkInterface.humanReadableName().contains(marker, Qt::CaseInsensitive))
+                isVirtual = true;
+        }
+        for (const QNetworkAddressEntry &entry : networkInterface.addressEntries()) {
+            const QHostAddress ip = entry.ip();
+            if (ip.protocol() != QAbstractSocket::IPv4Protocol || ip.isLoopback())
+                continue;
+            const quint32 value = ip.toIPv4Address();
+            const int first = static_cast<int>(value >> 24);
+            const int second = static_cast<int>((value >> 16) & 0xFF);
+            if (first == 169 && second == 254)
+                continue;
+            int rank = 3;
+            if (first == 192 && second == 168)
+                rank = 0;
+            else if (first == 10)
+                rank = 1;
+            else if (first == 172 && second >= 16 && second <= 31)
+                rank = 2;
+            candidates.append(Candidate{joinUrl(ip, port), rank, isVirtual});
+        }
+    }
+    std::stable_sort(candidates.begin(), candidates.end(),
+        [](const Candidate &left, const Candidate &right) {
+            return left.isVirtual != right.isVirtual ? left.isVirtual < right.isVirtual
+                                                     : left.rank < right.rank;
+        });
+    QStringList urls;
+    for (const Candidate &candidate : candidates) {
+        if (!urls.contains(candidate.url))
+            urls.append(candidate.url);
+    }
+    return urls;
+}
+
+QByteArray partyJson(quint16 websocketPort, const QStringList &joinUrls)
+{
+    return QJsonDocument(QJsonObject{
+        {QStringLiteral("schema_version"), 1},
+        {QStringLiteral("ws_port"), static_cast<int>(websocketPort)},
+        {QStringLiteral("join_urls"), QJsonArray::fromStringList(joinUrls)}})
+        .toJson(QJsonDocument::Compact);
+}
+
+// web/vite.config.ts toAssetUrl, restricted to what the client may be told: only image
+// files below /assets/. Absolute local paths, file: URLs and videos yield an empty string,
+// which makes web/src/backdrop.ts keep its built-in default.
+QString assetUrl(const QString &imagePath)
+{
+    QString url = imagePath.trimmed();
+    if (url.startsWith(QLatin1String("image/")))
+        url = QStringLiteral("/assets/") + url.mid(6);
+    if (!url.startsWith(QLatin1String("/assets/")))
+        return QString();
+    const QStringList segments = url.mid(8).split(QLatin1Char('/'));
+    QStringList encoded;
+    for (const QString &segment : segments) {
+        if (segment.isEmpty() || segment.startsWith(QLatin1Char('.'))
+            || segment.contains(QLatin1Char('\\')) || segment.contains(QLatin1Char(':')))
+            return QString();
+        encoded.append(QString::fromLatin1(QUrl::toPercentEncoding(segment)));
+    }
+    const QStringList imageSuffixes = {QStringLiteral("png"), QStringLiteral("jpg"),
+        QStringLiteral("jpeg"), QStringLiteral("webp"), QStringLiteral("gif"),
+        QStringLiteral("avif"), QStringLiteral("bmp"), QStringLiteral("svg")};
+    if (!imageSuffixes.contains(QFileInfo(segments.last()).suffix().toLower()))
+        return QString();
+    return QStringLiteral("/assets/") + encoded.join(QLatin1Char('/'));
+}
+
+QString iniValue(const QString &text, const QString &key, const QString &fallback)
+{
+    const QString prefix = key + QLatin1Char('=');
+    for (const QString &line : text.split(QLatin1Char('\n'))) {
+        if (line.startsWith(prefix))
+            return line.mid(prefix.size()).trimmed();
+    }
+    return fallback;
+}
+
+QString skinString(const QString &text, const QString &key, const QString &fallback = QString())
+{
+    const QRegularExpression pattern(QStringLiteral("\"%1\"\\s*:\\s*\"([^\"]+)\"")
+        .arg(QRegularExpression::escape(key)));
+    const QRegularExpressionMatch match = pattern.match(text);
+    return match.hasMatch() ? match.captured(1) : fallback;
+}
+
+// Body of /game-ui-config.json, built like serveGameUiConfig() in web/vite.config.ts from
+// <mediaRoot>/config.ini and <mediaRoot>/skins/fulldefaultSkin.image.json. Without a
+// config.ini every field is empty, so the client falls back to its defaults.
+QByteArray gameUiConfigJson(const QString &mediaRoot)
+{
+    QJsonObject config{{QStringLiteral("backgroundImage"), QString()},
+                       {QStringLiteral("tableBgImage"), QString()},
+                       {QStringLiteral("enableAutoBackgroundChange"), true},
+                       {QStringLiteral("tableBgByKingdom"), QJsonObject()}};
+    QFile iniFile(QDir(mediaRoot).filePath(QStringLiteral("config.ini")));
+    if (iniFile.open(QIODevice::ReadOnly)) {
+        const QString ini = QString::fromUtf8(iniFile.readAll());
+        QFile skinFile(QDir(mediaRoot).filePath(QStringLiteral("skins/fulldefaultSkin.image.json")));
+        const QString skin = skinFile.open(QIODevice::ReadOnly)
+            ? QString::fromUtf8(skinFile.readAll()) : QString();
+        QJsonObject byKingdom;
+        for (const QString &kingdom : {QStringLiteral("wei"), QStringLiteral("shu"),
+                                       QStringLiteral("wu"), QStringLiteral("qun"),
+                                       QStringLiteral("jin"), QStringLiteral("god")}) {
+            const QString url = assetUrl(skinString(skin, QStringLiteral("tableBg") + kingdom));
+            if (!url.isEmpty())
+                byKingdom.insert(kingdom, url);
+        }
+        config.insert(QStringLiteral("backgroundImage"), assetUrl(iniValue(ini,
+            QStringLiteral("BackgroundImage"), QStringLiteral("image/system/backdrop/2.jpg"))));
+        config.insert(QStringLiteral("tableBgImage"), assetUrl(iniValue(ini,
+            QStringLiteral("TableBgImage"),
+            skinString(skin, QStringLiteral("tableBg"),
+                       QStringLiteral("image/system/backdrop/default.jpg")))));
+        config.insert(QStringLiteral("enableAutoBackgroundChange"),
+            iniValue(ini, QStringLiteral("EnableAutoBackgroundChange"),
+                     QStringLiteral("true")) == QLatin1String("true"));
+        config.insert(QStringLiteral("tableBgByKingdom"), byKingdom);
+    }
+    return QJsonDocument(config).toJson(QJsonDocument::Compact);
+}
+
+// Called after server.listen() succeeded: binds the web host to the game address and
+// hands it a copy of everything it serves.
+bool startWebHost(const ServerCommandLineOptions &options, Server &server,
+                  WebHost &webHost, WebHostStartup *startup, QString *error)
+{
+    // Going through the server also primes the pair its first Hello reuses.
+    const Server::RulesHandshake handshake = server.rulesHandshake();
+    const ServerStatusSnapshot snapshot = server.statusSnapshot();
+    const QJsonArray files = handshake.content.value(QStringLiteral("files")).toArray();
+    if (files.isEmpty() || !QSanRules::validate(handshake.bundle)) {
+        *error = QStringLiteral("this runtime root cannot seal the declared-v2 rules identity "
+            "that browser clients require, so web hosting is refused (see docs/web-client.md)");
+        return false;
+    }
+    if (snapshot.websocketPort == 0) {
+        *error = QStringLiteral("the WebSocket gateway is not listening, so browser clients could not join");
+        return false;
+    }
+
+    WebHostOptions hostOptions;
+    for (const QJsonValue &value : files) {
+        const QJsonObject file = value.toObject();
+        const QString hash = file.value(QStringLiteral("sha256")).toString();
+        const QString path = file.value(QStringLiteral("path")).toString();
+        if (hash.size() != 64 || path.isEmpty()) {
+            *error = QStringLiteral("the rules content manifest has a malformed entry");
+            return false;
+        }
+        hostOptions.contentFiles.insert(hash.toLatin1(), QSanRuntimePaths::assetPath(path));
+    }
+    const QString mediaRoot = options.webMediaRoot.value_or(QSanRuntimePaths::assetRoot());
+    hostOptions.webRoot = *options.webRoot;
+    hostOptions.mediaRoot = mediaRoot;
+    hostOptions.packagesRoot = QSanRuntimePaths::assetPath(QStringLiteral("packages"));
+    hostOptions.bindAddress = gameBindAddress(Config.BindAddress);
+    hostOptions.port = options.webPort.value_or(0);
+    hostOptions.uiConfigJson = gameUiConfigJson(mediaRoot);
+    hostOptions.partyJson = partyJson(snapshot.websocketPort, QStringList());
+    if (!webHost.start(hostOptions, error))
+        return false;
+
+    // The web port may have been chosen by the OS, so the join URLs exist only now.
+    startup->address = webHost.address().toString();
+    startup->port = webHost.port();
+    startup->webRoot = hostOptions.webRoot;
+    startup->joinUrls = partyJoinUrls(hostOptions.bindAddress, webHost.port());
+    webHost.setPartyJson(partyJson(snapshot.websocketPort, startup->joinUrls));
+    return true;
+}
+
+QStringList webHostMessages(const WebHostStartup &startup)
+{
+    QStringList messages;
+    messages << QStringLiteral("Web host listening on %1:%2 web_root=%3")
+        .arg(startup.address, QString::number(startup.port), startup.webRoot);
+    for (const QString &url : startup.joinUrls)
+        messages << QStringLiteral("Party join URL: %1").arg(url);
+    // A listener bound to one address does not answer on loopback.
+    const QHostAddress bound(startup.address);
+    const bool anyAddress = bound == QHostAddress::Any || bound == QHostAddress::AnyIPv4
+        || bound == QHostAddress::AnyIPv6;
+    messages << QStringLiteral("Party host page: %1host")
+        .arg(joinUrl(anyAddress ? QHostAddress(QHostAddress::LocalHost) : bound, startup.port));
+    return messages;
+}
+#endif
 }
 
 #if defined(QSAN_XP_LEGACY) || defined(QSAN_MANAGED_SERVER_ENTRY)
@@ -434,6 +703,11 @@ int main(int argc, char **argv)
 #endif
         Server server(&app);
         ServerConsole console(&server, &logger, &app);
+#if QSAN_ENABLE_WEBHOST
+        // Declared after the server so it is also destroyed before it.
+        WebHost webHost;
+        WebHostStartup webHostStartup;
+#endif
 #if defined(Q_OS_UNIX) || defined(Q_OS_WIN)
         QTimer shutdownTimer;
         shutdownTimer.setInterval(100);
@@ -503,7 +777,17 @@ int main(int argc, char **argv)
                                 {QStringLiteral("port"), Config.ServerPort},
                                 {QStringLiteral("websocket_port"), Config.WebSocketPort}});
             result = 2;
-        } else {
+        }
+#if QSAN_ENABLE_WEBHOST
+        else if (options.webRoot
+                 && !startWebHost(options, server, webHost, &webHostStartup, &error)) {
+            logger.error(QStringLiteral("server"),
+                QStringLiteral("Unable to start the web host: %1").arg(error),
+                -1, QString(), {{QStringLiteral("web_root"), *options.webRoot}});
+            result = 2;
+        }
+#endif
+        else {
             for (const QString &message : server.startupMessages())
                 logger.debug(QStringLiteral("server"), message);
 
@@ -521,8 +805,31 @@ int main(int argc, char **argv)
                     -1, QString(), {{QStringLiteral("address"), snapshot.bindAddress},
                                     {QStringLiteral("websocket_port"), snapshot.websocketPort},
                                     {QStringLiteral("mode"), snapshot.gameMode}});
+#if QSAN_ENABLE_WEBHOST
+            QStringList webHostLines;
+            if (options.webRoot) {
+                webHostLines = webHostMessages(webHostStartup);
+                logger.info(QStringLiteral("server"), webHostLines.constFirst(),
+                    -1, QString(), {{QStringLiteral("address"), webHostStartup.address},
+                                    {QStringLiteral("web_port"), webHostStartup.port},
+                                    {QStringLiteral("web_root"), webHostStartup.webRoot}});
+                for (int i = 1; i < webHostLines.size(); ++i)
+                    logger.info(QStringLiteral("server"), webHostLines.at(i),
+                        -1, QString(), {{QStringLiteral("web_port"), webHostStartup.port}});
+            }
+#endif
             console.start();
+#if QSAN_ENABLE_WEBHOST
+            if (console.isInteractive()) {
+                for (const QString &line : webHostLines)
+                    console.writeLog(line);
+            }
+#endif
             result = app.exec();
+#if QSAN_ENABLE_WEBHOST
+            // Phones are dropped before the rooms drain and before the Server goes away.
+            webHost.stop();
+#endif
             // Destroying a Room with a live RoomThread joins it from main, while the
             // RoomThread may be blocked in a BlockingQueuedConnection to main
             // (Room::signalSetProperty) and the join times out into qFatal. Stop the

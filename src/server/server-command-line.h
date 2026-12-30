@@ -6,6 +6,8 @@
 
 #include <optional>
 
+#include "../webhost/web-host-feature.h"
+
 struct ServerCommandLineOptions
 {
     bool helpRequested = false;
@@ -34,6 +36,12 @@ struct ServerCommandLineOptions
     std::optional<QString> assetRoot;
     std::optional<QString> assetManifest;
     bool assetReport = false;
+#if QSAN_ENABLE_WEBHOST
+    // Absolute, validated directories; webPort is only set together with webRoot.
+    std::optional<QString> webRoot;
+    std::optional<quint16> webPort;
+    std::optional<QString> webMediaRoot;
+#endif
 };
 
 struct ServerCommandLineResult

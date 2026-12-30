@@ -8,7 +8,8 @@ browser keeps TypeScript/DOM presentation.
 ## Run
 
 The dedicated server (or GUI embedded server) must already be listening.
-Vite only serves HTML.
+Vite only serves HTML; the dedicated server can also serve the built client
+itself (`--web-root`, see [Party hosting](#party-hosting)).
 
 Build and package the production WASM runtime into `web/public/rules` as
 described in [web-client-wasm-runtime.md](web-client-wasm-runtime.md#production-build-and-packaging)
@@ -71,7 +72,8 @@ try {
 Open `http://127.0.0.1:5173/` to join `current`, or
 `http://<host>:5173/room/<roomId>` to sit in that waiting room. The page
 connects to `ws://<same-host>:9528` unless `?ws=` or the connection form
-overrides it. `?reconnect=1` sets `reconnect_requested`.
+overrides it (when served by the party host, the default is the `ws_port` from
+`/party.json`). `?reconnect=1` sets `reconnect_requested`.
 
 `npm run preview` serves the production build with the same `/room/:id`
 fallback. `web/preview.html` is a separate development entry (`npm run dev`
@@ -86,7 +88,10 @@ existing immutable hashes. Exclude server-only AI files. Packaging the three
 WASM files alone does not publish this content. A missing hash that falls
 through to SPA HTML fails content verification as `rules_reload_required`
 at `fetch content`; this is a deployment failure before gameplay. Use the
-existing Vite preview for image/audio/package routes as well.
+existing Vite preview for image/audio/package routes as well. This publishing
+step is for the Vite route only: a server started with `--web-root` serves the
+content from its own runtime root and never needs it (see
+[Party hosting](#party-hosting)).
 
 `npm run build` runs the Protocol V2 drift check
 ([`web/scripts/check-protocol-sync.mjs`](../web/scripts/check-protocol-sync.mjs)),
@@ -100,6 +105,57 @@ are existence-checked, payload types are out of scope). There is no `npm test`
 If translations.json is missing or older than the Lua tables, re-run the dump
 command above.
 
+## Party hosting
+
+2026-12-11 新增：`qsanguosha_server.exe` 可自己提供 Web Client，同一區網的手機
+只用瀏覽器加入，主機不需要 Node／Vite。下列選項只存在於編入 web host 的建置
+（一般桌面版 `qsanguosha_server` 目標）；XP 與 Excel 的 server 變體沒有。
+
+| 選項 | 說明 |
+|---|---|
+| `--web-root <dir>` | 已建置的 Web Client，須含 `index.html`，通常是 `web/dist` |
+| `--web-port <0-65535>` | web host 監聽埠；0 由 OS 指派；須搭配 `--web-root` |
+| `--web-media-root <dir>` | 含 `image/`、`audio/` 的目錄，預設為 asset root；`--asset-root` 是沒有這兩個目錄的隔離 runtime root 時須指定 |
+
+已實跑的範例（埠號僅供參考；本機 Windows 排除埠涵蓋預設的 9527／9528，故須指定
+其他埠或 0）。工作目錄放在隔離 root，或以 `QSAN_SESSION_SETTINGS` 指向其
+`config.ini`：
+
+```powershell
+qsanguosha_server.exe --asset-root <isolated root> `
+  --web-root <repo>\web\dist --web-media-root <repo> `
+  --bind-address any-ipv4 --port 0 --websocket-port 0 --web-port 0
+```
+
+web host 要求 server 封存 `declared-v2`，所以 `--asset-root` 必須是 Run 一節的
+隔離 declared root；封不起來時 server 以 exit code 2 結束，訊息含 `declared-v2`。
+啟動後在既有 listening 行之後記錄
+`Web host listening on <addr>:<port> web_root=<dir>`、每個區網 IPv4 一行
+`Party join URL: http://<lan-ip>:<port>/`，以及
+`Party host page: http://127.0.0.1:<port>/host`（指定單一 `--bind-address` 時為該位址）。
+加入網址以實體網卡優先、看似虛擬的網卡（VM、VPN、通道）排後。主機頁顯示加入網址的 QR code
+供手機掃描；多張網卡時每個位址有一個按鈕。
+
+配對規則：server exe、WASM 與 `web/dist` 必須出自同一來源狀態。`CMakeLists.txt`、
+`cmake/*.cmake`、`src/core`、`src/server`、`src/package`、`src/scenario`、
+`src/client/core`、`src/client/runtime`、`src/lua`、`swig/` 底下的任何改動都會
+改變 `QSAN_RULES_CPP_HASH`，須重建 WASM、重跑 `tools/package-web-runtime.py` 與
+`npm run build`，否則 Client 顯示 `rules_version_mismatch`。
+
+供應內容只有 GET／HEAD，`Host` 標頭須是 `localhost` 或本機的 IP 位址；找不到的
+檔案一律 404，不回 SPA 頁面：
+
+| 路徑 | 來源或行為 |
+|---|---|
+| `/`、`/host`、`/room/<id>` | `index.html` |
+| `/party.json` | 產生，含 `ws_port` 與 `join_urls`；頁面網址沒有 `?ws=` 時，Client 以 `ws_port` 為預設 WebSocket 埠 |
+| `/game-ui-config.json` | 由 `<media root>/config.ini` 與 `skins/fulldefaultSkin.image.json` 產生，只輸出 `/assets/...` URL |
+| `/rules/content/<sha256>` | 依 HELLO 送出的內容清單，直接取自 server 自己的 runtime root；不必發佈到 `web/public/rules/content`，`web/dist/rules/content` 裡的舊檔會被忽略 |
+| `/assets/*` | 先 `<web-root>/assets`，再 `<media root>/image`（僅圖片類型） |
+| `/audio/*`、`/packages/*` | `<media root>/audio`、`<asset root>/packages` |
+| 其他 | `<web-root>` |
+| 傳輸（全部路徑） | WASM 以 deflate 壓縮送出（實測 69.6 MB → 15.5 MB）；`?v=`、帶雜湊的資產與內容檔送 `immutable`，其餘檔案以 ETag 重新驗證 |
+
 ### 行為變更（所有 Web Client 部署適用）
 
 | 項目 | 變更 |
@@ -108,6 +164,22 @@ command above.
 | 位元組快取 | 驗證過的 WASM／mjs 位元組存在 IndexedDB（資料庫 `qsan-rules`），以 deployment id 為鍵並於每次載入重新驗證；再訪只下載 `bundle.json` |
 | 逾時與進度 | 固定的 30 s／25 s 載入計時改為 90 s 無進度計時；連線畫面顯示目前階段與已過秒數，各階段耗時另以 `[rules]` 前綴記在瀏覽器 console |
 | SHA-256 | 不再需要 `crypto.subtle`；純 HTTP 的區網 origin 使用軟體 SHA-256 |
+| server HELLO | rules identity 與內容清單每個 server 程序快取 120 s，不再逐連線重建（實測 WebSocket 握手 3.0–4.3 s → 0.14–0.28 s）；磁碟上規則檔的變更因此最多晚 120 s 才被發現 |
+
+桌面 App 的 server 設定頁有「Phone Party」按鈕（非 XP、非 Android 建置）：在
+`%LOCALAPPDATA%\QSanguosha\party-host\runtime` 自動建隔離 runtime root（declared
+closure、`lua/ai` Lua 檔、`lua/lib/middleclass.lua`、目前 `config.ini` 的副本），
+以子程序從應用程式目錄啟動 `qsanguosha_server.exe` 並帶上述選項，顯示其日誌，再用
+預設瀏覽器開主機頁。它要求 `<asset root>\web\dist` 存在（`web/dist` 尚無封裝／安裝
+規則）。2026-12-11 在 Debug 建置實跑：等待期間顯示既有的載入頁，先是複製進度
+（`n/643`，首次約 11 s、複製 644 檔 54 MB，之後重用只重寫 `config.ini`），再是 server
+啟動中的忙碌條（約 30 s，限 2 核、低優先權下量得），主機頁就緒才切到日誌頁；載入頁
+可取消。複製在工作執行緒進行，視窗保持回應。返回主選單或關閉視窗都會結束子程序；
+主機頁出現後才停止時最多阻塞 3 s。
+
+驗證範圍：目前用桌面瀏覽器在不安全環境（`http://<非 loopback IP>`）搭配手機視口
+完成；實機手機完全未驗證（相機掃 QR、行動瀏覽器記憶體與速度、Wi-Fi、
+`qsanguosha_server.exe` 首次監聽時的 Windows 防火牆提示）。
 
 ## Web 10P reuse and troubleshooting
 
@@ -165,6 +237,10 @@ command above.
 | `Pindian card for shuangren not found!!` | 本局仍有後續拼點牌、傷害及自然結局，警告成因未修復 | 保留為技能待查項，不把整局成功等同雙刃正確性驗收 |
 | 大量技能控制項溢出 | 結算可讀，但 Web 外觀尚有已觀察問題 | 保留畫面與債務，不把托管局成功當作響應式／完整 UI 驗收 |
 | 根目錄 config.ini 雜湊漂移 | 同期工作中發生，來源未確認 | 使用隔離 config；記錄差異，不擅自還原其他工作的設定 |
+| `--web-root` 的 server 以 exit code 2 結束，日誌說 runtime root 無法封存 `declared-v2` | 不是隔離 declared root；或根目錄含 `etc/` 檔、設有 `LUA_*` 環境變數、user-data `etc/` 底下有檔案 | 改用 Run 一節的隔離 declared root，移除這些來源後重啟；見 [Party hosting](#party-hosting) |
+| 手機打不開 `Party join URL` | 可能是 Windows 防火牆提示被關掉或網路設定檔為 Public、Wi-Fi 的 AP／用戶端隔離、選到錯誤網卡的位址；尚未用實機驗證 | 放行 `qsanguosha_server.exe` 並確認網路設定檔；換掉有隔離的 Wi-Fi；用主機頁的位址按鈕選對網卡 |
+| server 無法監聽 9527／9528（`EACCES`） | Windows 排除埠範圍涵蓋預設埠 | `netsh interface ipv4 show excludedportrange protocol=tcp` 查範圍，改用其他埠或 0 |
+| Client 顯示 `rules_version_mismatch` | server exe 與 WASM／`web/dist` 由不同來源狀態建置 | 依 Party hosting 的配對規則重建 WASM、重跑 `tools/package-web-runtime.py` 與 `npm run build`，並用同一來源狀態的 server exe |
 
 ### Finish and preserve evidence
 
@@ -302,7 +378,9 @@ back to TypeScript skill-card guesses. The Room remains authoritative.
 Unknown commands are shown as a visible failure plus cancel.
 
 Vite serves the local `image/` tree at
-`/assets/` and the local `audio/` tree at `/audio/` (dev and preview); the
+`/assets/` and the local `audio/` tree at `/audio/` (dev and preview; the
+server's `--web-root` host serves the same routes, see
+[Party hosting](#party-hosting)); the
 offline package lays both out the same way. Hand and prompt cards use
 `image/card/<object_name>.jpg` with `unknown.jpg` fallback; hidden cards use
 `image/system/card-back.png`; seats, waiting-room avatars, and choose-general

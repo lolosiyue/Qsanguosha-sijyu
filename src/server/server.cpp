@@ -1,4 +1,5 @@
 #if defined(QSAN_SERVER_CORE_ONLY)
+#include "author-session.h"
 #include "server-core.h"
 #else
 #include "server.h"
@@ -725,9 +726,14 @@ QWidget *ServerDialog::createMiscTab()
 
 	ai_enable_checkbox = new QCheckBox(tr("Enable AI"));
 	ai_enable_checkbox->setChecked(Config.EnableAI);
-	jev_hybrid_50p_checkbox = new QCheckBox(tr("JEV hybrid for 50-player AI seats (paid, max $0.10 per game)"));
+	jev_persona_ai_checkbox = new QCheckBox(tr("JEV personality for AI seats (max $0.10 per game)"));
+	jev_persona_ai_checkbox->setChecked(Config.value("JevPersonaAI", false).toBool());
+	jev_persona_ai_checkbox->setToolTip(tr("Lets JEV choose supported robot actions using character and situation. Requires an API key for paid choices. Takes priority over 50-player AI playbooks when both are enabled."));
+	jev_persona_ai_checkbox->setEnabled(ai_enable_checkbox->isChecked());
+	connect(ai_enable_checkbox, &QCheckBox::toggled, jev_persona_ai_checkbox, &QCheckBox::setEnabled);
+	jev_hybrid_50p_checkbox = new QCheckBox(tr("50-player AI playbooks (optional JEV, max $0.10 per game)"));
 	jev_hybrid_50p_checkbox->setChecked(Config.value("JevHybrid50P", false).toBool());
-	jev_hybrid_50p_checkbox->setToolTip(tr("Uses JEV only for supported robot decisions. SmartAI handles all other decisions and any provider or budget failure."));
+	jev_hybrid_50p_checkbox->setToolTip(tr("Runs character playbooks locally. With an API key and HTTPS proxy configured, JEV can assist supported decisions within the per-game budget."));
 	const auto updateJevHybridAvailability = [this] {
 		const auto checked = mode_group->checkedButton();
 		jev_hybrid_50p_checkbox->setEnabled(ai_enable_checkbox->isChecked()
@@ -774,6 +780,7 @@ QWidget *ServerDialog::createMiscTab()
 	//layout->addLayout(HLay(ai_enable_checkbox, ai_chat_checkbox));
 	layout->addLayout(HLay(ai_enable_checkbox, ai_humanized_checkbox));
 	layout->addWidget(jev_hybrid_50p_checkbox);
+	layout->addWidget(jev_persona_ai_checkbox);
 	layout->addLayout(HLay(new QLabel(tr("AI delay")), ai_delay_spinbox));
 	layout->addWidget(ai_delay_altered_checkbox);
 	layout->addLayout(HLay(new QLabel(tr("AI delay After Death")), ai_delay_ad_spinbox));
@@ -1746,6 +1753,7 @@ int ServerDialog::config()
 	values.insert("HegemonyMaxChoice", hegemony_maxchoice_spinbox->value());
 	values.insert("RewardTheFirstShowingPlayer", reward_first_showing_checkbox->isChecked());
 	values.insert("JevHybrid50P", jev_hybrid_50p_checkbox->isChecked());
+	values.insert("JevPersonaAI", jev_persona_ai_checkbox->isChecked());
 	values.insert("AIChat", ai_chat_checkbox->isChecked());
 	values.insert("AIHumanized", ai_humanized_checkbox->isChecked());
 	values.insert("LuckCardTimes", luck_card_spinbox->value());
@@ -1785,7 +1793,8 @@ int ServerDialog::config()
 
 Server::Server(QObject *parent, const GameSessionConfig &initialSessionConfig,
 	InitialRoomPolicy initialRoomPolicy, ServerSocket *injectedSocket)
-	: QObject(parent), current(nullptr), created_successfully(false)
+	: QObject(parent), current(nullptr), created_successfully(false),
+      m_authorStandalone(AuthorSession::isActive() || initialSessionConfig.authorStandalone)
 {
 #ifdef QSAN_XP_LEGACY
 	// XP hosting is exclusively owned by QSanguoshaXPServer. Catch any missed
@@ -1798,24 +1807,23 @@ Server::Server(QObject *parent, const GameSessionConfig &initialSessionConfig,
     if (qApp) qApp->setProperty("restrictedRewindLabRequested", QVariant());
     if (m_restrictedRewindLab) qInfo("Restricted rewind profile explicitly enabled for this server (native AI 02p)");
 	m_uptimeTimer.start();
-	m_maintenanceMode = Config.value("MaintenanceMode", false).toBool();
+	m_maintenanceMode = !m_authorStandalone && Config.value("MaintenanceMode", false).toBool();
 	connect(this, SIGNAL(server_message(QString)), this, SIGNAL(logMessage(QString)));
-	if (injectedSocket != nullptr) {
+	if (injectedSocket != nullptr && !m_authorStandalone) {
 		server = injectedSocket;
 		server->setParent(this);
 	} else {
 		server = new NativeServerSocket;
 		server->setParent(this);
-		websocketServer = qsanCreateWebSocketServer();
+		if (!m_authorStandalone)
+			websocketServer = qsanCreateWebSocketServer();
 		if (websocketServer != nullptr)
 			websocketServer->setParent(this);
 	}
 	playerCount = 0;
 	m_nextGameSeedIndex = 0;
-	if (initialSessionConfig.takeover) {
-		m_nextSessionConfig = initialSessionConfig;
-		m_hasNextSessionConfig = true;
-	}
+	if (initialSessionConfig.takeover || initialSessionConfig.workLaunch)
+		setNextGameSessionConfig(initialSessionConfig);
 
 	upnpPortMapping=nullptr;
 	networkReply=nullptr;
@@ -1824,7 +1832,7 @@ Server::Server(QObject *parent, const GameSessionConfig &initialSessionConfig,
 	//synchronize ServerInfo on the server side to avoid ambiguous usage of Config and ServerInfo
 	ServerInfo.parse(Sanguosha->getSetupString());
 
-	if (initialRoomPolicy == InitialRoomPolicy::Immediate)
+	if (!m_authorStandalone && initialRoomPolicy == InitialRoomPolicy::Immediate)
 		created_successfully = createNewRoom()!=nullptr;
 
 	connect(server, SIGNAL(new_connection(ClientSocket *)), this, SLOT(processNewConnection(ClientSocket *)));
@@ -2188,6 +2196,8 @@ bool Server::startRoomGame(int roomId, QString *error)
 
 bool Server::listen()
 {
+    if (m_authorStandalone)
+        return false;
 #ifdef Q_OS_ANDROID
 	// The mobile first release hosts only the embedded offline room.
 	Config.BindAddress = QStringLiteral("127.0.0.1");
@@ -2200,6 +2210,19 @@ bool Server::listen()
 		return false;
 #endif
 	return true;
+}
+
+quint16 Server::listenOnPrivateLoopback()
+{
+    auto *native = qobject_cast<NativeServerSocket *>(server);
+    if (!native || (!m_authorStandalone && !created_successfully))
+        return 0;
+    const quint16 port = native->listenOnPrivateLoopback();
+    if (!port || native->listeningAddress() != QLatin1String("127.0.0.1"))
+        return 0;
+    if (m_authorStandalone)
+        m_authorLoopbackPort = port;
+    return port;
 }
 
 QStringList Server::startupMessages() const
@@ -2277,11 +2300,15 @@ QStringList Server::startupMessages() const
 
 void Server::daemonize()
 {
+    if (m_authorStandalone)
+        return;
 	server->daemonize();
 }
 
 Room *Server::createNewRoom()
 {
+    if (m_authorStandalone)
+        return nullptr;
 	if (m_shuttingDown)
 		return nullptr;
 	waitForDisposingRooms();
@@ -2385,6 +2412,14 @@ Room *Server::publishRoom(Room *room)
 
 bool Server::prepareInitialRoomAsync(QString *error)
 {
+    auto *native = qobject_cast<NativeServerSocket *>(server);
+    if (m_authorStandalone && (!AuthorSession::isActive() || !native || m_authorLoopbackPort == 0
+        || native->listeningAddress() != QLatin1String("127.0.0.1")
+        || native->listeningPort() != m_authorLoopbackPort || m_authorSeatClaimed)) {
+        if (error)
+            *error = QStringLiteral("Author room requires a bound private IPv4 listener");
+        return false;
+    }
 	if (m_shuttingDown) {
 		if (error)
 			*error = tr("Server is shutting down");
@@ -2402,7 +2437,8 @@ bool Server::prepareInitialRoomAsync(QString *error)
 			*error = tr("Server is shutting down");
 		return false;
 	}
-	const GameSessionConfig sessionConfig = takeNextGameSessionConfig();
+    GameSessionConfig sessionConfig = takeNextGameSessionConfig();
+    sessionConfig.authorStandalone = m_authorStandalone;
 	qInfo().noquote() << "Game Seed:" << QString::number(sessionConfig.seed);
 	Room *room = new Room(this, Config.GameMode.mode_id, sessionConfig,
 		Room::RuntimeInitializationPolicy::Deferred);
@@ -2462,14 +2498,19 @@ bool Server::prepareInitialRoomAsync(QString *error)
 
 void Server::setNextGameSessionConfig(const GameSessionConfig &config)
 {
-	// The override is consumed by exactly one Room. This keeps takeover state
-	// local to the new localhost server instead of leaking through global Config.
+	// The override is consumed by exactly one room, including a private
+	// scenario work or takeover launched outside the ordinary seed sequence.
 	m_nextSessionConfig = config;
 	m_hasNextSessionConfig = true;
 }
 
 ServerAccessPolicy Server::accessPolicy() const
 {
+    if (m_authorStandalone) {
+        ServerAccessPolicy policy;
+        policy.authorLoopbackOnly = true;
+        return policy;
+    }
 	if (m_consoleAccessPolicy)
 		return *m_consoleAccessPolicy;
 	// GUI hosts can edit the persisted ban list while the server is running.
@@ -2485,6 +2526,29 @@ void Server::setAccessPolicy(const ServerAccessPolicy &policy)
 	m_consoleAccessPolicy.reset(new ServerAccessPolicy(policy));
 }
 
+Server::RulesHandshake Server::rulesHandshake()
+{
+	// Rebuilding the identity and content manifest per connection reads and hashes the rules
+	// files and stalls the main thread for seconds; a rules drift is noticed up to this late.
+	constexpr qint64 lifetimeMs = 120000;
+	if (m_rulesHandshakeAge.isValid() && m_rulesHandshakeAge.elapsed() < lifetimeMs)
+		return m_rulesHandshake;
+
+	RulesHandshake fresh;
+	fresh.bundle = Sanguosha->rulesBundleIdentity();
+	const bool sealed = QSanRules::validate(fresh.bundle);
+	if (sealed)
+		fresh.content = QSanRules::exportContentManifest(*Sanguosha);
+	// A pair that cannot be sealed, or whose manifest could not be read, may be transient.
+	if (sealed && !fresh.content.isEmpty()) {
+		m_rulesHandshake = fresh;
+		m_rulesHandshakeAge.start();
+	} else {
+		m_rulesHandshakeAge.invalidate();
+	}
+	return fresh;
+}
+
 void Server::processNewConnection(ClientSocket *socket)
 {
 	if (socket == nullptr)
@@ -2496,7 +2560,9 @@ void Server::processNewConnection(ClientSocket *socket)
 	}
 	QString addr = socket->peerAddress();
 
-	if (!accessPolicy().accepts(addr)) {
+	if (!accessPolicy().accepts(addr)
+        || (m_authorStandalone && (!created_successfully || !current || m_authorSeatClaimed
+            || !qobject_cast<NativeClientSocket *>(socket)))) {
 		disconnectSocketFromOwnerThread(socket);
 		socket->deleteLater();
 		emit server_message(tr("Forbid the connection of address %1").arg(addr));
@@ -2522,10 +2588,10 @@ void Server::processNewConnection(ClientSocket *socket)
 	ServerHelloPayload hello;
 	hello.gameVersion = Sanguosha->getVersionNumber();
 	hello.modName = Sanguosha->getMODName();
-    hello.cardCount = Sanguosha->getCardCount();
-    hello.rulesBundle = Sanguosha->rulesBundleIdentity();
-    if (QSanRules::validate(hello.rulesBundle))
-        hello.rulesContent = QSanRules::exportContentManifest(*Sanguosha);
+    hello.cardCount = Sanguosha->physicalCatalogSize();
+    const RulesHandshake handshake = rulesHandshake();
+    hello.rulesBundle = handshake.bundle;
+    hello.rulesContent = handshake.content;
 	QString error;
 	if (!context->sendHello(hello, &error)) {
 		rejectConnection(context, QStringLiteral("server_hello_failed"), error);
@@ -2608,6 +2674,15 @@ void Server::finalizeSignup(ServerConnectionContext *context,
         return;
     }
 
+    if (m_authorStandalone && (!AuthorSession::isActive() || !m_authorLoopbackPort
+        || !qobject_cast<NativeClientSocket *>(socket) || !created_successfully || !current
+        || m_authorSeatClaimed || signup.reconnectRequested || signup.hasRoomId
+        || signup.screenName != AuthorSession::signupIdentity())) {
+        rejectSignup(QStringLiteral("access_denied"), QStringLiteral("Private author session admission refused"));
+        return;
+    }
+    const QString screenName = m_authorStandalone ? Config.UserName : signup.screenName;
+
     // WebSocket requires a sealed identity. Native TCP keeps the W2 legacy path:
     // a desktop tree cannot seal declared-v2, so an Engine error stub is omitted
     // rather than treated as a submitted web identity.
@@ -2616,7 +2691,7 @@ void Server::finalizeSignup(ServerConnectionContext *context,
     if (!required && !clientBundle.isEmpty() && !QSanRules::validate(clientBundle))
         clientBundle = QJsonObject();
     const QString rulesError = QSanRules::compatibilityError(
-        Sanguosha->rulesBundleIdentity(), clientBundle, required);
+        rulesHandshake().bundle, clientBundle, required);
     if (!rulesError.isEmpty()) {
         const QString message = rulesError == QLatin1String("rules_version_mismatch")
             ? tr("規則版本不相符；請更新至與伺服器相同的版本。")
@@ -2630,7 +2705,7 @@ void Server::finalizeSignup(ServerConnectionContext *context,
 
 	if (signup.reconnectRequested) {
 		bool has = false;
-		foreach (QString objname, name2objname.values(signup.screenName)) {
+		foreach (QString objname, name2objname.values(screenName)) {
 			ServerPlayer *player = players.value(objname,nullptr);
 			if (player) {
 				has = true;
@@ -2659,10 +2734,18 @@ void Server::finalizeSignup(ServerConnectionContext *context,
 				m_connectionContexts.remove(socket);
 				context->deleteLater();
 				player->setSocket(socket);
-				if (!sendSetup(player, &error)) {
+				bool setupSent;
+				{
+					const auto wireScope = player->reconnectWireScope();
+					setupSent = sendSetup(player, &error);
+				}
+				if (!setupSent) {
 					disconnectSocketFromOwnerThread(socket);
 					return;
 				}
+				if (!m_authorStandalone && !required && QHostAddress(socket->peerAddress()).isLoopback())
+					if (!m_authorStandalone)
+						player->getRoom()->restorePersonalStyleBinding(player, signup.personalStyleBinding);
 				player->getRoom()->reconnect(player, nullptr);
 				return;
 			}
@@ -2683,7 +2766,7 @@ void Server::finalizeSignup(ServerConnectionContext *context,
 			QStringLiteral("Server is in maintenance mode and is not accepting new players"));
 		return;
 	}
-	if (screenNameInUse(signup.screenName)) {
+	if (screenNameInUse(screenName)) {
 		rejectSignup(QStringLiteral("name_in_use"),
 			QStringLiteral("Screen name is already in use"));
 		return;
@@ -2735,10 +2818,12 @@ void Server::finalizeSignup(ServerConnectionContext *context,
 		return;
 	}
 
+    if (m_authorStandalone)
+        m_authorSeatClaimed = true;
 	ServerPlayer *player = target->addSocket(socket);
 	// Claim the name for the lobby right away: name2objname is only written
 	// when the game starts, so until then nothing else would reject a duplicate.
-	m_lobbyScreenNames.insert(socket, signup.screenName);
+	m_lobbyScreenNames.insert(socket, screenName);
 	SignupReplyPayload reply;
 	reply.accepted = true;
 	reply.reconnected = false;
@@ -2756,9 +2841,21 @@ void Server::finalizeSignup(ServerConnectionContext *context,
 		disconnectSocketFromOwnerThread(socket);
 		return;
 	}
-	target->signup(player, signup.screenName, signup.avatar, false);
+	if (!m_authorStandalone && !required && QHostAddress(socket->peerAddress()).isLoopback())
+		target->setPersonalStyleBinding(player, signup.personalStyleBinding);
+	target->signup(player, screenName, signup.avatar, false);
 	emit newPlayer(player);
 	emit playerJoined(player->objectName(), player->screenName(), target->getId());
+    if (m_authorStandalone) {
+        const int roomId = target->getId();
+        QTimer::singleShot(0, this, [this, roomId] {
+            if (m_shuttingDown)
+                return;
+            QString error;
+            if (!startRoomGame(roomId, &error))
+                emit authorStandaloneFailed(error);
+        });
+    }
 }
 
 bool Server::screenNameInUse(const QString &screenName) const
@@ -2961,6 +3058,8 @@ void Server::scheduleDisposeRoom(Room *room)
 
 void Server::checkUpnpAndListServer()
 {
+    if (m_authorStandalone)
+        return;
 	if(Config.value("serverconfig/upnp",true).toBool()) {
 		if(upnpPortMapping) upnpPortMapping->deleteLater();
 		upnpPortMapping = new QtUpnpPortMapping();
@@ -2985,6 +3084,8 @@ void Server::upnpFinished()
 
 void Server::addToListServer()
 {
+    if (m_authorStandalone)
+        return;
 	if(Config.value("OfficialServer").toBool())
 		tryTimes=5;
 	else
@@ -2994,6 +3095,8 @@ void Server::addToListServer()
 
 void Server::sendListServerRequest()
 {
+    if (m_authorStandalone)
+        return;
 	QString regUrl=Config.value("slconfig/regurl",SERVERLIST_URL_DEFAULTREG).toString();
 	regUrl+="?p="+QString::number(Config.ServerPort);
 	if(!serverListFirstReg)

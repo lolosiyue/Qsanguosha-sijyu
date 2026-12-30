@@ -6,6 +6,7 @@
 
 struct ServerAccessPolicy
 {
+    bool authorLoopbackOnly = false;
     bool allowEnabled = false;
     QStringList allow;
     QStringList deny;
@@ -23,6 +24,11 @@ struct ServerAccessPolicy
 
     bool accepts(const QString &peer) const
     {
+        if (authorLoopbackOnly) {
+            QHostAddress address;
+            return address.setAddress(peer) && address.protocol() == QAbstractSocket::IPv4Protocol
+                && address == QHostAddress(QHostAddress::LocalHost);
+        }
         if (deny.isEmpty() && !allowEnabled)
             return true;
         const QString key = addressKey(peer);

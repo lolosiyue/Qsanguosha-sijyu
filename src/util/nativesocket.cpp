@@ -25,11 +25,26 @@ bool NativeServerSocket::listen()
         qWarning("Invalid server bind address: %s", qPrintable(Config.BindAddress));
         return false;
     }
-    if (server->listen(address, Config.ServerPort))
+    return listenAt(address, Config.ServerPort);
+}
+
+quint16 NativeServerSocket::listenOnPrivateLoopback()
+{
+    const QHostAddress loopback(QHostAddress::LocalHost);
+    if (!server->isListening() && !listenAt(loopback, 0))
+        return 0;
+    return server->serverAddress() == loopback
+        && server->serverAddress().protocol() == QAbstractSocket::IPv4Protocol
+        ? server->serverPort() : 0;
+}
+
+bool NativeServerSocket::listenAt(const QHostAddress &address, quint16 port)
+{
+    if (server->listen(address, port))
         return true;
 
     qWarning("Unable to listen on %s:%u: %s",
-        qPrintable(address.toString()), static_cast<unsigned int>(Config.ServerPort),
+        qPrintable(address.toString()), static_cast<unsigned int>(port),
         qPrintable(server->errorString()));
     return false;
 }

@@ -18,6 +18,7 @@ public:
     NativeServerSocket();
 
     virtual bool listen();
+    quint16 listenOnPrivateLoopback();
     virtual void daemonize();
     QString listeningAddress() const override;
     quint16 listeningPort() const override;
@@ -27,6 +28,7 @@ private slots:
     void processNewDatagram();
 
 private:
+    bool listenAt(const QHostAddress &address, quint16 port);
     QTcpServer *server;
     QUdpSocket *daemon;
 };

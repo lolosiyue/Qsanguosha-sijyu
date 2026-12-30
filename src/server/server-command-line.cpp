@@ -2,6 +2,8 @@
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QDir>
+#include <QFileInfo>
 #include <QHostAddress>
 
 namespace
@@ -74,6 +76,17 @@ void configureParser(QCommandLineParser &parser)
         QStringLiteral("path")));
     parser.addOption(QCommandLineOption(QStringLiteral("asset-report"),
         QStringLiteral("Print the resolved runtime layout and asset manifest state, then exit.")));
+#if QSAN_ENABLE_WEBHOST
+    parser.addOption(QCommandLineOption(QStringLiteral("web-root"),
+        QStringLiteral("Serve the built web client in <dir> (must contain index.html) over HTTP."),
+        QStringLiteral("dir")));
+    parser.addOption(QCommandLineOption(QStringLiteral("web-port"),
+        QStringLiteral("Serve the web client on TCP port <port> (0-65535; 0 selects an ephemeral port). Requires --web-root."),
+        QStringLiteral("port")));
+    parser.addOption(QCommandLineOption(QStringLiteral("web-media-root"),
+        QStringLiteral("Serve the web client's image/ and audio/ from <dir> instead of the asset root. Requires --web-root."),
+        QStringLiteral("dir")));
+#endif
 }
 
 bool rejectDuplicateValue(const QCommandLineParser &parser, const QString &name, QString &error)
@@ -151,6 +164,56 @@ bool parseBindAddress(const QCommandLineParser &parser, QString &address, QStrin
     address = parsed.toString();
     return true;
 }
+
+#if QSAN_ENABLE_WEBHOST
+bool parseWebOptions(const QCommandLineParser &parser, ServerCommandLineResult &result)
+{
+    const QString rootName = QStringLiteral("web-root");
+    const QString portName = QStringLiteral("web-port");
+    const QString mediaRootName = QStringLiteral("web-media-root");
+    for (const QString &name : {portName, mediaRootName}) {
+        if (parser.isSet(name) && !parser.isSet(rootName)) {
+            result.error = QStringLiteral("option '--%1' requires '--web-root'").arg(name);
+            return false;
+        }
+    }
+    if (parser.isSet(portName)) {
+        qlonglong port = 0;
+        if (!parseBoundedInteger(parser, portName, 0, 65535, port, result.error))
+            return false;
+        result.options.webPort = static_cast<quint16>(port);
+    }
+
+    const auto parseDirectory = [&parser, &result](const QString &name, bool requireIndex,
+                                                    std::optional<QString> &target) {
+        if (!parser.isSet(name))
+            return true;
+        if (!rejectDuplicateValue(parser, name, result.error))
+            return false;
+        const QString value = parser.value(name).trimmed();
+        if (value.isEmpty()) {
+            result.error = QStringLiteral("option '--%1' requires a non-empty value").arg(name);
+            return false;
+        }
+        // Startup later changes the working directory to the asset root.
+        const QString directory = QDir::cleanPath(QFileInfo(value).absoluteFilePath());
+        if (!QFileInfo(directory).isDir()) {
+            result.error = QStringLiteral("option '--%1' directory '%2' does not exist")
+                .arg(name, directory);
+            return false;
+        }
+        if (requireIndex && !QFileInfo(QDir(directory).filePath(QStringLiteral("index.html"))).isFile()) {
+            result.error = QStringLiteral("option '--%1' directory '%2' does not contain index.html")
+                .arg(name, directory);
+            return false;
+        }
+        target = directory;
+        return true;
+    };
+    return parseDirectory(rootName, true, result.options.webRoot)
+        && parseDirectory(mediaRootName, false, result.options.webMediaRoot);
+}
+#endif
 }
 
 ServerCommandLineResult parseServerCommandLine(const QStringList &arguments)
@@ -300,6 +363,11 @@ ServerCommandLineResult parseServerCommandLine(const QStringList &arguments)
             return result;
         }
     }
+
+#if QSAN_ENABLE_WEBHOST
+    if (!parseWebOptions(parser, result))
+        return result;
+#endif
 
     result.success = true;
     return result;
