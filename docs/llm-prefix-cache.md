@@ -44,6 +44,12 @@ static schema or format version changes change the SHA-256. Private hands,
 player identity, HP, events and options do not enter the fingerprint. The ledger
 records only the static fingerprint, never the prompt or snapshot.
 
+The opt-in JEV personality mode places the entire room's UTF-8 personality
+document after `rules` and before `observation`. The document and the personality
+instruction contribute to the static fingerprint. Different generals and legal
+actions can therefore share a fingerprint, and editing the personality changes
+it for the next room. Each JEV call carries the full document.
+
 Authoring emits an ordered message array: unchanged system contract, stable
 user contract, dynamic user task. The stable message includes the complete
 bundled engine contract, schema version, prompt format version and SHA-256 of
@@ -57,8 +63,10 @@ may reuse an unchanged portion before a changed token; a contract change does
 not imply a purge of provider caches.
 
 No prompt padding or paid prewarming is performed. The metadata adds a small
-amount of input. Existing byte limits still apply, so decisions already near
-16 KiB can cross that limit and take the existing bounded fallback path.
+amount of input. The original decision path retains its 16 KiB request limit.
+Personality mode accepts a 192 KiB document and a 240 KiB serialized request.
+Above 28 KiB on the wire it requests long context and reserves against the
+262,144-token maximum. This threshold counts UTF-8 JSON bytes locally.
 
 ## Usage and budget meaning
 

@@ -1,0 +1,13 @@
+{
+  "guidance": "武聖可用紅牌轉殺。普通殺和轉化殺的效果與目標等價時先用普通殺，保留桃、閃、無懈可擊和實用錦囊。需要突破防禦或終結明確敵人時，紅牌的轉化價值可高於保留價值。棄牌時保留有效殺、低成本紅色材料及防禦牌。",
+  "default_value": 2,
+  "card_values": {"peach": 9, "jink": 5, "slash": 3, "analeptic": 5, "nullification": 5, "ex_nihilo": 6},
+  "color_values": {"red": 2},
+  "healing_outputs": ["peach"],
+  "attack_outputs": ["slash"],
+  "urgent_attack_value": 18,
+  "heal_value": 7,
+  "urgent_heal_value": 24,
+  "rescue_value": 30,
+  "decisive_value": 10
+}

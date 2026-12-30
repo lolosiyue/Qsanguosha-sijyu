@@ -18,6 +18,7 @@ QJsonValue json(const AICardView &v);
 QJsonValue json(const AICardPileView &v);
 QJsonValue json(const AICardCandidateView &v);
 QJsonValue json(const AICardConversionView &v);
+QJsonValue json(const AIActiveSkillCandidateView &v);
 QJsonValue json(const AISkillView &v);
 QJsonValue json(const AIPlayerView &v);
 QJsonValue json(const AIEventView &v);
@@ -76,6 +77,11 @@ QJsonValue json(const AICardView &v) {
         o.insert("locked", json(v.locked));
         o.insert("jilei", json(v.jilei));
         o.insert("usingCard", json(v.usingCard));
+        o.insert("ownerRulesKnown", json(v.ownerRulesKnown));
+        if (v.ownerRulesKnown) {
+            o.insert("limits", json(v.limits));
+            o.insert("limitsHand", json(v.limitsHand));
+        }
     }
     if (v.analepticStaticKnown) o.insert("analepticStaticAvailable", json(v.analepticStaticAvailable));
     return o;
@@ -129,6 +135,7 @@ QJsonValue json(const AICardConversionView &v) {
         {"activationQuotaAvailable", json(v.activationQuotaAvailable)},
         {"sourceQuotaAvailable", json(v.sourceQuotaAvailable)},
         {"costCount", json(v.costCount)},
+        {"selectionIndependent", json(v.costCount > 0)},
         {"eligibleSubcardIds", json(v.eligibleSubcardIds)},
         {"subcardIds", json(v.subcardIds)},
         {"available", json(v.available)},
@@ -260,6 +267,7 @@ QJsonValue json(const AIWorldView &v) {
         {"playerOrder", json(v.playerOrder)},
         {"alivePlayerOrder", json(v.alivePlayerOrder)},
         {"currentPlayer", json(v.currentPlayer)},
+        {"currentDying", json(v.currentDying)},
         {"currentPhase", json(v.currentPhase)},
         {"distances", json(v.distances)},
         {"distanceScope", json(v.distanceScope)},
@@ -298,9 +306,24 @@ QJsonValue json(const AIChoiceOptions &v) {
         {"maxCount", json(v.maxCount)}
     };
 }
+QJsonValue json(const AIActiveSkillCandidateView &v) {
+    return QJsonObject{
+        {"activationRef", json(v.activationRef)},
+        {"sourceRef", json(v.sourceRef)},
+        {"description", json(v.description)},
+        {"selectedCardIds", json(v.selectedCardIds)},
+        {"targetCombinations", json(v.targetCombinations)},
+        {"feasibleWithNoTarget", json(v.feasibleWithNoTarget)},
+        {"completeCoverage", json(v.completeCoverage)}
+    };
+}
 QJsonValue json(const AIRequest &v) {
+    AIChoiceOptions options = v.choiceOptions;
+    if (v.personaProjection && v.kind == AIRequest::CardChosen)
+        options.context.remove(QStringLiteral("random_card_choices"));
     return QJsonObject{
         {"kind", json(int(v.kind))},
+        {"personaProjection", json(v.personaProjection)},
         {"decisionId", json(v.decisionId)},
         {"stateRevision", json(v.stateRevision)},
         {"viewerObjectName", json(v.viewerObjectName)},
@@ -312,9 +335,13 @@ QJsonValue json(const AIRequest &v) {
         {"hasSkillActionContext", json(v.hasSkillActionContext)},
         {"skillActionContext", json(v.skillActionContext)},
         {"skillActions", json(v.skillActions)},
-        {"choiceOptions", json(v.choiceOptions)},
+        {"choiceOptions", json(options)},
         {"cardCandidates", json(v.cardCandidates)},
         {"cardConversions", json(v.cardConversions)},
+        {"activeSkillCandidates", json(v.activeSkillCandidates)},
+        {"cardDescriptions", json(v.cardDescriptions)},
+        {"personaGlossary", json(v.personaGlossary)},
+        {"priorRescueMaterialIds", json(v.priorRescueMaterialIds)},
         {"conversionsEnumerated", json(v.conversionsEnumerated)},
         {"stagedActionsComplete", json(v.stagedActionsComplete)},
         {"physicalClassOrder", json(v.physicalClassOrder)},

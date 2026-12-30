@@ -19,19 +19,21 @@ import threading
 import time
 
 import game_client as g
+import playbook50 as playbook
 import providers as p
 import staged50 as staged
 
 LIMIT = 255
 POLICY = {
-    'version': 4, 'all_seats': 50, 'sole_complete_choice': 'local_forced',
+    'version': 5, 'all_seats': 50, 'sole_complete_choice': 'local_forced',
     'native_projection': 'explicit LocalDecisions; JEV and CardChosen retain full view',
     'jev': ['complete known printed-card Activate/UseCard',
             'native-complete staged concrete conversions and printed-card Activate/UseCard',
-            'complete PlayerChosen/PlayersChosen with at least 8 options'],
+            'complete PlayerChosen/PlayersChosen with at least 8 options',
+            'ambiguous complete character Play or rescue choices'],
     'local': ['simple decisions', 'unsupported skill conversions', 'unknown card effects',
               'incomplete native candidates', 'over 255 options in a stage',
-              'over 16384 encoded bytes in a stage'],
+              'over 16384 encoded bytes in a stage', 'decisive complete character tradeoffs'],
     'failure': 'cancel, preserve evidence, no retry',
     'opening': 'explicit local_native preamble until first native Activate, then normal hybrid policy',
     'local_native_before_jev': False,
@@ -119,7 +121,8 @@ def actions(q):
         descriptions[key] = description
     kind, o = q['kind'], q['choiceOptions']
     if kind in (0, 1):
-        if q.get('hasSkillActionContext') or q.get('skillActions') or q.get('cardConversions'):
+        if (q.get('hasSkillActionContext') or q.get('skillActions') or q.get('cardConversions')
+                or q.get('activeSkillCandidates')):
             raise LocalRequired('skill_action_native')
         if not q.get('conversionsEnumerated', False):
             raise LocalRequired('incomplete_conversions')
@@ -178,7 +181,7 @@ def actions(q):
     return answers, descriptions
 
 
-def envelope(q):
+def envelope(q, book=None):
     """Rebuild only whitelisted synthetic own/public facts, never a raw packet."""
     w, viewer = q['worldView'], q['viewerObjectName']
     if w['self']['objectName'] != viewer:
@@ -194,8 +197,9 @@ def envelope(q):
     def player(v):
         if not v['roleVisible'] and v['role']:
             raise p.DecisionError('hidden_role_exposed')
-        if v['objectName'] != viewer and (v.get('privateFlags')
-                or any(s.get('state') or s.get('correctState') for s in v.get('skills', []))):
+        if v['objectName'] != viewer and (
+                (v.get('privateFlags') and not v.get('privateFlagsVisible'))
+                or any(s.get('hasPrivateState') for s in v.get('skills', []))):
             raise p.DecisionError('private_opponent_state_exposed')
         result = {k: v[k] for k in fields if k in v}
         if v['roleVisible']:
@@ -219,16 +223,120 @@ def envelope(q):
            'recent_public_events': events[-12:], 'public_event_window': 12,
            'native_projected_public_event_count': len(events),
            'currentPlayer': w.get('currentPlayer'), 'currentPhase': w.get('currentPhase')}
+    if book:
+        obs['character_playbook'] = book['guidance']
+        values, evidenced, potential = playbook.material_values(book, q)
+        obs['material_retention'] = {str(card_id): value for card_id, value in values.items()}
+        if (evidenced or potential) and book.get('reserve'):
+            obs['future_rescue_reserve'] = {
+                'owned_printed_or_prior_ticket_material': sorted(evidenced),
+                'owned_possible_conversion_material': sorted(potential),
+                'last_material_retention': book['reserve']['last_value']}
+        obs['own_equips'] = [card(c) for c in w['self'].get('equips', [])]
+        if q['kind'] == 13:
+            recipient = q['choiceOptions'].get('context', {}).get('dying', {}).get('who')
+            if recipient in {v['objectName'] for v in public_players}:
+                obs['dying_player'] = recipient
     return {'synthetic': True, 'seat_visible': True, 'rules': RULES, 'observation': obs}
 
 
-def route(q, adapter):
+def rescue_outcomes(q):
+    options = q['choiceOptions']
+    if (options.get('reason') != 'single_peach' or not options.get('candidatesComplete')
+            or not q.get('stagedActionsComplete') or not q.get('conversionsEnumerated')
+            or not options.get('optional')):
+        raise LocalRequired('rescue_coverage_unknown')
+    recipient = options.get('context', {}).get('dying', {}).get('who')
+    world = q['worldView']
+    if (options['playerNames'] != [recipient] or not any(
+            v['objectName'] == recipient for v in [world['self']] + world['players'])):
+        raise LocalRequired('rescue_recipient_unknown')
+    own = {c['cardId']: c for c in world['handCards'] + world['self'].get('equips', [])}
+
+    def result(kind, action):
+        return {'decisionId': q['decisionId'], 'stateRevision': q['stateRevision'],
+                'kind': kind, 'action': action}
+
+    yield result('pass', {}), None, [], 'Decline rescue.'
+    for card_id in options['cardIds']:
+        if card_id not in own:
+            raise LocalRequired('rescue_material_unknown')
+        name = own[card_id]['objectName']
+        yield result('answer', {'selectedCardIds': [card_id]}), name, [card_id], (
+            f'Rescue {recipient} with {name} card {card_id}.')
+    for c in q['cardConversions']:
+        if not c['available']:
+            continue
+        material = c['subcardIds']
+        if (c.get('costCount', 0) or any(card_id not in own for card_id in material)
+                or not c['activationQuotaAvailable'] or not c['sourceQuotaAvailable']):
+            raise LocalRequired('rescue_conversion_coverage_unknown')
+        spec = {k: c[k] for k in ('name', 'suit', 'number', 'conversionId', 'subcardIds')}
+        spec['skillName'] = c['activationRef']['skillName']
+        yield result('answer', {'cardSpec': spec}), c['name'], material, (
+            f'Rescue {recipient} with {c["name"]} via {spec["skillName"]} using material {material}.')
+
+
+def route_playbook(q, adapter, book, paid):
+    """Apply preferences only after obtaining the complete native choice space."""
+    if q['kind'] not in (0, 1, 7, 13):
+        return None
+    state = envelope(q, book)
+    plan = None
+    try:
+        if q['kind'] in (0, 1):
+            plan = staged.Plan(q, state, EFFECTS, adapter, preflight=False)
+            choices = plan.outcomes()
+        elif q['kind'] == 13:
+            choices = rescue_outcomes(q)
+        else:
+            if (q['choiceOptions'].get('reason') != 'gamerule'
+                    or not q['choiceOptions'].get('candidatesComplete')):
+                raise LocalRequired('discard_coverage_unknown')
+            answers, descriptions = actions(q)
+            choices = ((result, None, result['action'].get('selectedCardIds', []), descriptions[key])
+                       for key, result in answers.items())
+
+        outcomes = list(itertools.islice(choices, LIMIT + 1))
+        if len(outcomes) == 1:
+            return 'local_forced', 'sole_complete_legal_action', {'selected': outcomes[0][0]}, None
+        if len(outcomes) <= LIMIT:
+            selected = playbook.choose(book, q, outcomes)
+            if selected is not None:
+                return 'local_playbook', 'character_tradeoff', {'selected': selected}, None
+        if not paid or q['kind'] == 7:
+            raise LocalRequired('character_tradeoff_native')
+        if 0 < len(outcomes) <= LIMIT:
+            answers = {f'action_{i}': o[0] for i, o in enumerate(outcomes)}
+            descriptions = {f'action_{i}': o[3] for i, o in enumerate(outcomes)}
+            try:
+                adapter.prepare_payload('jev', state, descriptions)
+                return 'jev', 'character_tradeoff_ambiguous', answers, (state, descriptions)
+            except p.DecisionError as e:
+                if str(e) not in ('input_too_large', 'options_invalid'):
+                    raise
+        if plan is not None:
+            plan.preflight(adapter)
+            return 'jev_staged', 'character_tradeoff_ambiguous', None, plan
+        raise LocalRequired('complete_options_over_model_limit')
+    except (LocalRequired, staged.Unsupported) as e:
+        return 'local_native', str(e), None, None
+
+
+def route(q, adapter, paid=True):
+    book = playbook.for_request(q)
+    if book:
+        decision = route_playbook(q, adapter, book, paid)
+        if decision is not None:
+            return decision
+    if not paid:
+        return 'local_native', 'paid_disabled', None, None
     try:
         answers, descriptions = actions(q)
     except LocalRequired as e:
         if q['kind'] in (0, 1):
             try:
-                plan = staged.Plan(q, envelope(q), EFFECTS, adapter)
+                plan = staged.Plan(q, envelope(q, book), EFFECTS, adapter)
                 return 'jev_staged', 'complete_native_staged_category', None, plan
             except staged.Unsupported as unsupported:
                 return 'local_native', str(unsupported), None, None
@@ -238,7 +346,7 @@ def route(q, adapter):
     eligible = q['kind'] in (0, 1) or (q['kind'] in (11, 12) and len(answers) >= 8)
     if not eligible:
         return 'local_native', 'simple_category', None, None
-    state = envelope(q)
+    state = envelope(q, book)
     try:
         adapter.prepare_payload('jev', state, descriptions)
     except p.DecisionError as e:
@@ -361,7 +469,7 @@ def play(bootstrap, adapter, host, out, live, max_seconds):
                                 chosen_route, reason = 'local_native', str(e)
                                 ack = client.call({'op': 'local', 'decisionId': q['decisionId'],
                                                    'stateRevision': q['stateRevision']})
-                        elif chosen_route == 'local_forced':
+                        elif chosen_route in ('local_forced', 'local_playbook'):
                             choice = next(iter(answers))
                         elif live:
                             before = api_wait

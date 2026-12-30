@@ -55,6 +55,9 @@ ExternalAgentLocalTransport::ExternalAgentLocalTransport(
                     qWarning() << "EXTERNAL_TRANSPORT handshake-timeout"; socket->abort();
                 }
             });
+            // The accepted socket can already hold the worker's first frame.
+            // Wiring readyRead does not replay an earlier notification.
+            if (socket->bytesAvailable() > 0) incoming(socket);
         }
     });
 }

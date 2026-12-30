@@ -1,0 +1,12 @@
+{
+  "guidance": "保留紅牌作回合外急救，優先保留桃和能保命的閃。青囊能用低價值黑牌時先付黑牌。自己一血或可見隊友一血時，若手上只剩紅牌而青囊可及時補血，接受花紅牌。回合外在桃和急救材料之間比較保留價值。棄牌先棄低價值黑牌。身份未公開時，結合可見行動判斷對局形勢。",
+  "default_value": 2,
+  "card_values": {"peach": 9, "jink": 5, "analeptic": 5, "nullification": 5, "ex_nihilo": 6},
+  "color_values": {},
+  "reserve": {"skill": "jijiu", "color": "red", "last_value": 4},
+  "healing_outputs": ["peach", "qingnang"],
+  "heal_value": 7,
+  "urgent_heal_value": 24,
+  "rescue_value": 30,
+  "decisive_value": 10
+}

@@ -5,6 +5,7 @@ Run with --host PATH to start the supplied native host via private pipes, or pas
 one bootstrap JSON line on stdin to connect to an already running local host.
 """
 import argparse
+from contextlib import ExitStack
 import json
 import os
 import socket
@@ -17,9 +18,12 @@ import time
 class Client:
     def __init__(self, bootstrap, token=None):
         assert bootstrap['host'] == '127.0.0.1' and bootstrap['version'] == 1
-        self.socket = socket.create_connection(('127.0.0.1', bootstrap['port']), timeout=5)
-        self.file = self.socket.makefile('rwb')
-        self.hello = self.call({'op': 'hello', 'version': 1, 'token': token or bootstrap['token']})
+        with ExitStack() as opening:
+            self.socket = opening.enter_context(socket.create_connection(
+                ('127.0.0.1', bootstrap['port']), timeout=5))
+            self.file = opening.enter_context(self.socket.makefile('rwb'))
+            self.hello = self.call({'op': 'hello', 'version': 1, 'token': token or bootstrap['token']})
+            opening.pop_all()  # Successful handshake transfers ownership to close().
 
     def write(self, value):
         self.file.write(json.dumps(value, separators=(',', ':')).encode() + b'\n')

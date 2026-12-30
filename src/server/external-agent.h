@@ -3,6 +3,7 @@
 
 #include "ai.h"
 #include <QMutex>
+#include <QSet>
 #include <QWaitCondition>
 #include <QElapsedTimer>
 #include <memory>
@@ -40,6 +41,10 @@ public:
     // Enabled only by the opted-in 50P room manager before the first decision.
     void enableBoundedHybrid(int deadlineMs = 30000);
     bool boundedHybrid() const { return m_hybridBounded; }
+    void enablePersona();
+    bool personaEnabled() const;
+    void setCharacterPlaybookGenerals(const QSet<QString> &generals);
+    bool hasCharacterPlaybook(const QString &general) const;
 
     static bool validateShape(const AIRequest &request, const AIResult &result);
 
@@ -65,6 +70,8 @@ private:
     bool m_connected = true;
     bool m_cancelled = false;
     bool m_hybridBounded = false;
+    bool m_personaEnabled = false;
+    QSet<QString> m_characterPlaybookGenerals;
     bool m_planInvalidated = false;
     int m_hybridDeadlineMs = 30000;
     QElapsedTimer m_requestTimer;

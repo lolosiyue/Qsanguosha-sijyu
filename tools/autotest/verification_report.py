@@ -10,6 +10,8 @@ import sys
 
 MARKERS = {"[AI_DECISION_TRACE]": "decisions", "[AI_PROVIDER_TRACE]": "providers"}
 SOURCES = {"isolated", "legacy_direct", "native_local", "native_fallback", "external_agent"}
+PAID_PROVIDERS = ("deepseek", "jev")
+ADAPTER_CONTROLLERS = PAID_PROVIDERS + ("local_playbook",)
 MAX_LINE = 1024 * 1024
 
 
@@ -92,7 +94,7 @@ def collect(inputs):
                                     or not isinstance(row.get("attempts", []), list)):
                                 raise ValueError("invalid_authority_trace")
                             if kind == "providers" and (
-                                    row.get("provider") not in {"deepseek", "jev", "local_forced", "local_native"}
+                                    row.get("provider") not in (*ADAPTER_CONTROLLERS, "local_forced", "local_native")
                                     or row.get("stage") not in {"route", "provider_answer", "queued", "rejected", "provider_error"}
                                     or type(row.get("submitted")) is not bool
                                     or type(row.get("provider_call_count")) is not int
@@ -175,20 +177,27 @@ def provider_summary(decisions, providers):
     groups = defaultdict(list)
     for row in providers:
         groups[identity(row)].append(row)
-    totals = {name: Counter() for name in ("deepseek", "jev")}
+    totals = {name: Counter() for name in ADAPTER_CONTROLLERS}
     outcomes = []
     for key, records in groups.items():
-        for provider in ("deepseek", "jev"):
+        for provider in ADAPTER_CONTROLLERS:
+            paid = provider in PAID_PROVIDERS
             selected = [r for r in records if r.get("provider") == provider]
             if not selected:
                 continue
             answered = [r for r in selected if r.get("stage") == "provider_answer"]
             queued = [r for r in selected if r.get("stage") == "queued"
-                      and r.get("submitted") is True and r.get("provider_call_count", 0) > 0]
+                      and r.get("submitted") is True
+                      and (r.get("provider_call_count", 0) > 0 if paid
+                           else r.get("provider_call_count") == 0)]
+            contribution = bool(answered and queued) if paid else (
+                len(queued) == 1 and all(r["provider_call_count"] == 0 for r in records)
+                and all(r["provider"] == provider for r in records
+                        if r["stage"] in ("provider_answer", "queued")))
             native = authority.get(key, [])
             # Provider self-report alone cannot certify an action was accepted.
             confirmed = (bool(key[0]) and len(native) == 1 and native[0]["accepted"]
-                         and native[0]["actual_source"] == "external_agent" and bool(answered) and bool(queued))
+                         and native[0]["actual_source"] == "external_agent" and contribution)
             totals[provider]["observed_decisions"] += 1
             totals[provider]["answered_decisions"] += bool(answered)
             totals[provider]["queued_decisions"] += bool(queued)
@@ -206,7 +215,7 @@ def provider_summary(decisions, providers):
     return {"providers": totals, "decisions": outcomes,
             "local_routing": dict(Counter(r.get("reason", "unknown") for r in providers
                                            if r.get("provider") == "local_native" and r.get("stage") == "route")),
-            "interpretation": "CONFIRMED joins a successful provider answer and queued submission to unique native authority acceptance; API success alone is UNCONFIRMED."}
+            "interpretation": "CONFIRMED joins a queued reply to unique native authority acceptance. A paid contribution also needs a provider answer. A local playbook reply needs zero provider calls."}
 
 
 def skill_inventory(histories):
@@ -248,7 +257,7 @@ def build_report(inputs, branch_paths=(), require_controllers=(), pass_turns=3, 
     requirements = []
     for name in require_controllers:
         count = (providers["providers"].get(name, {}).get("authority_confirmed_decisions", 0)
-                 if name in ("deepseek", "jev") else decisions["sources"].get(name, {}).get("accepted", 0))
+                 if name in ADAPTER_CONTROLLERS else decisions["sources"].get(name, {}).get("accepted", 0))
         requirements.append({"controller": name, "accepted_decisions": count,
                              "status": "PASS" if count else "NOT_OBSERVED"})
     return {"schema": 1, "selected_run_ids": list(run_ids), "excluded_other_runs": excluded,
@@ -269,7 +278,7 @@ def write_report(report, output):
              "", "| Actual decision source | Accepted | Pass | Use card |", "|---|---:|---:|---:|"]
     for source, counts in decision["sources"].items():
         lines.append(f"| {source} | {counts.get('accepted', 0)} | {counts.get('accepted_pass', 0)} | {counts.get('accepted_use_card', 0)} |")
-    lines += ["", "| Provider | Answered decisions | Queued | Authority confirmed | Accepted use card |", "|---|---:|---:|---:|---:|"]
+    lines += ["", "| Adapter controller | Provider answers | Queued | Authority confirmed | Accepted use card |", "|---|---:|---:|---:|---:|"]
     for name, counts in report["takeover"]["providers"].items():
         lines.append(f"| {name} | {counts.get('answered_decisions', 0)} | {counts.get('queued_decisions', 0)} | {counts.get('authority_confirmed_decisions', 0)} | {counts.get('accepted_use_card', 0)} |")
     lines += ["", f"Suspicious empty-turn streaks: {len(decision['suspicious_empty_turns'])}",
@@ -313,7 +322,7 @@ def main():
     parser.add_argument("--input", action="append", required=True, help="run log/file or artifact directory; repeat to combine related process evidence")
     parser.add_argument("--output", required=True)
     parser.add_argument("--branches", action="append", default=[], help="reviewed skill branch specification JSON; repeat for multiple skills")
-    parser.add_argument("--require-controller", action="append", choices=sorted(SOURCES | {"deepseek", "jev"}), default=[])
+    parser.add_argument("--require-controller", action="append", choices=sorted(SOURCES | set(ADAPTER_CONTROLLERS)), default=[])
     parser.add_argument("--pass-turns", type=int, default=3, help="review threshold for consecutive observed empty Play turns")
     parser.add_argument("--run-id", action="append", default=[], help="restrict evidence to this trace run ID; repeat for related runs")
     args = parser.parse_args()

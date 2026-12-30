@@ -9,7 +9,7 @@ ExternalAgentEndpoint::ExternalAgentEndpoint(QString seat, DisconnectPolicy poli
 
 bool ExternalAgentEndpoint::requiresWorldView(AIRequest::DecisionKind kind) const
 {
-    if (m_projection == ProjectionPolicy::Full) return true;
+    if (m_projection == ProjectionPolicy::Full || personaEnabled()) return true;
     // CardChosen derives its visible candidates from the projected board.
     // Activate/UseCard and Player(s)Chosen may go to JEV; all keep full views.
     // Unknown future categories conservatively retain the default contract.
@@ -156,6 +156,31 @@ void ExternalAgentEndpoint::enableBoundedHybrid(int deadlineMs)
     }
 }
 
+void ExternalAgentEndpoint::enablePersona()
+{
+    QMutexLocker lock(&m_mutex);
+    if (m_hybridBounded && !m_pending) m_personaEnabled = true;
+}
+
+bool ExternalAgentEndpoint::personaEnabled() const
+{
+    QMutexLocker lock(&m_mutex);
+    return m_personaEnabled;
+}
+
+void ExternalAgentEndpoint::setCharacterPlaybookGenerals(const QSet<QString> &generals)
+{
+    QMutexLocker lock(&m_mutex);
+    if (m_hybridBounded && !m_pending)
+        m_characterPlaybookGenerals = generals;
+}
+
+bool ExternalAgentEndpoint::hasCharacterPlaybook(const QString &general) const
+{
+    QMutexLocker lock(&m_mutex);
+    return m_characterPlaybookGenerals.contains(general);
+}
+
 void ExternalAgentEndpoint::reject(const QString &reason)
 {
     QMutexLocker lock(&m_mutex);
@@ -229,6 +254,22 @@ template<class T> static bool selection(const QList<T> &picked, const QList<T> &
     return true;
 }
 
+static const AICardConversionView *issuedConversion(const AIRequest &request, const AICardSpec &spec)
+{
+    for (const auto &candidate : request.cardConversions) {
+        if (candidate.conversionId == spec.conversionId && candidate.available
+            && candidate.activationQuotaAvailable && candidate.sourceQuotaAvailable
+            && candidate.producedCard.objectName == spec.name
+            && candidate.producedCard.suit == spec.suit
+            && candidate.producedCard.number == spec.number
+            && candidate.activationRef.key.skillName == spec.skillName
+            && (candidate.costCount ? selection(spec.subcardIds, candidate.eligibleSubcardIds,
+                    candidate.costCount, candidate.costCount) : candidate.subcardIds == spec.subcardIds))
+            return &candidate;
+    }
+    return nullptr;
+}
+
 bool ExternalAgentEndpoint::validateShape(const AIRequest &q, const AIResult &r)
 {
     const auto &a = r.action;
@@ -245,6 +286,8 @@ bool ExternalAgentEndpoint::validateShape(const AIRequest &q, const AIResult &r)
         const auto domain = q.opaqueCardDomains.constFind(r.randomCardToken);
         return q.kind == AIRequest::CardChosen && r.kind == AIResult::Answer
             && domain != q.opaqueCardDomains.cend() && r.randomCardIndex > 0 && r.randomCardIndex <= domain->size()
+            && (!q.personaProjection
+                || (r.randomCardToken == q.personaHiddenCardToken && r.randomCardIndex == 1))
             && a.useCardId < 0 && !a.hasCardSpec && !a.hasSkillActionContext
             && a.selectedCardIds.isEmpty() && a.selectedTargetNames.isEmpty()
             && a.bottomCardIds.isEmpty() && a.userString.isEmpty();
@@ -255,20 +298,58 @@ bool ExternalAgentEndpoint::validateShape(const AIRequest &q, const AIResult &r)
             && a.useCardId < 0 && !a.hasCardSpec && !a.hasSkillActionContext
             && a.selectedCardIds.isEmpty() && a.selectedTargetNames.isEmpty()
             && a.bottomCardIds.isEmpty() && a.userString.isEmpty();
+    if ((q.kind == AIRequest::Activate || q.kind == AIRequest::UseCard)
+        && q.hybridActionProjection && a.hasSkillActionContext) {
+        if (r.kind != AIResult::UseCard
+            || (!q.personaProjection && (q.hasSkillActionContext || !q.stagedActionsComplete))
+            || a.candidateId >= 0 || a.useCardId >= 0 || a.hasCardSpec
+            || !a.userString.isEmpty() || !a.bottomCardIds.isEmpty())
+            return false;
+        for (const auto &candidate : q.activeSkillCandidates) {
+            if (candidate.completeCoverage && candidate.activationRef == a.skillActionContext.activationRef
+                && candidate.sourceRef == a.skillActionContext.sourceRef
+                && candidate.selectedCardIds == a.selectedCardIds
+                && (a.selectedTargetNames.isEmpty() ? candidate.feasibleWithNoTarget
+                    : candidate.targetCombinations.contains(a.selectedTargetNames)))
+                return true;
+        }
+        return false;
+    }
+    if ((q.kind == AIRequest::Activate || q.kind == AIRequest::UseCard) && q.personaProjection) {
+        if (r.kind != AIResult::UseCard || !a.userString.isEmpty()
+            || !a.bottomCardIds.isEmpty() || !a.selectedCardIds.isEmpty()) return false;
+        const auto offeredTargets = [&](const auto &candidate) {
+            return a.selectedTargetNames.isEmpty() ? candidate.feasibleWithNoTarget
+                : candidate.targetCombinations.contains(a.selectedTargetNames);
+        };
+        if (a.hasCardSpec) {
+            if (a.useCardId >= 0 || a.candidateId >= 0) return false;
+            const auto *conversion = issuedConversion(q, a.cardSpec);
+            return conversion && offeredTargets(*conversion);
+        }
+        if (q.hasSkillActionContext || a.useCardId < 0 || a.candidateId < 0) return false;
+        for (const auto &candidate : q.cardCandidates) {
+            if (candidate.cardId == a.useCardId && candidate.candidateId == a.candidateId
+                && candidate.available && !candidate.limited && offeredTargets(candidate))
+                return true;
+        }
+        return false;
+    }
     if (q.kind == AIRequest::Activate || q.kind == AIRequest::UseCard)
         return r.kind == AIResult::UseCard; // full engine authority checks follow
     if (r.kind != AIResult::Answer || a.useCardId >= 0 || a.hasSkillActionContext) return false;
     if (q.kind == AIRequest::RespondCard)
         return a.userString.isEmpty() && a.selectedTargetNames.isEmpty()
             && a.bottomCardIds.isEmpty() && (a.hasCardSpec
-                ? a.selectedCardIds.isEmpty()
+                ? a.selectedCardIds.isEmpty() && (!q.personaProjection || issuedConversion(q, a.cardSpec))
                 : selection(a.selectedCardIds, o.cardIds, 1, 1));
     if (a.hasCardSpec) return false;
     if (q.kind == AIRequest::Guanxing)
         return a.userString.isEmpty() && a.selectedTargetNames.isEmpty()
             && selection(a.selectedCardIds + a.bottomCardIds, o.cardIds, o.cardIds.size(), o.cardIds.size())
             && (o.defaultChoice != QStringLiteral("1") || a.bottomCardIds.isEmpty())
-            && (o.defaultChoice != QStringLiteral("2") || a.selectedCardIds.isEmpty());
+            && ((o.defaultChoice != QStringLiteral("2") && o.defaultChoice != QStringLiteral("-1"))
+                || a.selectedCardIds.isEmpty());
     if (!a.bottomCardIds.isEmpty()) return false;
     switch (q.kind) {
     case AIRequest::Discard:

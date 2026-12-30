@@ -35,7 +35,7 @@ class Node:
 
 
 class Plan:
-    def __init__(self, request, state, effects, adapter):
+    def __init__(self, request, state, effects, adapter, *, preflight=True):
         # Keep an immutable-by-ownership copy, never borrow a mutable poll packet.
         q = copy.deepcopy(request)
         if (q['kind'] not in (0, 1) or q.get('hasSkillActionContext')
@@ -58,7 +58,11 @@ class Plan:
             return result
 
         def targets(c, name, action, context):
-            if name not in effects:
+            effect = effects.get(name)
+            if 'skillActionContext' in action:
+                raw = c.get('description', '')
+                effect = ' '.join(raw.split()) if isinstance(raw, str) else ''
+            if not effect:
                 raise Unsupported('unknown_card_effect')
             if not c.get('completeCoverage'):
                 raise Unsupported('incomplete_target_projection')
@@ -75,7 +79,7 @@ class Plan:
                 branches.append(('Use on ' + str(list(key) or 'automatic targets'), list(key)))
             if not branches:
                 return None  # Complete projection proves no legal completion.
-            return node('targets', dict(context, output=name, effect=effects[name]), branches, action)
+            return node('targets', dict(context, output=name, effect=effect), branches, action)
 
         root = []
         for c in q['cardCandidates']:
@@ -145,13 +149,36 @@ class Plan:
                          + ' owned by ' + activation[0] + '; source ' + source[0] + '/'
                          + source[1] + '/' + str(source[2]),
                          node('material', family['context'], branches)))
+        for c in q.get('activeSkillCandidates', []):
+            if 'character_playbook' not in state['observation']:
+                raise Unsupported('staged_active_requires_character_policy')
+            ref, source = c['activationRef'], c['sourceRef']
+            if reference_key(ref)[0] != q['viewerObjectName']:
+                raise Unsupported('staged_active_owner_unknown')
+            reference_key(source)
+            material = c['selectedCardIds']
+            if any(card_id not in own for card_id in material):
+                raise Unsupported('staged_active_material_unknown')
+            skill = ref['skillName']
+            context = {'skill': skill, 'material': material}
+            action = {'skillActionContext': {'activationRef': ref, 'sourceRef': source},
+                      'selectedCardIds': material}
+            target = targets(c, skill, action, context)
+            if target:
+                root.append((f'Use {skill} with material {material}. {target.context["effect"]}', target))
         self.root = node('action', {}, root)
+        if preflight:
+            self.preflight(adapter)
+
+    def preflight(self, adapter):
         # Preflight every reachable stage before the first paid call. A large
         # later branch cannot silently disappear after a material has been chosen.
         for current in self.nodes:
             options = current.options(current is not self.root)
             if len(options) > 255:
                 raise Unsupported('staged_options_over_255')
+            if any(len(description) > 512 for description in options.values()):
+                raise Unsupported('option_description_limit')
             if len(options) > 1:
                 try:
                     adapter.prepare_payload('jev', self.observation(current), options)
@@ -159,6 +186,17 @@ class Plan:
                     if str(e) == 'input_too_large':
                         raise Unsupported('staged_input_limit') from None
                     raise
+
+    def outcomes(self):
+        """Walk each complete leaf with its exact native result."""
+        yield self.result(), None, [], 'Pass: end Play or decline this optional use.'
+        for node in self.nodes:
+            if node.stage != 'targets':
+                continue
+            for label, targets in node.branches:
+                name, material = node.context['output'], node.context['material']
+                result = self.result(dict(node.action, selectedTargetNames=targets))
+                yield result, name, material, f'{name} with {material}. {label}. {node.context["effect"]}'
 
     def observation(self, node):
         state = copy.deepcopy(self.state)
