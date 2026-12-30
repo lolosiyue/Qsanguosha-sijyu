@@ -59,7 +59,7 @@ inline const char *webHostReason(int status)
 
 inline QByteArray webHostHttpDate(qint64 msecsSinceEpoch)
 {
-    const QDateTime time = QDateTime::fromMSecsSinceEpoch(msecsSinceEpoch, QTimeZone::UTC);
+    const QDateTime time = QDateTime::fromMSecsSinceEpoch(msecsSinceEpoch, QTimeZone::utc());
     return QLocale::c().toString(time, QStringLiteral("ddd, dd MMM yyyy HH:mm:ss 'GMT'")).toLatin1();
 }
 
