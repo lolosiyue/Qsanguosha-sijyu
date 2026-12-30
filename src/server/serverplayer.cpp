@@ -2737,7 +2737,17 @@ void ServerPlayer::setCanWake(const QString &skill_name, const QString &waked_sk
 	room->setPlayerMark(this, "&" + skill_name + "+:+" + waked_skill_name, 1);
 }
 
+bool ServerPlayer::hasWakeGrant(const QString &waked_skill_name) const
+{
+    return !getTag(waked_skill_name + "_SKILLCANWAKE").toStringList().isEmpty();
+}
+
 bool ServerPlayer::canWake(const QString &waked_skill_name)
+{
+    return consumeWakeGrant(waked_skill_name);
+}
+
+bool ServerPlayer::consumeWakeGrant(const QString &waked_skill_name)
 {
 	QStringList names = getTag(waked_skill_name + "_SKILLCANWAKE").toStringList();
 	if (names.isEmpty()) return false;

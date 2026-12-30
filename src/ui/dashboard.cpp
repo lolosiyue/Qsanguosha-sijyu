@@ -2447,8 +2447,12 @@ void Dashboard::updatePending()
             const Card *card = declared.value<const Card *>();
             activeRequest.userString = card ? card->objectName() : declared.toString();
         }
-        foreach (const Card *card, cards)
+        foreach (const Card *card, cards) {
+            // Keep an unresolved item out of candidate callbacks and reject
+            // the incomplete list below, even for a zero-card skill.
+            if (!card) break;
             activeRequest.selectedCardIds << card->getEffectiveId();
+        }
     }
 
     if (!activeSkill && !view_as_skill->inherits("OneCardViewAsSkill"))
@@ -2487,8 +2491,8 @@ void Dashboard::updatePending()
     }
 
     const Card *new_pending_card = activeSkill
-        ? (activeSkill->canActivateRequest(activeRequest) && activeSkill->cardSelectionFeasible(activeRequest)
-            ? activeSkill->createCard(activeRequest) : nullptr)
+        ? (activeRequest.selectedCardIds.size() == cards.size() && activeSkill->canActivateRequest(activeRequest)
+            ? activeSkill->createCardFromSelection(activeRequest) : nullptr)
         : view_as_skill->viewAs(cards);
     if (new_pending_card) {
 		const QString activationSkillName = activeSkill ? activeSkill->objectName() : view_as_skill->objectName();

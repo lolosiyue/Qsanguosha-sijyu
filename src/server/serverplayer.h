@@ -214,6 +214,9 @@ public:
     void enterYinniState(int type = 0);
     int getDerivativeCard(const QString &card_name, Player::Place place = Player::PlaceEquip, bool visible = true) const;
     void setCanWake(const QString &skill_name, const QString &waked_skill_name);
+    bool hasWakeGrant(const QString &waked_skill_name) const;
+    bool consumeWakeGrant(const QString &waked_skill_name);
+    // Legacy consuming entry point; use hasWakeGrant() during candidate queries.
     bool canWake(const QString &waked_skill_name);
     QList<int> getHandPile() const;
 

@@ -720,6 +720,43 @@ bool ViewAsSkillV2::cardSelectionFeasible(const ActiveSkillRequest &request) con
     return request.selectedCardIds.length() == m_n;
 }
 
+bool ViewAsSkillV2::validateCardSelection(const ActiveSkillRequest &request) const
+{
+    const Player *player = request.initiator;
+    if (!player) return false;
+    if (request.selectedCardIds.isEmpty()) return cardSelectionFeasible(request);
+
+    // Match the material available to pay(), including borrowed piles. An
+    // effective equipment benefit alone does not make the equipment spendable.
+    QSet<int> selectable;
+    for (const Card *owned : player->getHandcards())
+        selectable.insert(owned->getEffectiveId());
+    for (const Card *owned : player->getEquips())
+        selectable.insert(owned->getEffectiveId());
+    if (isResponseOrUse()) {
+        for (int id : player->getHandPile())
+            selectable.insert(id);
+    }
+    for (int id : getExpandPileCardIds(player))
+        selectable.insert(id);
+
+    ActiveSkillRequest prefix = request;
+    prefix.selectedCardIds.clear();
+    for (int id : request.selectedCardIds) {
+        // Consume each physical ID once, even when several sources expose it.
+        if (id < 0 || !selectable.remove(id)) return false;
+        const Card *candidate = Sanguosha->getCard(id);
+        if (!candidate || !canSelectCard(prefix, candidate)) return false;
+        prefix.selectedCardIds << id;
+    }
+    return cardSelectionFeasible(request);
+}
+
+const Card *ViewAsSkillV2::createCardFromSelection(const ActiveSkillRequest &request) const
+{
+    return validateCardSelection(request) ? createCard(request) : nullptr;
+}
+
 QList<int> ViewAsSkillV2::selectionIdsFromCard(const ActiveSkillRequest &, const Card *card) const
 {
     return card ? card->getSubcards() : QList<int>();

@@ -338,7 +338,7 @@ const Card *CardUseService::resolveActiveSkillRequest(ServerPlayer *player, cons
 		|| request.activationRef.key.skillName != skill->objectName()
 		|| (!equipmentActivation && !hasActivationInstance && !continuesViewAsEffect))
 		return nullptr;
-	if (!skill->canActivateRequest(request) || !skill->cardSelectionFeasible(request))
+	if (!skill->canActivateRequest(request))
 		return nullptr;
 	{
 		// Enforce the limit_scope quota before create; relying only on reserve is too late,
@@ -356,33 +356,15 @@ const Card *CardUseService::resolveActiveSkillRequest(ServerPlayer *player, cons
 		if (!skill->isUsable(usageCtx))
 			return nullptr;
 	}
-	QSet<int> selectable;
-	foreach (const Card *owned, player->getCards("he"))
-		selectable.insert(owned->getEffectiveId());
-	if (skill->isResponseOrUse()) {
-		foreach (int id, player->getHandPile())
-			selectable.insert(id);
-	}
-	foreach (int id, skill->getExpandPileCardIds(player))
-		selectable.insert(id);
-	ActiveSkillRequest checked = request;
-	checked.selectedCardIds.clear();
-	foreach (int id, request.selectedCardIds) {
-		// Removing on acceptance also rejects a forged request that repeats one card ID.
-		if (!selectable.remove(id)) return nullptr;
-		const Card *candidate = Sanguosha->getCard(id);
-		if (!candidate || !skill->canSelectCard(checked, candidate)) return nullptr;
-		checked.selectedCardIds << id;
-	}
-	const Card *card = skill->createCard(checked);
+	const Card *card = skill->createCardFromSelection(request);
 	if (!card) return nullptr;
 	Card *mutableCard = const_cast<Card *>(card);
-	mutableCard->setActivationSkill(checked.activationRef.key.skillName,
-		checked.activationRef.key.instanceID);
+	mutableCard->setActivationSkill(request.activationRef.key.skillName,
+		request.activationRef.key.instanceID);
 	SkillInstanceRef sourceRef = equipmentActivation ? equipmentSource.sourceRef
-		: m_room.resolveSkillInstanceRootRef(checked.activationRef);
+		: m_room.resolveSkillInstanceRootRef(request.activationRef);
 	if (!sourceRef.isValid() && continuesViewAsEffect)
-		sourceRef = checked.activationRef;
+		sourceRef = request.activationRef;
 	if (!sourceRef.isValid() && !equipmentActivation) return nullptr;
 	mutableCard->setSourceSkill(sourceRef.key.skillName, sourceRef.key.instanceID);
 

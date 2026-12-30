@@ -4458,8 +4458,28 @@ bool AiDecisionCoordinator::applyResult(ServerPlayer *player, const AIRequest &r
             const AiSkillActionContext &context = request.skillActionContext;
             const QString skillName = candidate.card->getSkillName();
             if (skillName != context.getActivationSkillName()
-                && skillName != context.getSourceSkillName())
-                return false;
+                && skillName != context.getSourceSkillName()) {
+                // SkillCard::toString loses the skill name of the shared V2 proxy.
+                // Only restore it for the exact @@skill request issued by the room.
+                // The normal use path still rebuilds and validates the selection.
+                const auto &reply = result.action.skillActionContext;
+                const auto *state = m_room.getRoomState();
+                if (externalProxy || request.kind != AIRequest::UseCard || result.kind != AIResult::UseCard
+                    || request.reason != CardUseStruct::CARD_USE_REASON_RESPONSE_USE
+                    || request.pattern != QStringLiteral("@@") + context.getActivationSkillName()
+                    || state->getCurrentCardUseReason() != request.reason
+                    || state->getCurrentCardUsePattern() != request.pattern
+                    || typeid(*candidate.card) != typeid(ActiveSkillCard)
+                    || skillName != QLatin1String("activeskill")
+                    || !result.action.hasSkillActionContext || reply.activationRef != context.activationRef
+                    || reply.sourceRef != context.sourceRef || !context.isValid() || context.equipmentActivation
+                    || context.getActivationOwner() != player->objectName()
+                    || !player->hasSkillInstance(context.getActivationSkillName(), context.getActivationInstanceId())
+                    || m_skillRuntime.resolveSkillInstanceRootRef(context.activationRef) != context.sourceRef
+                    || !dynamic_cast<const ViewAsSkillV2 *>(Sanguosha->getViewAsSkill(context.getActivationSkillName())))
+                    return false;
+                const_cast<Card *>(candidate.card)->setSkillName(context.getActivationSkillName());
+            }
             candidate.hasSkillActivationRequest = true;
             candidate.activationRef = context.activationRef;
             candidate.sourceRef = context.sourceRef;

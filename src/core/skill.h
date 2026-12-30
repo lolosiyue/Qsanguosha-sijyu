@@ -413,9 +413,18 @@ public:
     bool canActivateRequest(const ActiveSkillRequest &request) const;
     static QString borrowedActivationMarkName(const QString &skillName);
     virtual bool canActivate(const ActiveSkillRequest &request) const;
+    // Candidate rules see only the ordered prefix. Feasibility checks completion
+    // (including any whole-set constraints), and need not replay that prefix.
     virtual bool canSelectCard(const ActiveSkillRequest &request, const Card *candidate) const;
     virtual bool cardSelectionFeasible(const ActiveSkillRequest &request) const;
+    // Construction hook for a complete selection. Validate declarations and
+    // other skill-specific input here. The default non-declaration is a proxy.
     virtual const Card *createCard(const ActiveSkillRequest &request) const;
+
+    // Recheck current material, prefix rules and completion for a supplied list.
+    // Neither query grants activation, reserves payment or authorizes targets.
+    bool validateCardSelection(const ActiveSkillRequest &request) const;
+    const Card *createCardFromSelection(const ActiveSkillRequest &request) const;
     // Equipment activations reuse their registered EquipSkillV2 source contract;
     // they do not manufacture a Player SkillInstance for the equipment.
     bool prepareEquipSource(Room *room, SkillContext &context) const;

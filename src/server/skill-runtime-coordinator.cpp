@@ -1235,6 +1235,7 @@ bool SkillRuntimeCoordinator::resolveCardSkillInstance(CardUseStruct &use)
     }
     const auto *v2ViewAs = dynamic_cast<const ViewAsSkillV2 *>(
         Sanguosha->getViewAsSkill(activationName));
+    if (v2ViewAs && use.to.contains(nullptr)) return false;
     if (v2ViewAs && v2ViewAs->isEquipSkill() && activationId == 0) {
         // Also rebuild legacy AI/card-string submissions with instance zero.
         // Equipment ownership is authoritative; a supplied instance cannot grant it.
@@ -1367,7 +1368,8 @@ bool SkillRuntimeCoordinator::resolveCardSkillInstance(CardUseStruct &use)
         request.initiator = use.from;
         request.activationRef = use.activationRef;
         request.setCardSelection(use.card);
-        if (activeSkill->targetMode() != ViewAsSkillV2::NoTarget) {
+        const bool noTarget = activeSkill->targetMode() == ViewAsSkillV2::NoTarget;
+        if (!noTarget) {
             foreach (ServerPlayer *target, use.to)
                 request.selectedTargetNames << target->objectName();
         }
@@ -1376,6 +1378,15 @@ bool SkillRuntimeCoordinator::resolveCardSkillInstance(CardUseStruct &use)
                                                                   request);
         if (!serverCard)
             return false;
+        // Native play may lack both submission flags. During rescue the server
+        // supplies the dying player even for a NoTarget proxy such as Chunlao.
+        if (noTarget && !use.to.isEmpty()
+            && (use.m_validateTargets || use.hasSkillActivationRequest
+                || request.reason == CardUseStruct::CARD_USE_REASON_PLAY)
+            && qobject_cast<const ActiveSkillCard *>(serverCard->getRealCard())) {
+            const_cast<Card *>(serverCard)->deleteLater();
+            return false;
+        }
         use.changeCard(const_cast<Card *>(serverCard));
         const_cast<Card *>(use.card)->change_cards.clear();
         // The server-created card must retire with the submitted use.
