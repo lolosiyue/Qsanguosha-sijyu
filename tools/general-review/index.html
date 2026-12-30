@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' file: data: blob:; base-uri 'none'; form-action 'none'">
+<title>武將審核台 · QSanguosha</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<header>
+  <div class="logo"><b>將</b><div>武將審核台<small>QSANGUOSHA</small></div></div>
+  <div id="origin"></div>
+  <div class="tools">
+    <button id="queue">待查重點</button>
+    <button id="meta">資料版本</button>
+    <button id="apple">Grok 雲端包</button>
+    <button id="load">匯入</button>
+    <input type="file" hidden accept=".json" id="infile">
+    <button id="export">匯出紀錄</button>
+  </div>
+</header>
+<div class="layout">
+  <aside>
+    <div class="search">
+      <input type="search" id="search" placeholder="搜尋武將、技能或 ID　/" aria-label="搜尋武將或技能">
+      <div class="row"><select id="group" aria-label="武將包"></select><select id="state" aria-label="審核狀態">
+        <option value="">全部進度</option><option value="delta">有版本差異</option>
+        <option value="todo">待審技能</option><option value="issue">需修改</option>
+        <option value="accepted">已採納待套用</option>
+        <option value="done">已有決定</option><option value="ui">有畫面紀錄</option>
+        <option value="archive">歷史截圖</option>
+      </select></div>
+      <div class="rowsub"><span id="count"></span><button id="reset">重設篩選</button></div>
+    </div>
+    <nav id="roster" aria-label="武將清單"></nav>
+  </aside>
+  <main>
+    <div id="hero"></div>
+    <div id="skills" role="group" aria-label="選擇技能"></div>
+    <div id="tabs" role="group" aria-label="審核內容"></div>
+    <div id="content"></div>
+  </main>
+</div>
+<dialog id="modal" aria-labelledby="dlgTitle"><div class="dlgHead"><h2 id="dlgTitle"></h2><button id="close" aria-label="關閉">✕</button></div><div id="panel"></div></dialog>
+<div id="flash" role="status" hidden></div>
+<script type="application/json" id="snapshot"><!--DATA--></script>
+<script>/*SCRIPT*/</script>
+</body>
+</html>
