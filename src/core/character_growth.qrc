@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/growth">
+        <file alias="neutral.json">../../docs/authoring-kit-v1/neutral/character.json</file>
+    </qresource>
+</RCC>

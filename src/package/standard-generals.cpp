@@ -1,7 +1,11 @@
 //#include "general.h"
 #include "standard.h"
+#include "skill-owner-index.h"
 //#include "skill.h"
 #include "engine.h"
+#include "invalidity-gate.h"
+#include "character-growth-definition.h"
+#include "expedition-skill-profile.h"
 //#include "client.h"
 //#include "serverplayer.h"
 #include "room.h"
@@ -25,6 +29,672 @@
 #include "card-lifetime-manager.h"
 #include "room-state.h"
 #include <QScopeGuard>
+#include <limits>
+#include <QJsonArray>
+#include <memory>
+
+namespace {
+
+class CompanionDraw final : public TriggerSkillV2
+{
+public:
+    CompanionDraw(const QString &name, TriggerEvent event) : TriggerSkillV2(name)
+    {
+        frequency = Compulsory;
+        events << event;
+    }
+
+    TriggerList triggerable(TriggerEvent event, Room *, ServerPlayer *player, QVariant &data) const override
+    {
+        ServerPlayer *owner = player;
+        switch (event) {
+        case Damage:
+        case Damaged: {
+            const auto damage = data.value<DamageStruct>();
+            if (damage.actualDamage <= 0 || player != (event == Damage ? damage.from : damage.to))
+                return {};
+            break;
+        }
+        case PostCardResponded: {
+            const auto response = data.value<CardResponseStruct>();
+            if (!response.m_card || response.m_isUse || response.m_isRetrial || response.nullified)
+                return {};
+            break;
+        }
+        case HpRecover: {
+            const auto recover = data.value<RecoverStruct>();
+            owner = recover.who;
+            if (owner == player || recover.actualRecover <= 0)
+                return {};
+            break;
+        }
+        default:
+            return {};
+        }
+        return owner && owner->isAlive() && owner->hasSkill(objectName())
+            ? TriggerList{{owner, {objectName()}}} : TriggerList();
+    }
+
+    bool effect(TriggerEvent, Room *room, ServerPlayer *, SkillContext &ctx) const override
+    {
+        room->sendCompulsoryTriggerLog(ctx.owner, objectName());
+        room->drawCards(ctx.owner, getEffectiveAmount(ctx), objectName());
+        return false;
+    }
+};
+
+class CompanionInitiative final : public ViewAsSkillV2
+{
+public:
+    CompanionInitiative(const QString &name, int amount) : ViewAsSkillV2(name)
+    {
+        setPhaseName("Play");
+        setBaseAmount(amount);
+    }
+
+    LimitScope getLimitScope() const override { return Limit_Phase; }
+    bool canActivate(const ActiveSkillRequest &request) const override
+    {
+        return request.initiator && request.initiator->getPhase() == Player::Play
+            && request.reason == CardUseStruct::CARD_USE_REASON_PLAY;
+    }
+    TargetMode targetMode() const override { return NoTarget; }
+    EffectFlow effect(SkillContext &ctx) const override
+    {
+        if (ctx.invoker && ctx.invoker->isAlive())
+            ctx.invoker->drawCards(getEffectiveAmount(ctx), objectName());
+        return FinishSkill;
+    }
+};
+
+Skill *companionSkill(const QJsonObject &skill)
+{
+    const QString name = skill.value(QStringLiteral("id")).toString();
+    const QJsonArray effects = skill.value(QStringLiteral("effects")).toArray();
+    if (name.isEmpty() || effects.size() != 1)
+        return nullptr;
+    const QJsonObject effect = effects.first().toObject();
+    const QString operation = effect.value(QStringLiteral("operation")).toString();
+    const int amount = effect.value(QStringLiteral("amount")).toInt();
+    if (amount <= 0)
+        return nullptr;
+    if (operation == QStringLiteral("increase_hand_limit")) {
+        auto *skill = new MaxCardsSkillV2(name);
+        skill->setBaseAmount(amount);
+        return skill;
+    }
+    if (operation == QStringLiteral("draw_once_at_play"))
+        return new CompanionInitiative(name, amount);
+
+    static const QHash<QString, TriggerEvent> drawEvents{
+        {QStringLiteral("draw_after_damage"), Damage},
+        {QStringLiteral("draw_after_response"), PostCardResponded},
+        {QStringLiteral("draw_after_other_recover"), HpRecover},
+        {QStringLiteral("draw_after_damaged"), Damaged}
+    };
+    const auto event = drawEvents.constFind(operation);
+    if (event == drawEvents.cend())
+        return nullptr;
+    auto *draw = new CompanionDraw(name, event.value());
+    draw->setBaseAmount(amount);
+    return draw;
+}
+
+bool authorizedExpeditionPlayer(Room *room, const ServerPlayer *player)
+{
+    if (!player || !room->expeditionTacticsEnabled() || room->getOwner() != player)
+        return false;
+    bool hasSeat = false;
+    const int seat = player->getTag("WorkSeat").toInt(&hasSeat);
+    return hasSeat && seat == 0;
+}
+
+bool expeditionConvertedSlash(const CardUseStruct &use, const ServerPlayer *owner, bool allowLongdan)
+{
+    const Card *card = use.card;
+    if (use.from != owner || !card || !card->isVirtualCard() || !card->isKindOf("Slash")
+        || !use.activationRef.isValid() || use.activationRef.ownerObjectName != owner->objectName()
+        || !use.sourceRef.isValid() || use.sourceRef.ownerObjectName != owner->objectName())
+        return false;
+    const auto &activation = use.activationRef.key;
+    const auto &source = use.sourceRef.key;
+    return (activation.skillName == "wusheng" || (allowLongdan && activation.skillName == "longdan"))
+        && source.skillName == activation.skillName
+        && card->getSkillName(false) == activation.skillName
+        && card->getActivationSkillName() == activation.skillName
+        && card->getActivationSkillInstanceId() == activation.instanceID;
+}
+
+class ExpeditionTemperedEdge final : public TriggerSkillV2
+{
+public:
+    ExpeditionTemperedEdge() : TriggerSkillV2("expedition_tempered_edge")
+    {
+        frequency = Compulsory;
+        events << PreDamageDone;
+    }
+
+    TriggerList triggerable(TriggerEvent event, Room *room, ServerPlayer *player, QVariant &data) const override
+    {
+        if (event != PreDamageDone || !authorizedExpeditionPlayer(room, player) || !player->isAlive()
+            || !player->hasSkill(objectName()) || player->getMark(objectName()))
+            return {};
+        const auto damage = data.value<DamageStruct>();
+        if (damage.from != player || !damage.by_user || damage.chain || damage.transfer
+            || damage.damage <= 0 || !damage.card)
+            return {};
+        const auto use = room->getTag("UseHistory" + damage.card->toString()).value<CardUseStruct>();
+        return use.card == damage.card && expeditionConvertedSlash(use, player, true)
+            ? TriggerList{{player, {objectName()}}} : TriggerList();
+    }
+
+    bool effect(TriggerEvent, Room *room, ServerPlayer *, SkillContext &ctx) const override
+    {
+        if (ctx.owner->getMark(objectName()))
+            return false;
+        auto damage = ctx.original_data->value<DamageStruct>();
+        ++damage.damage;
+        ctx.original_data->setValue(damage);
+        room->setPlayerMark(ctx.owner, objectName(), 1);
+        room->sendCompulsoryTriggerLog(ctx.owner, objectName());
+        return false;
+    }
+};
+
+enum class ExpeditionReward { Moonward, RedMomentum, SupplyRelay, SalvageGuard };
+
+class ExpeditionRewardSkill final : public TriggerSkillV2
+{
+public:
+    ExpeditionRewardSkill(const QString &name, ExpeditionReward reward)
+        : TriggerSkillV2(name), m_reward(reward),
+          m_mark(reward == ExpeditionReward::RedMomentum ? name + QStringLiteral("-SelfClear") : name)
+    {
+        frequency = Compulsory;
+        events << (reward == ExpeditionReward::RedMomentum ? CardFinished : CardsMoveOneTime);
+    }
+
+    TriggerList triggerable(TriggerEvent, Room *room, ServerPlayer *player, QVariant &data) const override
+    {
+        return authorizedExpeditionPlayer(room, player) && player->isAlive()
+            && player->hasSkill(objectName()) && !player->getMark(m_mark)
+            && qualifies(room, player, data)
+            ? TriggerList{{player, {objectName()}}} : TriggerList();
+    }
+
+    bool effect(TriggerEvent, Room *room, ServerPlayer *, SkillContext &ctx) const override
+    {
+        if (ctx.owner->getMark(m_mark))
+            return false;
+        room->setPlayerMark(ctx.owner, m_mark, 1);
+        room->sendCompulsoryTriggerLog(ctx.owner, objectName());
+        if (m_reward == ExpeditionReward::Moonward || m_reward == ExpeditionReward::SalvageGuard)
+            ctx.owner->gainHujia(1, 999);
+        else
+            room->drawCards(ctx.owner, 1, objectName());
+        return false;
+    }
+
+private:
+    bool qualifies(Room *room, ServerPlayer *owner, const QVariant &data) const
+    {
+        switch (m_reward) {
+        case ExpeditionReward::Moonward: {
+            const auto move = data.value<CardsMoveOneTimeStruct>();
+            return move.to == owner && move.to_place == Player::PlaceHand && !move.card_ids.isEmpty()
+                && move.reason.m_reason == CardMoveReason::S_REASON_DRAW
+                && move.reason.m_skillName == "biyue" && move.reason.m_playerId == owner->objectName();
+        }
+        case ExpeditionReward::RedMomentum: {
+            const auto use = data.value<CardUseStruct>();
+            return use.from == owner && !owner->hasFlag("Global_ProcessBroken")
+                && room->getCurrent() == owner && owner->getPhase() != Player::NotActive
+                && expeditionConvertedSlash(use, owner, false);
+        }
+        case ExpeditionReward::SupplyRelay: {
+            const auto move = data.value<CardsMoveOneTimeStruct>();
+            const auto &use = move.reason.m_useStruct;
+            if (!move.to || move.to == owner || move.to_place != Player::PlaceDelayedTrick
+                || move.reason.m_reason != CardMoveReason::S_REASON_USE
+                || move.reason.m_playerId != owner->objectName() || use.from != owner
+                || !use.card || use.card->objectName() != "supply_shortage")
+                return false;
+            // DelayedTrick::use records the wrapped card here, including virtual uses.
+            // Count only the committed table-to-judgment move of that same card.
+            const int id = use.card->getEffectiveId();
+            const int index = move.card_ids.indexOf(id);
+            return id >= 0 && index >= 0 && move.from_places.value(index, Player::PlaceUnknown) == Player::PlaceTable
+                && room->getCardPlace(id) == Player::PlaceDelayedTrick && room->getCardOwner(id) == move.to;
+        }
+        case ExpeditionReward::SalvageGuard: {
+            const auto move = data.value<CardsMoveOneTimeStruct>();
+            return move.from == owner && move.from_places.contains(Player::PlaceEquip)
+                && (move.to != owner || move.to_place != Player::PlaceEquip);
+        }
+        }
+        Q_UNREACHABLE();
+    }
+
+    const ExpeditionReward m_reward;
+    const QString m_mark;
+};
+
+bool expeditionNativeConversion(const Card *card, const ServerPlayer *owner)
+{
+    if (!card || !card->isVirtualCard() || card->getTypeId() == Card::TypeSkill
+        || card->getSubcards().isEmpty() || card->getActivationSkillInstanceId() <= 0)
+        return false;
+    const QString name = card->getActivationSkillName();
+    return dynamic_cast<const ViewAsSkillV2 *>(Sanguosha->getViewAsSkill(name))
+        && owner->hasSkillInstance(name, card->getActivationSkillInstanceId())
+        && owner->hasSkillInstance(card->getSourceSkillName(), card->getSourceSkillInstanceId());
+}
+
+bool expeditionConversionUse(const CardUseStruct &use, const ServerPlayer *owner)
+{
+    if (use.from != owner || use.skipSkillEffect || !expeditionNativeConversion(use.card, owner))
+        return false;
+    const auto &activation = use.activationRef;
+    const auto &source = use.sourceRef;
+    return activation.isValid() && activation.ownerObjectName == owner->objectName()
+        && source.isValid() && source.ownerObjectName == owner->objectName()
+        && activation.key.skillName == use.card->getActivationSkillName()
+        && activation.key.instanceID == use.card->getActivationSkillInstanceId()
+        && source.key.skillName == use.card->getSourceSkillName()
+        && source.key.instanceID == use.card->getSourceSkillInstanceId();
+}
+
+class ExpeditionSkillMagnitude final : public TriggerSkillV2
+{
+public:
+    ExpeditionSkillMagnitude() : TriggerSkillV2("expeditionmagnitude")
+    {
+        frequency = Compulsory;
+        events << EventSkillEffect;
+    }
+
+    int getPriority(TriggerEvent) const override { return -10; }
+
+    TriggerList triggerable(TriggerEvent, Room *room, ServerPlayer *player, QVariant &data) const override
+    {
+        if (eligible(room, player, data.value<SkillContext>()))
+            return {{player, {objectName()}}};
+        return {};
+    }
+
+    bool effect(TriggerEvent, Room *room, ServerPlayer *, SkillContext &ctx) const override
+    {
+        auto original = ctx.original_data->value<SkillContext>();
+        if (!eligible(room, ctx.owner, original))
+            return false;
+        original.setModifiedAmount(effectiveAmount(original) + 1);
+        original.interceptor_data.insert(objectName(), QVariantMap());
+        ctx.original_data->setValue(original);
+        room->sendCompulsoryTriggerLog(ctx.owner, objectName());
+        return false;
+    }
+
+private:
+    static int effectiveAmount(const SkillContext &original)
+    {
+        if (original.hasModifiedAmount())
+            return original.modified_amount;
+        return expeditionMagnitudeBaseAmount(original.activationRef.key.skillName,
+                                             original.amount, original.owner->aliveCount());
+    }
+
+    bool eligible(Room *room, ServerPlayer *player, const SkillContext &original) const
+    {
+        if (!authorizedExpeditionPlayer(room, player) || !player->isAlive()
+            || !player->hasSkill(objectName()) || original.owner != player || original.is_canceled
+            || original.interceptor_data.contains(objectName()))
+            return false;
+        const auto &ref = original.activationRef;
+        const auto &source = original.sourceRef;
+        const int current = effectiveAmount(original);
+        return ref.isValid() && ref.ownerObjectName == player->objectName()
+            && source.isValid() && source.ownerObjectName == player->objectName()
+            && player->hasSkillInstance(ref.key.skillName, ref.key.instanceID)
+            && player->hasSkillInstance(source.key.skillName, source.key.instanceID)
+            && expeditionMagnitudeSkills().contains(ref.key.skillName)
+            && current > 0 && current < std::numeric_limits<int>::max();
+    }
+};
+
+class ExpeditionSkillEcho final : public TriggerSkillV2
+{
+public:
+    ExpeditionSkillEcho() : TriggerSkillV2("expeditionecho")
+    {
+        frequency = Compulsory;
+        events << TargetSpecified;
+    }
+
+    TriggerList triggerable(TriggerEvent, Room *room, ServerPlayer *player, QVariant &data) const override
+    {
+        if (eligible(room, player, data.value<CardUseStruct>()))
+            return {{player, {objectName()}}};
+        return {};
+    }
+
+    bool effect(TriggerEvent, Room *room, ServerPlayer *, SkillContext &ctx) const override
+    {
+        auto use = ctx.original_data->value<CardUseStruct>();
+        if (!eligible(room, ctx.owner, use))
+            return false;
+        room->setPlayerMark(ctx.owner, m_mark, 1);
+        ++use.extra_use;
+        ctx.original_data->setValue(use);
+        room->sendCompulsoryTriggerLog(ctx.owner, objectName());
+        return false;
+    }
+
+private:
+    bool eligible(Room *room, ServerPlayer *player, const CardUseStruct &use) const
+    {
+        if (!authorizedExpeditionPlayer(room, player) || !player->isAlive()
+            || !player->hasSkill(objectName()) || player->getMark(m_mark)
+            || room->getCurrent() != player || player->getPhase() == Player::NotActive
+            || use.to.isEmpty() || !expeditionConversionUse(use, player))
+            return false;
+        return use.card->isKindOf("Slash") || (use.card->isNDTrick() && !use.card->targetFixedFor(player));
+    }
+
+    const QString m_mark = QStringLiteral("expeditionecho-SelfClear");
+};
+
+class ExpeditionSkillSalvage final : public TriggerSkillV2
+{
+public:
+    ExpeditionSkillSalvage() : TriggerSkillV2("expeditionsalvage")
+    {
+        frequency = Compulsory;
+        events << CardsMoveOneTime;
+    }
+
+    TriggerList triggerable(TriggerEvent, Room *room, ServerPlayer *player, QVariant &data) const override
+    {
+        if (material(room, player, data.value<CardsMoveOneTimeStruct>()) >= 0)
+            return {{player, {objectName()}}};
+        return {};
+    }
+
+    bool effect(TriggerEvent, Room *room, ServerPlayer *, SkillContext &ctx) const override
+    {
+        const int id = material(room, ctx.owner, ctx.original_data->value<CardsMoveOneTimeStruct>());
+        if (id < 0)
+            return false;
+        room->setPlayerMark(ctx.owner, m_mark, 1);
+        room->sendCompulsoryTriggerLog(ctx.owner, objectName());
+        room->obtainCard(ctx.owner, id, objectName(), true);
+        return false;
+    }
+
+private:
+    int material(Room *room, ServerPlayer *player, const CardsMoveOneTimeStruct &move) const
+    {
+        if (!authorizedExpeditionPlayer(room, player) || !player->isAlive()
+            || !player->hasSkill(objectName()) || player->getMark(m_mark)
+            || !room->getCurrent() || room->getCurrent()->getPhase() == Player::NotActive
+            || player->hasFlag("Global_ProcessBroken") || move.from != player
+            || move.to_place != Player::DiscardPile || move.reason.m_playerId != player->objectName())
+            return -1;
+        const auto &reason = move.reason;
+        const Card *card = reason.m_extraData.value<const Card *>();
+        switch (reason.m_reason) {
+        case CardMoveReason::S_REASON_USE:
+            if (reason.m_useStruct.card != card
+                || !expeditionConversionUse(reason.m_useStruct, player))
+                return -1;
+            break;
+        case CardMoveReason::S_REASON_LETUSE:
+        case CardMoveReason::S_REASON_RESPONSE:
+            if (!expeditionNativeConversion(card, player))
+                return -1;
+            break;
+        default:
+            return -1;
+        }
+        // The native use/response consumes these exact subcards from the table.
+        for (int i = 0; i < move.card_ids.size(); ++i) {
+            const int id = move.card_ids.at(i);
+            if (move.from_places.value(i, Player::PlaceUnknown) == Player::PlaceTable
+                && card->getSubcards().contains(id) && room->getCardPlace(id) == Player::DiscardPile)
+                return id;
+        }
+        return -1;
+    }
+
+    const QString m_mark = QStringLiteral("expeditionsalvage-Clear");
+};
+
+class ExpeditionRapidVolley final : public TargetModSkillV2
+{
+public:
+    ExpeditionRapidVolley() : TargetModSkillV2("expedition_rapid_volley", "Slash")
+    {
+        frequency = Compulsory;
+    }
+
+    CorrectSkillResult getCorrection(const CorrectSkillContext &ctx) const override
+    {
+        if (ctx.modType != Residue || !ctx.holder || ctx.holder->getPhase() != Player::Play)
+            return CorrectSkillResult::noEffect();
+        if (const auto *player = qobject_cast<const ServerPlayer *>(ctx.holder)) {
+            Room *room = player->getRoom();
+            if (!room || room->getCurrent() != player || !authorizedExpeditionPlayer(room, player))
+                return CorrectSkillResult::noEffect();
+        }
+        // Client legality uses the same quota through the acquired instance.
+        return CorrectSkillResult::useAmount(1);
+    }
+};
+
+enum class ExpeditionBenefit { Draw, ExtraDraw, Recover, Armor };
+enum class ExpeditionCondition { SlashUse, SlashDamage, TrickUse, DrawPhase, EquipLost, EquipGained, Jink, Night };
+
+struct ExpeditionPassiveRule {
+    const char *skill;
+    TriggerEvent event;
+    ExpeditionCondition condition;
+    ExpeditionBenefit benefit;
+};
+
+const ExpeditionPassiveRule ExpeditionPassiveRules[] {
+    { "expedition_returning_arrow", CardFinished, ExpeditionCondition::SlashUse, ExpeditionBenefit::Draw },
+    { "expedition_battle_leech", Damage, ExpeditionCondition::SlashDamage, ExpeditionBenefit::Recover },
+    { "expedition_ink_strategy", CardFinished, ExpeditionCondition::TrickUse, ExpeditionBenefit::Draw },
+    { "expedition_steady_supply", DrawNCards, ExpeditionCondition::DrawPhase, ExpeditionBenefit::ExtraDraw },
+    { "expedition_salvage_supply", CardsMoveOneTime, ExpeditionCondition::EquipLost, ExpeditionBenefit::Draw },
+    { "expedition_equip_ward", CardsMoveOneTime, ExpeditionCondition::EquipGained, ExpeditionBenefit::Armor },
+    { "expedition_jink_supply", PostCardResponded, ExpeditionCondition::Jink, ExpeditionBenefit::Draw },
+    { "expedition_night_watch", EventPhaseStart, ExpeditionCondition::Night, ExpeditionBenefit::Armor }
+};
+
+class ExpeditionPassive final : public TriggerSkillV2
+{
+public:
+    explicit ExpeditionPassive(const ExpeditionPassiveRule &rule)
+        : TriggerSkillV2(rule.skill), m_rule(rule)
+    {
+        frequency = Compulsory;
+        events << rule.event;
+        if (rule.condition == ExpeditionCondition::Jink)
+            events << CardFinished;
+    }
+
+    TriggerList triggerable(TriggerEvent event, Room *room, ServerPlayer *owner, QVariant &data) const override
+    {
+        if (!authorizedExpeditionPlayer(room, owner) || !owner->isAlive() || !owner->hasSkill(objectName()))
+            return {};
+        return amount(event, room, owner, data) > 0 ? TriggerList{{owner, {objectName()}}} : TriggerList();
+    }
+
+    bool effect(TriggerEvent event, Room *room, ServerPlayer *, SkillContext &ctx) const override
+    {
+        ServerPlayer *owner = ctx.owner;
+        const int count = amount(event, room, owner, *ctx.original_data);
+        if (count <= 0)
+            return false;
+        room->sendCompulsoryTriggerLog(owner, objectName());
+        switch (m_rule.benefit) {
+        case ExpeditionBenefit::Draw:
+            room->drawCards(owner, count, objectName());
+            break;
+        case ExpeditionBenefit::ExtraDraw: {
+            auto draw = ctx.original_data->value<DrawStruct>();
+            draw.num += count;
+            ctx.original_data->setValue(draw);
+            break;
+        }
+        case ExpeditionBenefit::Recover:
+            room->recover(owner, RecoverStruct(objectName(), owner, count));
+            break;
+        case ExpeditionBenefit::Armor:
+            owner->gainHujia(count, 999);
+            break;
+        }
+        return false;
+    }
+
+private:
+    int amount(TriggerEvent event, Room *room, ServerPlayer *owner, const QVariant &data) const
+    {
+        if (event == CardFinished) {
+            const auto use = data.value<CardUseStruct>();
+            if (use.from != owner || !use.card || use.skipSkillEffect || owner->hasFlag("Global_ProcessBroken"))
+                return 0;
+            switch (m_rule.condition) {
+            case ExpeditionCondition::SlashUse: return use.card->isKindOf("Slash");
+            case ExpeditionCondition::TrickUse: return use.card->isNDTrick();
+            case ExpeditionCondition::Jink: return use.card->isKindOf("Jink");
+            default: return 0;
+            }
+        }
+        switch (m_rule.condition) {
+        case ExpeditionCondition::SlashDamage: {
+            const auto damage = data.value<DamageStruct>();
+            return damage.from == owner && damage.damage > 0 && damage.by_user && !damage.chain && !damage.transfer
+                && damage.card && damage.card->isKindOf("Slash") && owner->isWounded();
+        }
+        case ExpeditionCondition::DrawPhase: {
+            const auto draw = data.value<DrawStruct>();
+            return draw.who == owner && draw.reason == "draw_phase";
+        }
+        case ExpeditionCondition::EquipLost:
+        case ExpeditionCondition::EquipGained: {
+            const auto move = data.value<CardsMoveOneTimeStruct>();
+            const bool losing = m_rule.condition == ExpeditionCondition::EquipLost;
+            const bool fromOwner = move.from == owner;
+            const bool toOwnerEquip = move.to == owner && move.to_place == Player::PlaceEquip;
+            if (losing)
+                return fromOwner && !toOwnerEquip ? move.from_places.count(Player::PlaceEquip) : 0;
+            if (!toOwnerEquip)
+                return 0;
+            return move.card_ids.size() - (fromOwner ? move.from_places.count(Player::PlaceEquip) : 0);
+        }
+        case ExpeditionCondition::Jink: {
+            // askForCard responses never enter Room::useCard. Only active uses
+            // enter the separate CardFinished branch above.
+            const auto response = data.value<CardResponseStruct>();
+            return !response.m_isRetrial && response.m_card && response.m_card->isKindOf("Jink");
+        }
+        case ExpeditionCondition::Night:
+            return room->getCurrent() == owner && owner->getPhase() == Player::Finish && owner->getHujia() == 0;
+        default:
+            return 0;
+        }
+    }
+
+    const ExpeditionPassiveRule m_rule;
+};
+
+struct ExpeditionConversionRule {
+    const char *skill;
+    const char *materialClass;
+    std::unique_ptr<Card> (*create)(Card::Suit, int);
+    bool allowEquipment;
+};
+
+template <typename Trick>
+std::unique_ptr<Card> expeditionTrick(Card::Suit suit, int number)
+{
+    return std::make_unique<Trick>(suit, number);
+}
+
+const ExpeditionConversionRule ExpeditionConversionRules[] {
+    { "expedition_feint_duel", "Jink", expeditionTrick<Duel>, false },
+    { "expedition_dismantling_tools", "EquipCard", expeditionTrick<Dismantlement>, true }
+};
+
+class ExpeditionConversion final : public ViewAsSkillV2
+{
+public:
+    explicit ExpeditionConversion(const ExpeditionConversionRule &rule)
+        : ViewAsSkillV2(rule.skill, 1), m_rule(rule)
+    {
+        setPhaseName("Play");
+    }
+
+    bool canActivate(const ActiveSkillRequest &request) const override
+    {
+        const Player *player = request.initiator;
+        if (!player || !player->isAlive() || player->getPhase() != Player::Play
+            || request.reason != CardUseStruct::CARD_USE_REASON_PLAY)
+            return false;
+        if (const auto *serverPlayer = qobject_cast<const ServerPlayer *>(player)) {
+            Room *room = serverPlayer->getRoom();
+            return room && room->getCurrent() == serverPlayer && authorizedExpeditionPlayer(room, serverPlayer);
+        }
+        return true;
+    }
+
+    bool canSelectCard(const ActiveSkillRequest &request, const Card *card) const override
+    {
+        return request.selectedCardIds.isEmpty() && bool(convert(request, card));
+    }
+
+    bool cardSelectionFeasible(const ActiveSkillRequest &request) const override
+    {
+        return bool(convertSelection(request));
+    }
+
+    const Card *createCard(const ActiveSkillRequest &request) const override
+    {
+        return convertSelection(request).release();
+    }
+
+private:
+    std::unique_ptr<Card> convertSelection(const ActiveSkillRequest &request) const
+    {
+        if (request.selectedCardIds.size() != 1 || request.selectedCardIds.first() < 0)
+            return {};
+        return convert(request, Sanguosha->getCard(request.selectedCardIds.first()));
+    }
+
+    std::unique_ptr<Card> convert(const ActiveSkillRequest &request, const Card *material) const
+    {
+        if (!canActivate(request) || !material || material->isVirtualCard() || material->hasFlag("using")
+            || !material->isKindOf(m_rule.materialClass))
+            return {};
+        const Player *player = request.initiator;
+        const int id = material->getEffectiveId();
+        if (id < 0 || (!player->handCards().contains(id)
+            && !(m_rule.allowEquipment && player->getEquipsId().contains(id))))
+            return {};
+        auto result = m_rule.create(material->getSuit(), material->getNumber());
+        result->setSkillName(objectName());
+        result->setShowSkill(objectName());
+        result->addSubcard(id);
+        if (!result->isAvailable(player))
+            return {};
+        return result;
+    }
+
+    const ExpeditionConversionRule m_rule;
+};
+
+} // namespace
 
 ZhihengCard::ZhihengCard()
 {
@@ -1998,7 +2668,7 @@ public:
 
     bool isSkillValid(const Player *player, const Skill *skill) const
     {
-        return player->getMark("@skill_invalidity")<1 || skill->getFrequency(player) == Skill::Compulsory;
+        return player->getMark(QStringLiteral("@skill_invalidity"))<1 || skill->getFrequency(player) == Skill::Compulsory;
     }
 };
 
@@ -2677,13 +3347,12 @@ public:
 
     QString limitPattern(const Player *target, const Card *card) const
     {
-		if(card->isKindOf("Horse")) return "";
-		foreach (const Player *p, target->getAliveSiblings()) {// Iterate over other players.
-			if (p->getEquipsId().contains(card->getId())// The card is in this player's equipment area.
-				&&p->hasSkill("qicai"))// This player has Qicai.
-				return card->toString();// Therefore, the target cannot discard this card.
-		}
-		return "";
+        if (card->isKindOf("Horse")) return "";
+        const QString skill = QStringLiteral("qicai");
+        const bool locked = SkillOwnerIndex::visitLivingHolders(target, skill, false, [&](const Player *p) {
+            return p->hasEquipId(card->getId()) && p->hasSkill(skill);
+        });
+        return locked ? card->toString() : QStringLiteral("");
     }
 };
 
@@ -6089,6 +6758,40 @@ private:
 
 void StandardPackage::addGenerals()
 {
+    const QJsonObject companion = CharacterGrowthDefinition::neutral();
+    if (!companion.isEmpty()) {
+        auto *general = new General(this, companion.value(QStringLiteral("id")).toString(),
+                                    companion.value(QStringLiteral("kingdom")).toString(),
+                                    companion.value(QStringLiteral("maxHP")).toInt(),
+                                    companion.value(QStringLiteral("gender")) == QStringLiteral("male"),
+                                    true, true, companion.value(QStringLiteral("startHP")).toInt(),
+                                    companion.value(QStringLiteral("armor")).toInt());
+        if (Sanguosha)
+            Sanguosha->addResourceAlias(QStringLiteral("generals"), general->objectName(), QStringLiteral("sujiangf"));
+        const QJsonArray innate = companion.value(QStringLiteral("startSkills")).toArray();
+        const QJsonArray declared = companion.value(QStringLiteral("skills")).toArray();
+        for (const auto &entry : declared) {
+            if (Skill *skill = companionSkill(entry.toObject())) {
+                if (innate.contains(QJsonValue(skill->objectName())))
+                    general->addSkill(skill);
+                else
+                    skills << skill;
+            }
+        }
+    }
+
+    skills << new ExpeditionTemperedEdge
+           << new ExpeditionRewardSkill("expedition_moonward", ExpeditionReward::Moonward)
+           << new ExpeditionRewardSkill("expedition_red_momentum", ExpeditionReward::RedMomentum)
+           << new ExpeditionRewardSkill("expedition_supply_relay", ExpeditionReward::SupplyRelay)
+           << new ExpeditionRewardSkill("expedition_salvage_guard", ExpeditionReward::SalvageGuard);
+    skills << new ExpeditionSkillMagnitude << new ExpeditionSkillEcho << new ExpeditionSkillSalvage;
+    skills << new ExpeditionRapidVolley;
+    for (const auto &rule : ExpeditionPassiveRules)
+        skills << new ExpeditionPassive(rule);
+    for (const auto &rule : ExpeditionConversionRules)
+        skills << new ExpeditionConversion(rule);
+
     // Wei
     General *nos_caocao = new General(this, "nos_caocao$", "wei");
     nos_caocao->addSkill(new NosJianxiong);
@@ -6733,7 +7436,7 @@ public:
 
     bool isSkillValid(const Player *player, const Skill *skill) const
     {
-        return player->getMark("gepi_" + skill->objectName())<1;
+        return skillInvalidityMark(player, skill, QStringLiteral("gepi_")) < 1;
     }
 };
 
